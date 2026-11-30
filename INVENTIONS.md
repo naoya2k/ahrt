@@ -32,7 +32,7 @@
   - 2行以上 → 大量(静かに浮かび上がる)
   - 数えるのは、下の 3・4・5 で「前からあった文字」「移った文字」とみなしたものを除いた後の文字。
 - **試してだめだった案:** なし(初版)。既知の弱点: 同じ更新で別の行も変わると(emacs のモードラインなど)、1文字の入力でも大量の扱いになる。
-- **実装:** `animation.cpp`(`ClassifyAppear`、`Tick` の中の分類)、`animation.h`(`TypedConfig`、`BurstConfig`、`BulkConfig`)、`animation.cpp`(`LookTyped`、`LookBurst`、`LookBulk`)
+- **実装:** `animation.cpp`(`ClassifyAppear`、`Tick` の中の分類)、`animation.h`(`TypedConfig`、`BurstConfig`、`BulkConfig`)、`animation.cpp`(`AnimateTyped`、`AnimateBurst`、`AnimateBulk`)
 - **先行技術の候補:** 出力のレートによる描画の切り替え(端末の「高速スクロール時は間引く」処理など)。
 
 ## 3. 識別子の新旧による「再表示」の判定(代替画面からの復帰)

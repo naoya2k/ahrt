@@ -9,11 +9,14 @@ ConPTYでCygwin bashを起動し、最小限のVT/xtermパーサで描画する�
 
 ## ビルドと実行
 
-MinGW-w64(`x86_64-w64-mingw32-g++`、C++20)が必要です。
+Cygwin の `make` と MinGW-w64(`x86_64-w64-mingw32-g++`、C++20)が必要です。
 
 ```bash
-./build.sh
-./vtterm.exe
+make          # vtterm.exe をビルドする
+make run      # ビルドして起動する
+make test     # 画面の論理テストをビルドして実行する
+make replay   # 記録の再生ツール(tests/replay.exe)をビルドする
+make clean    # 作ったものを消す
 ```
 
 - 起動するシェルは `C:\cygwin64\bin\bash.exe --login -i` に固定です(`main.cpp` の `PseudoConsole::Start`)。
@@ -119,10 +122,10 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 
 | 種別 | 付与する時 | 関数が返すもの |
 |---|---|---|
-| `Typed`(1文字の出現) | 1回の更新で新しく書かれた文字が1文字だけ | `LookTyped`: 大きく出て等倍へ戻り、そのあと虹色から元の色へ(設定は `config.typed`) |
-| `Burst`(数文字の出現) | 新しく書かれた文字が1行の中に複数 | `LookBurst`: 少しだけ大きく出て等倍へ戻る(設定は `config.burst`) |
-| `Bulk`(2行以上の出現) | 新しく書かれた文字が2行以上にわたる | `LookBulk`: 暗い所から元の色へ浮かび上がる(設定は `config.bulk`) |
-| `Reveal`(再表示) | 初めて見るIDだが、前回の更新より前に振られていたID(代替画面から戻ったときの主画面の文字など) | `LookReveal`: 短く浮かび上がる(設定は `config.reveal`) |
+| `Typed`(1文字の出現) | 1回の更新で新しく書かれた文字が1文字だけ | `AnimateTyped`: 大きく出て等倍へ戻り、そのあと虹色から元の色へ(設定は `config.typed`) |
+| `Burst`(数文字の出現) | 新しく書かれた文字が1行の中に複数 | `AnimateBurst`: 少しだけ大きく出て等倍へ戻る(設定は `config.burst`) |
+| `Bulk`(2行以上の出現) | 新しく書かれた文字が2行以上にわたる | `AnimateBulk`: 暗い所から元の色へ浮かび上がる(設定は `config.bulk`) |
+| `Reveal`(再表示) | 初めて見るIDだが、前回の更新より前に振られていたID(代替画面から戻ったときの主画面の文字など) | `AnimateReveal`: 短く浮かび上がる(設定は `config.reveal`) |
 | `Move`(移動) | 見たことのあるIDが別のセルへ移った | オフセット(開始時のずれから 0 へ指数減衰) |
 | `Vanish`(消去) | 格子から消えたID | 色(背景色へ溶ける)。終わるとグリフを捨てる |
 
@@ -139,8 +142,8 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 - **数値を変える:** `animation.h` の `AnimationConfig` の既定値を書き換えます(時間は tick)。
 - **ON/OFFする:** 出現と再表示は、種別ごとの設定(`typed`、`burst`、`bulk`、`reveal`)の時間を 0 にします。出現・再表示の4つの種別は、関数も設定の構造体(`TypedConfig` など)も別々で、共通の形を持ちません。種別ごとにまったく違う動きにしてかまいません。そのほかは `fadeEnabled`、`slideEnabled`、`cursorSmooth` を `false` にします。
 - **起動時にコードから変える:** `g.visual.config.typed.glowTicks = 120;` のように、`VisualTerminal::config` を書き換えます。
-- **動きを変える:** `animation.cpp` の種別ごとの関数(`LookAppear`、`LookMove`、`LookVanish`)を書き換えます。入力は時間 `t` と効果をかける前の見た目で、出力は `GlyphLook` です。
-- **種別を足す:** `AnimKind` に1つ足し、`animation.cpp` で長さの関数(`DurationXxx`)と見た目の関数(`LookXxx`)を書いて、`kAnimations` の表に1行足します。グリフに付与するのは `StartAnim(g, AnimKind::Xxx, config)` です。アニメーション中かどうかの判定は、長さの関数から自動で決まります。
+- **動きを変える:** `animation.cpp` の種別ごとの関数(`AnimateTyped`、`AnimateMove`、`AnimateVanish` など)を書き換えます。入力は、その効果が始まってからの時間 `t` と、効果をかける前の見た目です。出力は見た目(`GlyphLook`)と、戻り値の「時刻 `t` でまだ続いているか」です。終わりの判断も、この関数の中で行います。
+- **種別を足す:** `AnimKind` に1つ足し、`animation.cpp` で関数(`AnimateXxx`)を1つ書いて、`kAnimations` の表に1行足します。グリフに付与するのは `StartAnim(g, AnimKind::Xxx, config)` です。関数が false を返すと、`Tick` がその種別を外します(消去なら文字を捨てます)。`t = 0` で false を返す種別は始めません。
 
 効果は「真実を変えず、表示だけを変える」ものに限ります。端末の内容(`TerminalScreen`)には触れません。
 
@@ -159,13 +162,13 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 | `common.h` | 全ファイル共通の定数(画面サイズ、色、フォント名)と型(`GlyphId`) |
 | `selection.h` | 範囲選択(`Selection`)と、コピー・貼り付け用のテキスト変換(`SelectionText`、`PasteText`)。クリップボードには触れない |
 | `unicode.h` | UTF-8デコード、UTF-16/UTF-8変換、文字幅の判定(`CharWidth`) |
-| `tests/` | ウィンドウ無しの検証。`screen_test.cpp`(論理テスト、`./tests/run_tests.sh` で実行)と、`replay.cpp`(記録の再生) |
+| `tests/` | ウィンドウ無しの検証。`screen_test.cpp`(論理テスト、`make test` で実行)と、`replay.cpp`(記録の再生) |
 | `screen.h` | `TerminalScreen`: 端末の真実(セルの格子、カーソル、スクロール領域、色、代替画面、大きさの変更) |
 | `vt_parser.h` | `VtParser`: エスケープシーケンスを解釈して画面を操作する |
 | `conpty.h` | `PseudoConsole`: ConPTYとbashの起動・入出力・終了待ち |
 | `animation.h` / `animation.cpp` | Visual層: アニメーションの設定、効果、描画 |
 | `main.cpp` | ウィンドウ、`BackBuffer`、キー入力、全体の組み立て |
-| `build.sh` | ビルドスクリプト(`main.cpp` と `animation.cpp` をコンパイル) |
+| `Makefile` | ビルド(`make`)、起動(`make run`)、テスト(`make test`)、再生ツール(`make replay`)。どれも静的リンクなので、MinGW の DLL が無くても動く |
 | `WinEditor_V3_Plan.md` | エディタ時代の設計・実装計画(アニメーション設計の出典) |
 | `INVENTIONS.md` | 発明メモ(非公開)。特許になりうる工夫を、日付・問題・解き方・先行技術の候補とともに記録する |
 | `FullWidth_Plan.md` | 全角(2セル幅)対応の方針。段階1〜5は実装済み。結合文字の合成とIMEのインライン表示は「後回し」のまま |
@@ -180,9 +183,9 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 # 1. 記録しながら起動し、崩れる操作をして閉じる(記録は追記される)
 VTTERM_TRACE=trace.bin ./vtterm.exe
 
-# 2. 記録を再生して画面を表示する(tests/ で一度ビルドする)
+# 2. 記録を再生して画面を表示する(一度 make replay でビルドする)
+make replay
 cd tests
-x86_64-w64-mingw32-g++ -std=c++20 -O1 replay.cpp -o replay.exe
 ./replay.exe ../trace.bin                 # 最後まで流した画面
 ./replay.exe ../trace.bin $'\x1b[2J' 12   # 指定文字列の最後の出現位置まで流して12行表示
 ./replay.exe ../trace.bin "" 32 t         # シーケンスごとにカーソル位置を表示
@@ -210,7 +213,7 @@ ConPTY は、bash の出力をそのまま流しません。画面の差分を�
 
 - **Cygwin の bash は、𠮷 や絵文字を2文字として数えます。** Cygwin の `wchar_t` が16ビットで、U+10000 以上の文字がサロゲートペア(2単位)になるためです。端末は2セルの1文字として正しく表示しますが、bash の行編集では、← で文字の途中にカーソルが入り、そこへ入力すると文字化けします。端末側では直せません。表示とコピーだけが使えます。
 - **自動入力での取りこぼし(未解決)。** ウィンドウへ `WM_CHAR` を8ms間隔で連続投入するテストで、文字が欠けることがありました。ConPTY が返したエコーの時点で欠けており、表示の不具合ではありません。全角対応の前後で比べる試験は、実行の途中で止まって未完です。手で打つ限りは起きていません。再現したら、`VTTERM_TRACE` の記録を取って調べます。
-- **GUIの見た目は、自動では検証していません。** 論理(画面の内容、選択、コピー、貼り付けの変換)は `tests/` で検証しますが、アニメーションの見た目、フォント、IMEの窓の位置などは、実機で確認します。
+- **GUIの見た目は、自動では検証していません。** 論理(画面の内容、選択、コピー、貼り付けの変換)は `tests/` で検証しますが、アニメーションの見た目、フォント、IMEの窓の位置などは、実機で確認します。アニメーションのテストは、見た目の値(拡大率、色、時間)を確かめません。見た目は手で調整していくので、値を確かめると調整のたびに壊れるからです。代わりに、種別ごとの関数の約束(終わったら効果をかける前の見た目のまま、10秒以内に終わる、終わったら戻らない、値が壊れない)と、文字がどの種別で・どの更新で現れたか(`VisualGlyph::born`、`bornTick`)、移動・消去が起きたかを確かめます。
 
 ## 今後の候補
 

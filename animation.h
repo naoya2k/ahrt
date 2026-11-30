@@ -14,7 +14,7 @@
 // 見た目を変えるには:
 //   * 数値を変える  → AnimationConfig の既定値を書き換える(下記)
 //   * ON/OFFする    → 出現・再表示は種別ごとの設定(typed など)の時間を 0 に、他は該当の xxxEnabled を false にする
-//   * 動きを変える  → animation.cpp の種別ごとの関数(LookTyped、LookBulk など)を書き換える
+//   * 動きを変える  → animation.cpp の種別ごとの関数(AnimateTyped、AnimateBulk など)を書き換える
 //   * 種別を足す    → AnimKind に1つ足し、animation.cpp の kAnimations に1行足す
 #pragma once
 #include "common.h"
@@ -133,15 +133,20 @@ struct VisualGlyph {
     float x = 0, y = 0;             // 基準位置(px)。通常はセルの位置、消去中は消え始めた位置
     AnimState anims[kAnimKindCount];
     bool seen = false;
+    // どう現れたか(Typed / Burst / Bulk / Reveal。Count は不明)と、現れた更新の番号。
+    // 効果が終わっても残る。見た目の調整に左右されずに、分類や挿入・削除の扱いを確かめるため
+    AnimKind born = AnimKind::Count;
+    uint64_t bornTick = 0;
 
     AnimState& Anim(AnimKind k) { return anims[(int)k]; }
     const AnimState& Anim(AnimKind k) const { return anims[(int)k]; }
     bool Dying() const { return Anim(AnimKind::Vanish).active; }
 };
 
-// 種別とその時間から見た目を求める(base に効果を重ねた結果を返す)
-GlyphLook AnimateGlyph(AnimKind kind, float t, const AnimState& state,
-                       const AnimationConfig& config, const GlyphLook& base);
+// 種別と、その効果が始まってからの時間 t から見た目を求める。base に効果を重ねた結果を out に返す。
+// 戻り値: 時刻 t でまだ続いているか(false なら効果は終わっていて、out は base のまま)
+bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
+                  const AnimationConfig& config, const GlyphLook& base, GlyphLook& out);
 
 // 1回の更新で新しく出た文字の数と行数から、出現の種別を決める
 AnimKind ClassifyAppear(int newGlyphs, int newRows);
@@ -194,6 +199,9 @@ public:
         AnimKind appear = AnimKind::Count;
     } stats;
 
+    // これまでの Tick の回数(VisualGlyph::bornTick と比べる)
+    uint64_t TickCount() const { return tickCount_; }
+
     // 表示中のグリフ(無ければ nullptr)。テスト・調査用
     const VisualGlyph* Find(GlyphId id) const {
         auto it = glyphs_.find(id);
@@ -207,7 +215,8 @@ private:
     void ShiftRunDelete(const TerminalScreen& screen);
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;
-    GlyphId seenNextId_ = 0;            // 前回の Tick の時点で、まだ振られていなかった最小のID
+    uint64_t tickCount_ = 0;
+    GlyphId seenNextId_ = 0;           // 前回の Tick の時点で、まだ振られていなかった最小のID
     float cursorX_ = 0, cursorY_ = 0;   // 描画中のカーソル位置(px)
     int targetCol_ = 0, targetRow_ = 0; // 落ち着いたカーソルのセル位置
     int candCol_ = 0, candRow_ = 0;     // 新しい位置の候補

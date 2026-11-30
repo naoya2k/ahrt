@@ -1,5 +1,5 @@
 // screen_test.cpp — 画面の論理(全角・UTF-8)をウィンドウ無しで検証する
-//   ビルドと実行:  ./tests/run_tests.sh
+//   ビルドと実行:  make test(プロジェクトの直下で)
 #include "../screen.h"
 #include "../vt_parser.h"
 #include "../animation.h"
@@ -176,141 +176,160 @@ int main() {
         CHECK(x == 9 * kCellWidth && y == 9 * kCellHeight);
     }
 
-    Test("アニメ種別: 効果が始まってからの時間(tick)で見た目が決まる");
+    // アニメーションのテストは、見た目の値(何倍に拡大するか、何色か、何 tick か)を確かめない。
+    // 見た目は手で調整していくので、値を確かめるテストは調整のたびに壊れる。代わりに、
+    //   * 種別ごとの関数の「約束」(終わったら base のまま、いつか終わる、終わったら戻らない など)
+    //   * 文字がどの種別で現れたか(VisualGlyph::born)と、どの更新で現れたか(bornTick)
+    //   * 移動・消去が起きたか
+    // を確かめる。
+    Test("アニメ種別の関数の約束: 終わったら base のまま、いつか終わり、終わったら戻らない");
     {
         AnimationConfig c;
         GlyphLook base;
         base.color = RGB(200, 200, 200);
-        AnimState s;
+        auto sameLook = [](const GlyphLook& a, const GlyphLook& b) {
+            return a.scale == b.scale && a.offsetX == b.offsetX && a.offsetY == b.offsetY &&
+                   a.color == b.color;
+        };
+        AnimState moving;
+        moving.fromX = -100;
+        moving.fromY = 40;
+        for(int k = 0; k < kAnimKindCount; ++k) {
+            AnimKind kind = (AnimKind)k;
+            const AnimState& s = (kind == AnimKind::Move) ? moving : AnimState{};
+            bool restarted = false, everFinished = false, sane = true, restIsBase = true;
+            for(float t = 0; t <= 2400; t += 0.5f) {   // 10秒まで
+                GlyphLook out;
+                bool running = AnimateGlyph(kind, t, s, c, base, out);
+                if(!std::isfinite(out.scale) || out.scale <= 0 || out.scale > 10 ||
+                   !std::isfinite(out.offsetX) || !std::isfinite(out.offsetY)) sane = false;
+                if(!running) {
+                    everFinished = true;
+                    if(!sameLook(out, base)) restIsBase = false;
+                } else if(everFinished) {
+                    restarted = true;   // 一度終わったのに、また動き出した
+                }
+            }
+            if(!sane || !everFinished || !restIsBase || restarted) std::printf("  種別 %d\n", k);
+            CHECK(sane);
+            CHECK(everFinished);   // 10秒以内に終わる
+            CHECK(restIsBase);
+            CHECK(!restarted);
+        }
 
-        // 1文字の出現: t=0 で最大の拡大、popTicks 後は等倍。glowTicks 後は元の色
-        GlyphLook a0 = AnimateGlyph(AnimKind::Typed, 0, s, c, base);
-        CHECK(std::fabs(a0.scale - (1.0f + c.typed.popScale)) < 1e-4f);
-        GlyphLook a1 = AnimateGlyph(AnimKind::Typed, c.typed.popTicks, s, c, base);
-        CHECK(std::fabs(a1.scale - 1.0f) < 1e-4f);
-        GlyphLook a2 = AnimateGlyph(AnimKind::Typed, c.typed.glowTicks, s, c, base);
-        CHECK(a2.color == base.color && a2.offsetX == 0 && a2.offsetY == 0);
-
-        // 数文字の出現: 拡大は1文字より控えめ
-        GlyphLook b0 = AnimateGlyph(AnimKind::Burst, 0, s, c, base);
-        CHECK(b0.scale > 1.0f && b0.scale < a0.scale);
-        // 2行以上・再表示: 拡大せず、暗い所から元の色へ
-        GlyphLook k0 = AnimateGlyph(AnimKind::Bulk, 0, s, c, base);
-        CHECK(k0.scale == 1.0f && GetRValue(k0.color) < GetRValue(base.color));
-        GlyphLook k1 = AnimateGlyph(AnimKind::Bulk, c.bulk.fadeInTicks, s, c, base);
-        CHECK(k1.color == base.color);
-        GlyphLook r0 = AnimateGlyph(AnimKind::Reveal, 0, s, c, base);
-        CHECK(r0.scale == 1.0f);
+        // 移動は仕組み(見た目ではない): t=0 で開始時のずれから始まり、ずれは小さくなっていく
+        GlyphLook m0;
+        CHECK(AnimateGlyph(AnimKind::Move, 0, moving, c, base, m0));
+        CHECK(std::fabs(m0.offsetX + 100) < 1e-3f && std::fabs(m0.offsetY - 40) < 1e-3f);
+        float last = 1e9f;
+        bool shrinking = true;
+        for(float t = 0; t <= 240; t += 1) {
+            GlyphLook out;
+            AnimateGlyph(AnimKind::Move, t, moving, c, base, out);
+            float d = std::fabs(out.offsetX) + std::fabs(out.offsetY);
+            if(d > last + 1e-4f) shrinking = false;
+            last = d;
+        }
+        CHECK(shrinking);
 
         // 分類: 1文字 / 1行の数文字 / 2行以上
         CHECK(ClassifyAppear(1, 1) == AnimKind::Typed);
         CHECK(ClassifyAppear(5, 1) == AnimKind::Burst);
         CHECK(ClassifyAppear(2, 2) == AnimKind::Bulk);
-
-        // 移動: t=0 で開始時のずれ、4tickごとに (1-follow) 倍
-        s.fromX = -100; s.fromY = 40;
-        GlyphLook m0 = AnimateGlyph(AnimKind::Move, 0, s, c, base);
-        CHECK(std::fabs(m0.offsetX + 100) < 1e-3f && std::fabs(m0.offsetY - 40) < 1e-3f);
-        GlyphLook m1 = AnimateGlyph(AnimKind::Move, 4, s, c, base);
-        CHECK(std::fabs(m1.offsetX + 100 * (1 - c.follow)) < 1e-3f);
-        CHECK(m1.scale == 1.0f && m1.color == base.color);
-
-        // 消去: 終わりで背景色以下の暗さ(Lerp は終端で黒まで落とす)
-        GlyphLook v1 = AnimateGlyph(AnimKind::Vanish, c.fadeTicks, AnimState{}, c, base);
-        CHECK(GetRValue(v1.color) <= GetRValue(kDefaultBg) &&
-              GetBValue(v1.color) <= GetBValue(kDefaultBg));
     }
 
     Test("出現の種別: 1回の更新で出た量で分かれ、代替画面からの復帰は再表示になる");
     {
         Term t;
         VisualTerminal v;
-        auto kindOf = [&](int x, int y) {
+        // どの種別で現れたか(効果が終わっていても残る)
+        auto bornOf = [&](int x, int y) {
             const VisualGlyph* g = v.Find(t.At(x, y).id);
-            if(!g) return AnimKind::Count;
-            for(int k = 0; k < kAnimKindCount; ++k)
-                if(k != (int)AnimKind::Move && g->anims[k].active) return (AnimKind)k;
-            return AnimKind::Count;
+            return g ? g->born : AnimKind::Count;
         };
         t.Feed("a");
         v.Tick(t.screen, 4);
-        CHECK(kindOf(0, 0) == AnimKind::Typed);
+        CHECK(bornOf(0, 0) == AnimKind::Typed);
         t.Feed("bcd");
         v.Tick(t.screen, 4);
-        CHECK(kindOf(1, 0) == AnimKind::Burst && kindOf(3, 0) == AnimKind::Burst);
-        CHECK(kindOf(0, 0) == AnimKind::Typed);              // 前からの文字は変わらない
+        CHECK(bornOf(1, 0) == AnimKind::Burst && bornOf(3, 0) == AnimKind::Burst);
+        CHECK(bornOf(0, 0) == AnimKind::Typed);              // 前からの文字は変わらない
         t.Feed("\r\nxy\r\nz");
         v.Tick(t.screen, 4);
-        CHECK(kindOf(0, 1) == AnimKind::Bulk && kindOf(0, 2) == AnimKind::Bulk);
+        CHECK(bornOf(0, 1) == AnimKind::Bulk && bornOf(0, 2) == AnimKind::Bulk);
         t.Feed("あ");                                        // 全角1文字も1文字
         v.Tick(t.screen, 4);
-        CHECK(kindOf(1, 2) == AnimKind::Typed);
+        CHECK(bornOf(1, 2) == AnimKind::Typed);
 
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);  // 効果を終わらせる
         GlyphId a = t.At(0, 0).id;
         t.Feed("\x1b[?1049h\x1b[HALT");
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // 主画面の文字は消え終わる
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);  // 主画面の文字は消え終わる
         CHECK(v.Find(a) == nullptr);
         t.Feed("\x1b[?1049l");
         v.Tick(t.screen, 4);
         CHECK(t.At(0, 0).id == a && v.Find(a) != nullptr);
-        CHECK(kindOf(0, 0) == AnimKind::Reveal && kindOf(0, 1) == AnimKind::Reveal);
+        CHECK(bornOf(0, 0) == AnimKind::Reveal && bornOf(0, 1) == AnimKind::Reveal);
+        CHECK(v.stats.revealed > 0 && v.stats.written == 0);
         // 復帰と同じ更新で書かれた文字は、新しい文字として扱う
         t.Feed("\x1b[?1049h\x1b[?1049lQ");
         v.Tick(t.screen, 4);
-        CHECK(t.At(3, 2).ch == U'Q' && kindOf(3, 2) == AnimKind::Typed);
+        CHECK(t.At(3, 2).ch == U'Q' && bornOf(3, 2) == AnimKind::Typed);
     }
 
     Test("行の書き直しによる挿入・削除は、残りの文字の移動として扱う(光らない)");
     {
         Term t;
         VisualTerminal v;
-        auto kindOf = [&](int x, int y) {
+        // この更新で現れた文字か
+        auto newNow = [&](int x, int y) {
             const VisualGlyph* g = v.Find(t.At(x, y).id);
-            if(!g) return AnimKind::Count;
-            for(int k = 0; k < kAnimKindCount; ++k)
-                if(k != (int)AnimKind::Move && g->anims[k].active) return (AnimKind)k;
-            return AnimKind::Count;
+            return g && g->bornTick == v.TickCount();
+        };
+        auto bornOf = [&](int x, int y) {
+            const VisualGlyph* g = v.Find(t.At(x, y).id);
+            return g ? g->born : AnimKind::Count;
         };
         auto moving = [&](int x, int y) {
             const VisualGlyph* g = v.Find(t.At(x, y).id);
             return g && g->Anim(AnimKind::Move).active;
         };
+        auto settle = [&] { for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4); };
         t.Feed("$ abcdefgh");
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        settle();
 
         // "abc|defgh" に X を挿入: ConPTY は「X」と、ずれた残り「defgh」を書き直して送る
         t.Feed("\x1b[1;6HXdefgh\x1b[1;7H");
         v.Tick(t.screen, 4);
-        CHECK(t.At(5).ch == U'X' && kindOf(5, 0) == AnimKind::Typed);  // 挿入した1文字だけが出現
-        for(int x = 6; x <= 10; ++x) CHECK(kindOf(x, 0) == AnimKind::Count && moving(x, 0));
+        CHECK(t.At(5).ch == U'X' && newNow(5, 0) && bornOf(5, 0) == AnimKind::Typed);  // 挿入した1文字だけが出現
+        for(int x = 6; x <= 10; ++x) CHECK(!newNow(x, 0) && moving(x, 0));
 
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        settle();
         // X を削除: 残りを1つ左へ書き直し、行末を消す
         t.Feed("\x1b[1;6Hdefgh\x1b[K\x1b[1;6H");
         v.Tick(t.screen, 4);
-        for(int x = 5; x <= 9; ++x) CHECK(kindOf(x, 0) == AnimKind::Count && moving(x, 0));
+        for(int x = 5; x <= 9; ++x) CHECK(!newNow(x, 0) && moving(x, 0));
         CHECK(t.At(10).ch == U' ');
 
         // 同じ文字が並んでいても、いちばん近いものへ対応づける
         t.Feed("\r\x1b[2Kaaaa");
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        settle();
         t.Feed("\rbaaaa");
         v.Tick(t.screen, 4);
-        CHECK(kindOf(0, 0) == AnimKind::Typed);
-        for(int x = 1; x <= 4; ++x) CHECK(kindOf(x, 0) == AnimKind::Count);
+        CHECK(newNow(0, 0) && bornOf(0, 0) == AnimKind::Typed);
+        for(int x = 1; x <= 4; ++x) CHECK(!newNow(x, 0));
 
         // 大量の書き直し(3行以上)では、同じ文字があっても移動にしない(横へ飛び交わない)
         t.Feed("\x1b[2;1H00 ff 00 ff\r\n00 ff 00 ff\r\n00 ff 00 ff");
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        settle();
         t.Feed("\x1b[2;1Hf00 ff 00 f\r\nf00 ff 00 f\r\nf00 ff 00 f");
         v.Tick(t.screen, 4);
         CHECK(v.stats.rewrittenMoves == 0 && v.stats.appear == AnimKind::Bulk);
 
         // 1行の中でずれがそろわないもの(別の文字列への書き換え)は、そろったものだけ移動にする
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        settle();
         t.Feed("\x1b[2;1H\x1b[2K0f0f0f");
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        settle();
         t.Feed("\x1b[2;1Hf0f0f0");   // 1つ右へずれた、とも、1つ左へずれた、とも読める
         v.Tick(t.screen, 4);
         CHECK(v.stats.rewrittenMoves == 5);   // どちらか一方のずれ(5文字)だけ
@@ -318,10 +337,10 @@ int main() {
 
         // 設定で無効にすれば、従来どおり新しい文字として出る
         v.config.rewriteAsMove = false;
-        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        settle();
         t.Feed("\x1b[1;1Hcbaaaa");
         v.Tick(t.screen, 4);
-        CHECK(kindOf(1, 0) == AnimKind::Burst);
+        CHECK(newNow(1, 0) && bornOf(1, 0) == AnimKind::Burst);
     }
 
     Test("同じ文字の並びの中の挿入・削除は、カーソルの位置で起きたように見せる");
@@ -329,10 +348,9 @@ int main() {
         Term t;
         VisualTerminal v;
         auto glyphAt = [&](int x) { return v.Find(t.At(x, 0).id); };
-        auto appearing = [&](const VisualGlyph* g) {
-            return g && (g->Anim(AnimKind::Typed).active || g->Anim(AnimKind::Burst).active);
-        };
-        auto settle = [&] { for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4); };
+        // この更新で現れた文字か(並びの中では、表示の状態ごと入れ替わる)
+        auto newNow = [&](const VisualGlyph* g) { return g && g->bornTick == v.TickCount(); };
+        auto settle = [&] { for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4); };
         t.Feed("$ echoooo");          // o は 5〜8
         settle();
 
@@ -340,9 +358,9 @@ int main() {
         t.Feed("\x1b[1;10Ho\x1b[1;7H");
         v.Tick(t.screen, 4);
         CHECK(v.stats.runShifts == 1);
-        CHECK(appearing(glyphAt(5)));                       // 挿入した位置で出現
+        CHECK(newNow(glyphAt(5)) && glyphAt(5)->born == AnimKind::Typed);   // 挿入した位置で出現
         for(int x = 6; x <= 9; ++x) {
-            CHECK(!appearing(glyphAt(x)));                  // 右端は光らない
+            CHECK(!newNow(glyphAt(x)));                     // 右端は新しくない
             CHECK(glyphAt(x) && glyphAt(x)->Anim(AnimKind::Move).active);   // 1つ右へ滑る
         }
         CHECK(!glyphAt(5)->Anim(AnimKind::Move).active);    // 新しい o は滑ってこない
@@ -353,15 +371,16 @@ int main() {
         t.Feed("\x1b[1;10H\x1b[K\x1b[1;6H");
         v.Tick(t.screen, 4);
         CHECK(v.stats.runShifts == 1);
+        // 消すのは削除した位置(消去の効果が無い見た目なら、すぐ捨てられていてもよい)
         const VisualGlyph* gone = v.Find(tail);
-        CHECK(gone && gone->Dying() && gone->x == 5 * kCellWidth);   // 消すのは削除した位置
+        CHECK(!gone || (gone->Dying() && gone->x == 5 * kCellWidth));
         for(int x = 5; x <= 8; ++x) CHECK(glyphAt(x) && glyphAt(x)->Anim(AnimKind::Move).active);
         settle();
 
         // 並びの右端で打つ・消すのは、ふつうの入力・削除(入れ替えない)
         t.Feed("\x1b[1;10Ho");
         v.Tick(t.screen, 4);
-        CHECK(v.stats.runShifts == 0 && appearing(glyphAt(9)));
+        CHECK(v.stats.runShifts == 0 && newNow(glyphAt(9)));
         settle();
         t.Feed("\x1b[1;10H\x1b[K");
         v.Tick(t.screen, 4);

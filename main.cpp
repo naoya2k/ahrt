@@ -285,6 +285,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         QueryPerformanceCounter(&now);
         // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
         float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / g.frequency.QuadPart);
+		// アニメを意図的に10倍遅くしたいときはこっち
+        // float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / 10 / g.frequency.QuadPart);
         g.lastTick = now;
         dt = std::clamp(dt, 0.0f, 12.0f);
         g.animating = g.visual.Tick(g.screen, dt);

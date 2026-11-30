@@ -4,11 +4,11 @@
 // 色の補助
 // ---------------------------------------------------------------------------
 static COLORREF Lerp(COLORREF a, COLORREF b, float t) {
-    float m = std::clamp((1-t) * 4, 0.0f, 1.0f);
+    float m = std::clamp(1 - t, 0.0f, 1.0f);
     t = std::clamp(t, 0.0f, 1.0f);
-    auto mix = [t](int x, int y) { return (int)(x + (y - x) * t + 0.5f); };
-    return RGB(mix(GetRValue(a), GetRValue(b))*m, mix(GetGValue(a), GetGValue(b))*m,
-               mix(GetBValue(a), GetBValue(b))*m);
+    auto mix = [t](int x, int y) { return (int)(x + (y - x) * t); };
+    return RGB(mix(GetRValue(a), GetRValue(b)), mix(GetGValue(a), GetGValue(b)),
+               mix(GetBValue(a), GetBValue(b)));
 }
 
 static COLORREF Rainbow(float degrees, float brightness) {
@@ -30,76 +30,82 @@ static COLORREF Rainbow(float degrees, float brightness) {
 // ---------------------------------------------------------------------------
 // アニメーションの種別ごとの実装
 //
-// 1つの種別 = 「長さを答える関数」+「見た目を返す関数」。
-//   duration: その効果が続く時間(tick)。0なら効果を始めない
-//   look:     効果が始まってからの時間 t(tick)と、効果をかける前の見た目 base から、
-//             拡大率・オフセット・色を返す
-// 種別を足すときは、AnimKind に1つ足し、関数を2つ書いて kAnimations に1行足す。
+// 1つの種別 = 1つの関数。効果が始まってからの時間 t(tick)と、効果をかける前の見た目 base を
+// 受け取り、拡大率・オフセット・色を out に返す。戻り値は「時刻 t でまだ続いているか」。
+// false を返すとき、効果は終わっている(out は base のまま)。
+//   * Tick は false が返ったら、その種別を外す(消去なら文字を捨てる)
+//   * StartAnim は t = 0 で false なら、その種別を始めない(設定で時間を 0 にしたときなど)
+// 種別を足すときは、AnimKind に1つ足し、関数を書いて kAnimations に1行足す。
 // ---------------------------------------------------------------------------
+using AnimateFn = bool (*)(float t, const AnimState&, const AnimationConfig&,
+                           const GlyphLook& base, GlyphLook& out);
+
 struct Animation {
     const char* name;
-    float (*duration)(const AnimationConfig&, const AnimState&);
-    GlyphLook (*look)(float t, const AnimState&, const AnimationConfig&, const GlyphLook& base);
+    AnimateFn animate;
 };
 
 // 1文字の出現(キー入力): 大きく出て等倍へ戻り、そのあと虹色から元の色へ戻る
-static float DurationTyped(const AnimationConfig& c, const AnimState&) {
-    return std::max(c.typed.popTicks, c.typed.glowTicks);
-}
-static GlyphLook LookTyped(float t, const AnimState&, const AnimationConfig& c,
-                           const GlyphLook& base) {
+static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
+                         const GlyphLook& base, GlyphLook& out) {
     const TypedConfig& p = c.typed;
-    GlyphLook look = base;
+    out = base;
+    if(t >= p.popTicks && t >= p.glowTicks) return false;
     // 大きく出て等倍へ戻る
     if(t < p.popTicks)
-        look.scale *= 1.0f + p.popScale * (1.0f - t / p.popTicks);
+        out.scale *= 1.0f + p.popScale * (1.0f - t / p.popTicks);
     // 拡大している間は元の色。等倍に戻ったあと、虹色から元の色へ線形に戻る
     if(t > p.popTicks && t < p.glowTicks) {
         float brightness = p.popTicks > 0 ? std::clamp(t / p.popTicks, 0.0f, 1.0f) : 1.0f;
         float glow = 1.0f - (t - p.popTicks) / (p.glowTicks - p.popTicks);
-        look.color = Lerp(look.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
+        out.color = Lerp(out.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
     }
-    return look;
+    return true;
 }
 
 // 1行の数文字の出現(補完、行の書き換えなど): 少しだけ大きく出て等倍へ戻る。光らない
-static float DurationBurst(const AnimationConfig& c, const AnimState&) {
-    return c.burst.popTicks;
-}
-static GlyphLook LookBurst(float t, const AnimState&, const AnimationConfig& c,
-                           const GlyphLook& base) {
+static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
+                         const GlyphLook& base, GlyphLook& out) {
     const BurstConfig& p = c.burst;
-    GlyphLook look = base;
-    if(t < p.popTicks)
-        look.scale *= 1.0f + p.popScale * (1.0f - t / p.popTicks);
-    return look;
+    out = base;
+    if (t >= 120) return false;
+	if (t <= 40) {
+		out.color = RGB(255,255,255);
+		out.scale = 1.0f + (40 - t) / 80;
+	} else {
+		out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+	}
+    return true;
 }
 
-// 2行以上の出現(コマンドの出力など): 拡大も発光もせず、暗い所から元の色へ浮かび上がる
-static float DurationBulk(const AnimationConfig& c, const AnimState&) {
-    return c.bulk.fadeInTicks;
-}
-static GlyphLook LookBulk(float t, const AnimState&, const AnimationConfig& c,
-                          const GlyphLook& base) {
+// 2行以上の出現(コマンドの出力など): 拡大も発光もせず、30framesで明るい→通常色
+static bool AnimateBulk(float t, const AnimState&, const AnimationConfig& c,
+                        const GlyphLook& base, GlyphLook& out) {
     const BulkConfig& p = c.bulk;
-    GlyphLook look = base;
-    if(t < p.fadeInTicks)
-        look.color = Lerp(look.color, kDefaultBg, 1.0f - t / p.fadeInTicks);
-    return look;
+    out = base;
+    if (t >= 120) return false;
+	if (t <= 40) {
+		out.color = RGB(255,255,255);
+	} else {
+		out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+	}
+    return true;
 }
 
 // 再表示(代替画面からの復帰など): 入力ではないので、短く浮かび上がるだけ。
 // 消えていく側の文字と重なって切り替わる
-static float DurationReveal(const AnimationConfig& c, const AnimState&) {
-    return c.reveal.fadeInTicks;
-}
-static GlyphLook LookReveal(float t, const AnimState&, const AnimationConfig& c,
-                            const GlyphLook& base) {
+static bool AnimateReveal(float t, const AnimState&, const AnimationConfig& c,
+                          const GlyphLook& base, GlyphLook& out) {
+#if 0
     const RevealConfig& p = c.reveal;
-    GlyphLook look = base;
-    if(t < p.fadeInTicks)
-        look.color = Lerp(look.color, kDefaultBg, 1.0f - t / p.fadeInTicks);
-    return look;
+    out = base;
+    if(t >= p.fadeInTicks) return false;
+    out.color = Lerp(out.color, kDefaultBg, 1.0f - t / p.fadeInTicks);
+    return true;
+#else
+	out = base;   // 終わっているときも、out は base のままにする(関数の約束)
+	return false;
+#endif
 }
 
 AnimKind ClassifyAppear(int newGlyphs, int newRows) {
@@ -109,61 +115,59 @@ AnimKind ClassifyAppear(int newGlyphs, int newRows) {
 }
 
 // 移動: 開始時のずれ(fromX, fromY)から、指数減衰で 0 へ近づく。
-// 4tick(60fpsの1フレーム)ごとに、残りのずれの follow の割合だけ縮む
-static constexpr float kSnapPx = 0.3f;   // これより小さなずれは 0 とみなす
-static float DurationMove(const AnimationConfig& c, const AnimState& s) {
-    float d = std::max(std::fabs(s.fromX), std::fabs(s.fromY));
-    if(!c.slideEnabled || c.follow >= 1.0f || d < kSnapPx) return 0.0f;
-    return kTicksPerFrame60 * std::log(kSnapPx / d) / std::log(1.0f - c.follow);
-}
-static GlyphLook LookMove(float t, const AnimState& s, const AnimationConfig& c,
-                          const GlyphLook& base) {
-    GlyphLook look = base;
-    if(t >= DurationMove(c, s)) return look;
+// 4tick(60fpsの1フレーム)ごとに、残りのずれの follow の割合だけ縮む。
+// 残りのずれが kSnapPx より小さくなったら終わり
+static constexpr float kSnapPx = 0.3f;
+static bool AnimateMove(float t, const AnimState& s, const AnimationConfig& c,
+                        const GlyphLook& base, GlyphLook& out) {
+    out = base;
+    if(!c.slideEnabled || c.follow >= 1.0f) return false;
     float remain = std::pow(1.0f - c.follow, t / kTicksPerFrame60);
-    look.offsetX += s.fromX * remain;
-    look.offsetY += s.fromY * remain;
-    return look;
+    float dx = s.fromX * remain, dy = s.fromY * remain;
+    if(std::max(std::fabs(dx), std::fabs(dy)) < kSnapPx) return false;
+    out.offsetX += dx;
+    out.offsetY += dy;
+    return true;
 }
 
-// 消去: 背景色へ溶ける(フェードアウト)
-static float DurationVanish(const AnimationConfig& c, const AnimState&) {
-    return c.fadeEnabled ? c.fadeTicks : 0.0f;
-}
-static GlyphLook LookVanish(float t, const AnimState&, const AnimationConfig& c,
-                            const GlyphLook& base) {
-    GlyphLook look = base;
-    look.color = Lerp(look.color, kDefaultBg, t / c.fadeTicks);
-    return look;
+// 消去: 背景色へ溶ける(フェードアウト)。終わったら文字を捨てる
+static bool AnimateVanish(float t, const AnimState&, const AnimationConfig& c,
+                          const GlyphLook& base, GlyphLook& out) {
+    out = base;
+    if(!c.fadeEnabled || t >= c.fadeTicks) return false;
+    out.color = Lerp(out.color, kDefaultBg, t / c.fadeTicks);
+    return true;
 }
 
 // AnimKind の順に並べる。見た目はこの順に重ねる
 static const Animation kAnimations[kAnimKindCount] = {
-    {"typed",  DurationTyped,  LookTyped},
-    {"burst",  DurationBurst,  LookBurst},
-    {"bulk",   DurationBulk,   LookBulk},
-    {"reveal", DurationReveal, LookReveal},
-    {"move",   DurationMove,   LookMove},
-    {"vanish", DurationVanish, LookVanish},
+    {"typed",  AnimateTyped},
+    {"burst",  AnimateBurst},
+    {"bulk",   AnimateBulk},
+    {"reveal", AnimateReveal},
+    {"move",   AnimateMove},
+    {"vanish", AnimateVanish},
 };
 
-GlyphLook AnimateGlyph(AnimKind kind, float t, const AnimState& state,
-                       const AnimationConfig& config, const GlyphLook& base) {
-    return kAnimations[(int)kind].look(t, state, config, base);
+bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
+                  const AnimationConfig& config, const GlyphLook& base, GlyphLook& out) {
+    return kAnimations[(int)kind].animate(t, state, config, base, out);
 }
 
-static float DurationOf(AnimKind kind, const AnimState& state, const AnimationConfig& c) {
-    return kAnimations[(int)kind].duration(c, state);
+// 種別がまだ続いているか(見た目は捨てる)
+static bool StillRunning(AnimKind kind, const AnimState& state, const AnimationConfig& c) {
+    GlyphLook unused;
+    return AnimateGlyph(kind, state.t, state, c, GlyphLook{}, unused);
 }
 
-// 種別を開始する。長さが 0 なら始めない。戻り値: 始めたか
+// 種別を開始する。t = 0 で終わっているなら始めない。戻り値: 始めたか
 static bool StartAnim(VisualGlyph& g, AnimKind kind, const AnimationConfig& c,
                       float fromX = 0, float fromY = 0) {
     AnimState s;
     s.active = true;
     s.fromX = fromX;
     s.fromY = fromY;
-    if(DurationOf(kind, s, c) <= 0) {
+    if(!StillRunning(kind, s, c)) {
         g.Anim(kind) = AnimState{};
         return false;
     }
@@ -207,7 +211,10 @@ GlyphLook VisualTerminal::LookOf(const VisualGlyph& g) const {
     look.color = g.fg;
     for(int k = 0; k < kAnimKindCount; ++k) {
         const AnimState& s = g.anims[k];
-        if(s.active) look = AnimateGlyph((AnimKind)k, s.t, s, config, look);
+        if(!s.active) continue;
+        GlyphLook next;
+        AnimateGlyph((AnimKind)k, s.t, s, config, look, next);
+        look = next;
     }
     return look;
 }
@@ -326,6 +333,7 @@ void VisualTerminal::ShiftRunDelete(const TerminalScreen& screen) {
 bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     for(auto& kv : glyphs_) kv.second.seen = false;
     stats = TickStats{};
+    ++tickCount_;
 
     // 真実(格子)を走査し、GlyphId で表示状態を対応づける。
     // 初めて見るIDのうち、前回の Tick 以降に振られたものは「新しく書かれた」文字、
@@ -345,6 +353,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
                 g.y = py;
                 if(cell.id < seenNextId_) {
                     StartAnim(g, AnimKind::Reveal, config);
+                    g.born = AnimKind::Reveal;
+                    g.bornTick = tickCount_;
                     ++stats.revealed;
                 } else {
                     written.push_back(cell.id);
@@ -470,7 +480,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
 
     // 新しく書かれた文字の量で、出現の種別を決める(1文字 / 1行の数文字 / 2行以上)
     AnimKind appear = ClassifyAppear((int)written.size(), writtenRows);
-    for(GlyphId id : written) StartAnim(glyphs_[id], appear, config);
+    for(GlyphId id : written) {
+        VisualGlyph& g = glyphs_[id];
+        StartAnim(g, appear, config);
+        g.born = appear;
+        g.bornTick = tickCount_;
+    }
     stats.written = (int)written.size();
     stats.writtenRows = writtenRows;
     if(!written.empty()) stats.appear = appear;
@@ -502,7 +517,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             AnimState& s = g.anims[k];
             if(!s.active) continue;
             s.t += dt;
-            if(s.t >= DurationOf((AnimKind)k, s, config)) {
+            if(!StillRunning((AnimKind)k, s, config)) {
                 s = AnimState{};
                 if((AnimKind)k == AnimKind::Vanish) erase = true;
             } else {
@@ -577,8 +592,7 @@ void VisualTerminal::Draw(HDC dc, const RECT& client, const TerminalScreen& scre
     SetBkMode(dc, TRANSPARENT);
     SetTextAlign(dc, TA_BASELINE | TA_CENTER);
     const int baseAscent = fonts.Get(dc, kFontHeight).ascent;
-    for(const auto& kv : glyphs_) {
-        const VisualGlyph& g = kv.second;
+    auto drawGlyph = [&](const VisualGlyph& g) {
         GlyphLook style = LookOf(g);
         float gx = g.x + style.offsetX;
         float gy = g.y + style.offsetY;
@@ -597,7 +611,14 @@ void VisualTerminal::Draw(HDC dc, const RECT& client, const TerminalScreen& scre
         int length = ToUtf16(g.ch, text);
         ExtTextOutW(dc, (int)(gx + g.cells * kCellWidth * 0.5f + 0.5f),
             (int)(gy + baseAscent + 0.5f + addascent), 0, nullptr, text, length, nullptr);
-    }
+    };
+    // 消えていく文字を先に描き、そのあとに残っている文字・出現する文字を上に重ねる。
+    // glyphs_ は unordered_map で、そのまま回すと順番が決まらず、同じ場所で消える文字と
+    // 出現する文字が重なったとき(emacs の行の挿入など)、どちらが上になるかが毎回変わってちらつく
+    for(const auto& kv : glyphs_)
+        if(kv.second.Dying()) drawGlyph(kv.second);
+    for(const auto& kv : glyphs_)
+        if(!kv.second.Dying()) drawGlyph(kv.second);
 
     // カーソル(ビーム)
     if(!cursorDrawn_) return;
