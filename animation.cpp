@@ -584,6 +584,10 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         }
         if((candCol_ != targetCol_ || candRow_ != targetRow_) &&
            candAge_ >= config.cursorSettleTicks) {
+            // 大きく動いた(セル単位で6以上)なら、滑っていく間、軌跡に火花を撒く
+            float jumpX = (float)(candCol_ - targetCol_);
+            float jumpY = (float)(candRow_ - targetRow_) * kCellHeight / kCellWidth;   // 縦は見た目の長さで
+            if(std::sqrt(jumpX * jumpX + jumpY * jumpY) >= 6.0f) cursorTrail_ = true;
             targetCol_ = candCol_;
             targetRow_ = candRow_;
         }
@@ -600,11 +604,19 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     float cursorFollow = (config.cursorSmooth && config.slideEnabled)
         ? 1.0f - std::pow(1.0f - config.follow, dt / kTicksPerFrame60)
         : 1.0f;
+    float prevX = cursorX_, prevY = cursorY_;
     cursorX_ += (cx - cursorX_) * cursorFollow;
     cursorY_ += (cy - cursorY_) * cursorFollow;
     if(std::fabs(cx - cursorX_) < 0.3f) cursorX_ = cx;
     if(std::fabs(cy - cursorY_) < 0.3f) cursorY_ = cy;
     if(cursorX_ != cx || cursorY_ != cy) animating = true;
+
+    // 大きく動いている間は、この更新で通った区間に火花を撒く(彗星の尾)。着いたら終わり
+    if(cursorTrail_) {
+        if(cursorDrawn_) SpawnCursorTrail(prevX, prevY, cursorX_, cursorY_);
+        if(cursorX_ == cx && cursorY_ == cy) cursorTrail_ = false;
+        if(!particles_.empty()) animating = true;
+    }
 
     return animating;
 }
@@ -644,6 +656,32 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
     }
     ++stats.fireworks;
     return burst;
+}
+
+// カーソルが (x0, y0) から (x1, y1) へ動いた区間に、細かい火花を撒く。
+// カーソルは縦の棒なので、セルの高さのどこかから出す。火花は進む向きの逆へ少し流れ、すぐ消える。
+// 色はカーソルに近い青白い色(花火の虹色とは違う)
+void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float length = std::sqrt(dx * dx + dy * dy);
+    if(length < 0.5f) return;
+    int count = std::min(40, (int)(length / 3.0f) + 1);   // 3px に1粒
+    float ux = dx / length, uy = dy / length;
+    for(int i = 0; i < count; ++i) {
+        float k = (i + Random()) / count;
+        Particle p;
+        p.x0 = x0 + dx * k + 1.0f;                           // 棒(幅2px)の真ん中
+        p.y0 = y0 + dy * k + 3.0f + Random() * (kCellHeight - 6.0f);
+        float back = 0.15f + Random() * 0.35f;              // 進む向きの逆へ
+        float side = (Random() - 0.5f) * 0.5f;              // 横へのばらつき
+        p.vx = -ux * back - uy * side;
+        p.vy = -uy * back + ux * side;
+        p.life = 24.0f + Random() * 36.0f;                  // 24〜60tick(0.1〜0.25秒)
+        p.size = 0.5f + Random() * 0.6f;
+        p.color = Lerp(RGB(150, 190, 255), RGB(235, 240, 255), Random());
+        particles_.push_back(p);
+    }
+    stats.trailSparks += count;
 }
 
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。

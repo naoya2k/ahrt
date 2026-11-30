@@ -326,6 +326,47 @@ int main() {
         CHECK(!animating && v.ParticleCount() == 0);
     }
 
+    Test("カーソルの軌跡: 大きく動いたときだけ、滑っていく間に火花を撒く");
+    {
+        Term t;
+        VisualTerminal v;
+        v.config.cursorSettleTicks = 0;
+        auto settle = [&] { for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4); };
+        v.Tick(t.screen, 4);
+
+        // 1セルだけの移動では撒かない
+        t.Feed("\x1b[1;2H");
+        int sparks = 0;
+        for(int i = 0; i < 20; ++i) { v.Tick(t.screen, 4); sparks += v.stats.trailSparks; }
+        CHECK(sparks == 0 && v.ParticleCount() == 0);
+
+        // 大きく動くと、滑っていく間に撒き、撒いた火花は通った線の近くにある
+        t.Feed("\x1b[10;60H");
+        sparks = 0;
+        int ticksWithSparks = 0;
+        bool alongPath = true;   // 撒いた直後の火花は、出発点(1,0)と目的地(59,9)の間にある
+        for(int i = 0; i < 40; ++i) {
+            v.Tick(t.screen, 4);
+            sparks += v.stats.trailSparks;
+            if(v.stats.trailSparks > 0) {
+                ++ticksWithSparks;
+                std::vector<ParticleDraw> all;
+                v.CollectParticles(all);
+                for(const ParticleDraw& p : all)
+                    if(p.x < 1 * kCellWidth - 4 || p.x > 59 * kCellWidth + 6 ||
+                       p.y < -4 || p.y > 10 * kCellHeight + 4) alongPath = false;
+            }
+        }
+        CHECK(sparks > 0 && ticksWithSparks >= 2);   // 1回で撒くのではなく、動いている間ずっと
+        CHECK(alongPath);
+
+        // 着いたら撒くのをやめ、いつか全部消えてアニメーションが止まる
+        bool animating = true;
+        for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating && v.ParticleCount() == 0);
+        settle();
+    }
+
     Test("消去の花火: 消えた文字の最後の1つからだけ出て、次の消去の花火で前のは終わる");
     {
         Term t;

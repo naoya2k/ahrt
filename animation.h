@@ -227,6 +227,7 @@ public:
         int runShifts = 0;      // 同じ文字の並びの中の挿入・削除を、カーソルの位置へ寄せた回数
         int fireworks = 0;      // 花火を出した数(入力と消去の両方)
         int vanishFireworks = 0;// そのうち消去の花火(0 か 1)
+        int trailSparks = 0;    // カーソルの軌跡に撒いた火花の数
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -246,11 +247,13 @@ private:
     void ShiftRunDelete(const TerminalScreen& screen);
     // 文字(セルの左上が x, y)のインクの中心から花火を出す。戻り値: その花火の番号
     uint32_t SpawnFirework(char32_t ch, int cells, float x, float y);
+    void SpawnCursorTrail(float x0, float y0, float x1, float y1);
     float Random();                     // 0 以上 1 未満
 
     std::vector<Particle> particles_;
     uint32_t nextBurst_ = 1;            // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
+    bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
     uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;
