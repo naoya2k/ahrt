@@ -192,6 +192,12 @@ GlyphLook VisualTerminal::LookOf(const VisualGlyph& g) const {
     return look;
 }
 
+// a が b より読む順で後ろにあるか(下の行ほど後ろ、同じ行なら右ほど後ろ)
+static bool ReadsAfter(const VisualGlyph& a, const VisualGlyph& b) {
+    int ay = (int)std::lround(a.y / kCellHeight), by = (int)std::lround(b.y / kCellHeight);
+    return ay != by ? ay > by : a.x > b.x;
+}
+
 // ---------------------------------------------------------------------------
 // 同じ文字の並び(「oooo」など)の中での挿入・削除
 //
@@ -469,12 +475,30 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         ShiftRunDelete(screen);
     }
 
-    // 1文字の出現(キー入力)では、その文字の中心から花火を出す。
-    // 並びの中の挿入で表示の状態が入れ替わった後に見るので、挿入した位置から出る
+    // 出現の花火。並びの中の挿入で表示の状態が入れ替わった後に見るので、挿入した位置から出る
+    //   * 1文字の出現(キー入力): その文字の中心から
+    //   * 複数の文字が一度に出た(数文字・2行以上): 最初に出た行(いちばん上の行)の、
+    //     左端と右端の文字から。1行が出たとき、左右の端から広がるように見える。
+    //     (コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る)
+    const VisualGlyph* left = nullptr;
+    const VisualGlyph* right = nullptr;
+    auto rowOf = [](const VisualGlyph& g) { return (int)std::lround(g.y / kCellHeight); };
     for(auto& kv : glyphs_) {
         const VisualGlyph& g = kv.second;
-        if(g.bornTick == tickCount_ && g.born == AnimKind::Typed) SpawnFirework(g);
+        if(g.bornTick != tickCount_) continue;
+        if(g.born == AnimKind::Typed) {
+            SpawnFirework(g.ch, g.cells, g.x, g.y);
+        } else if(g.born == AnimKind::Burst || g.born == AnimKind::Bulk) {
+            if(!left || rowOf(g) < rowOf(*left)) {   // もっと上の行: その行で数え直す
+                left = right = &g;
+            } else if(rowOf(g) == rowOf(*left)) {
+                if(g.x < left->x) left = &g;
+                if(g.x > right->x) right = &g;
+            }
+        }
     }
+    if(left) SpawnFirework(left->ch, left->cells, left->x, left->y);
+    if(right && right != left) SpawnFirework(right->ch, right->cells, right->x, right->y);
 
     // パーティクルの時間を進め、寿命が尽きたものを捨てる
     bool animating = false;
@@ -489,6 +513,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     }
     if(!particles_.empty()) animating = true;
 
+    // この更新で消え始めた文字のうち、読む順でいちばん後ろのもの(消去の花火を出す)
+    bool lastFound = false;
+    VisualGlyph last;
     for(auto it = glyphs_.begin(); it != glyphs_.end();) {
         VisualGlyph& g = it->second;
         if(!g.seen && !g.Dying()) {
@@ -498,6 +525,10 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             g.y += now.offsetY;
             for(AnimState& s : g.anims) s = AnimState{};
             ++stats.vanished;
+            if(!lastFound || ReadsAfter(g, last)) {
+                last = g;
+                lastFound = true;
+            }
             if(!StartAnim(g, AnimKind::Vanish, config)) {
                 it = glyphs_.erase(it);
                 continue;
@@ -521,6 +552,24 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             continue;
         }
         ++it;
+    }
+
+    // 消去の花火: 消えた文字の最後の1つからだけ出す。同時に出ているのは1つだけで、
+    // 次の消去の花火が出たら、前の花火の火花は終わりにする(順番に消していくとき)
+    if(lastFound) {
+        if(vanishBurst_ != 0) {
+            for(size_t i = 0; i < particles_.size();) {
+                if(particles_[i].burst == vanishBurst_) {
+                    particles_[i] = particles_.back();
+                    particles_.pop_back();
+                } else {
+                    ++i;
+                }
+            }
+        }
+        vanishBurst_ = SpawnFirework(last.ch, last.cells, last.x, last.y);
+        ++stats.vanishFireworks;
+        animating = true;
     }
 
     // カーソル: 表示中の位置だけを見て、同じ位置に落ち着いたら目標にする
@@ -571,10 +620,11 @@ float VisualTerminal::Random() {
 }
 
 // 文字の中心から、火花を放射状に飛ばす。色は花火ごとに1つの色相を選び、少しずつばらつかせる
-void VisualTerminal::SpawnFirework(const VisualGlyph& g) {
-    float cx = g.cells * kCellWidth * 0.5f, cy = kCellHeight * 0.5f;
-    if(glyphCenter) glyphCenter(g.ch, g.cells, cx, cy);
-    float x0 = g.x + cx, y0 = g.y + cy;
+uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y) {
+    float cx = cells * kCellWidth * 0.5f, cy = kCellHeight * 0.5f;
+    if(glyphCenter) glyphCenter(ch, cells, cx, cy);
+    float x0 = x + cx, y0 = y + cy;
+    uint32_t burst = nextBurst_++;
 
     const int count = 28;
     float hue = Random() * 360.0f;
@@ -589,9 +639,11 @@ void VisualTerminal::SpawnFirework(const VisualGlyph& g) {
         p.life = 50.0f + Random() * 40.0f;              // 50〜90tick(約0.2〜0.4秒)
         p.size = 0.9f + Random() * 0.9f;
         p.color = Rainbow(hue + (Random() - 0.5f) * 60.0f, 1.0f);
+        p.burst = burst;
         particles_.push_back(p);
     }
     ++stats.fireworks;
+    return burst;
 }
 
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。

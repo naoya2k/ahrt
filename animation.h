@@ -163,6 +163,7 @@ struct Particle {
     float life = 60;                // 寿命(tick)
     float size = 1.5f;              // 芯の半径(px)
     COLORREF color = RGB(255, 255, 255);
+    uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号)
 };
 
 // 描画する1粒。加算合成で描く(重なるほど明るくなる)
@@ -224,7 +225,8 @@ public:
         int moved = 0;          // 移動を始めた数(書き直し分を含む)
         int vanished = 0;       // 消え始めた数
         int runShifts = 0;      // 同じ文字の並びの中の挿入・削除を、カーソルの位置へ寄せた回数
-        int fireworks = 0;      // 花火を出した数
+        int fireworks = 0;      // 花火を出した数(入力と消去の両方)
+        int vanishFireworks = 0;// そのうち消去の花火(0 か 1)
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -242,10 +244,13 @@ private:
     void AssignState(GlyphId target, const VisualGlyph& src, float px, float py);
     void ShiftRunInsert(const TerminalScreen& screen, const std::vector<GlyphId>& written);
     void ShiftRunDelete(const TerminalScreen& screen);
-    void SpawnFirework(const VisualGlyph& g);
+    // 文字(セルの左上が x, y)のインクの中心から花火を出す。戻り値: その花火の番号
+    uint32_t SpawnFirework(char32_t ch, int cells, float x, float y);
     float Random();                     // 0 以上 1 未満
 
     std::vector<Particle> particles_;
+    uint32_t nextBurst_ = 1;            // 次の花火の番号
+    uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;

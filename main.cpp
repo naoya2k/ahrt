@@ -44,10 +44,11 @@ void LogTick(float dt) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // draw / glyphs は直前に描いたフレームのもの(EndDraw の垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | fw=%d vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
         now.QuadPart * 1000.0 / g.frequency.QuadPart, dt, g.packetsSinceTick, g.bytesSinceTick,
         s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
-        s.vanished, s.revealed, g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
+        s.vanished, s.revealed, s.fireworks, s.vanishFireworks,
+        g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
     fflush(log);
 }
 

@@ -298,18 +298,78 @@ int main() {
         v.CollectParticles(sparks);
         CHECK(std::fabs(sparks.back().x - (kCellWidth + 3)) < 1e-3f && std::fabs(sparks.back().y - 5) < 1e-3f);
 
-        // 数文字・複数行の出現では出ない
-        t.Feed("cde");
-        v.Tick(t.screen, 4);
-        CHECK(v.stats.fireworks == 0);
-        t.Feed("\r\nxy\r\nz");
-        v.Tick(t.screen, 4);
-        CHECK(v.stats.fireworks == 0);
+        // 複数の文字が一度に出たら、最初に出た行の左端と右端の文字から(2つ)
+        v.glyphCenter = nullptr;   // セルの中心から出す
+        auto sparksAt = [&](int col, int row) {   // 生まれた直後の火花が、そのセルの中心にあるか
+            std::vector<ParticleDraw> all;
+            v.CollectParticles(all);
+            int n = 0;
+            for(const ParticleDraw& p : all)
+                if(std::fabs(p.x - (col + 0.5f) * kCellWidth) < 1 &&
+                   std::fabs(p.y - (row + 0.5f) * kCellHeight) < 1) ++n;
+            return n;
+        };
+        t.Feed("cde");   // 2〜4列目
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.fireworks == 2 && v.stats.appear == AnimKind::Burst);
+        CHECK(sparksAt(2, 0) > 0 && sparksAt(4, 0) > 0 && sparksAt(3, 0) == 0);
+        // 出力の行と次のプロンプトが同じ更新で届いても、出力の行(上の行)の両端から
+        t.Feed("\r\nxyzw\r\n$ ");   // 1行目に xyzw、2行目にプロンプト
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.fireworks == 2 && v.stats.appear == AnimKind::Bulk);
+        CHECK(sparksAt(0, 1) > 0 && sparksAt(3, 1) > 0);
+        CHECK(sparksAt(1, 1) == 0 && sparksAt(0, 2) == 0);
 
         // いつか全部消えて、アニメーションが止まる(10秒以内)
         bool animating = true;
         for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(t.screen, 4);
         CHECK(!animating && v.ParticleCount() == 0);
+    }
+
+    Test("消去の花火: 消えた文字の最後の1つからだけ出て、次の消去の花火で前のは終わる");
+    {
+        Term t;
+        VisualTerminal v;
+        auto settle = [&] { for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4); };
+        auto sparksAround = [&](float cx, float cy) {   // 生まれた直後の火花がこの点のまわりにあるか
+            std::vector<ParticleDraw> sparks;
+            v.CollectParticles(sparks);
+            int n = 0;
+            for(const ParticleDraw& p : sparks)
+                if(std::fabs(p.x - cx) < 3 && std::fabs(p.y - cy) < 3) ++n;   // t=0 なので中心にいる
+            return n;
+        };
+        t.Feed("abcdef");
+        settle();
+        CHECK(v.ParticleCount() == 0);
+
+        // 1文字消す(Backspace): その文字から1つ
+        t.Feed("\b\x1b[K");
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.vanishFireworks == 1 && v.stats.fireworks == 1);
+        CHECK(sparksAround(5 * kCellWidth + kCellWidth * 0.5f, kCellHeight * 0.5f) > 0);
+        size_t one = v.ParticleCount();
+
+        // 続けてもう1文字: 前の花火は終わり、新しい花火だけになる
+        t.Feed("\b\x1b[K");
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.vanishFireworks == 1 && v.ParticleCount() == one);
+        CHECK(sparksAround(4 * kCellWidth + kCellWidth * 0.5f, kCellHeight * 0.5f) > 0);
+        CHECK(sparksAround(5 * kCellWidth + kCellWidth * 0.5f, kCellHeight * 0.5f) == 0);
+        settle();
+
+        // 複数を同時に消す: 最後(読む順でいちばん後ろ)の文字からだけ
+        t.Feed("\r\x1b[K");   // abcd を消す
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.vanished == 4 && v.stats.vanishFireworks == 1 && v.ParticleCount() == one);
+        CHECK(sparksAround(3 * kCellWidth + kCellWidth * 0.5f, kCellHeight * 0.5f) > 0);
+
+        // 入力の花火は消去の花火を終わらせない(別々)
+        t.Feed("x");
+        v.Tick(t.screen, 0);
+        CHECK(v.ParticleCount() == one * 2);
+        settle();
+        CHECK(v.ParticleCount() == 0);
     }
 
     Test("行の書き直しによる挿入・削除は、残りの文字の移動として扱う(光らない)");
