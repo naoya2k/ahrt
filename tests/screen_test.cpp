@@ -1,0 +1,859 @@
+// screen_test.cpp — 画面の論理(全角・UTF-8)をウィンドウ無しで検証する
+//   ビルドと実行:  ./tests/run_tests.sh
+#include "../screen.h"
+#include "../vt_parser.h"
+#include "../animation.h"
+#include <cstdio>
+
+static int failures = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if(!(cond)) {                                                        \
+            std::printf("  FAIL line %d: %s\n", __LINE__, #cond);             \
+            ++failures;                                                      \
+        }                                                                    \
+    } while(0)
+
+struct Term {
+    TerminalScreen screen;
+    VtParser parser{screen};
+    Utf8Decoder utf8;
+
+    void Feed(const std::string& bytes) {
+        std::vector<char32_t> text;
+        utf8.Feed(bytes, text);
+        parser.Feed(text);
+    }
+    const TerminalCell& At(int x, int y = 0) const { return screen.CellAt(x, y); }
+
+    // 先頭から n セルを「文字(幅)」の形で表示。後続セルは '_'、空白は '.'
+    void Dump(int n, int y = 0) const {
+        std::printf("  row%d:", y);
+        for(int x = 0; x < n; ++x) {
+            const TerminalCell& c = At(x, y);
+            if(c.width == 0) std::printf(" _");
+            else if(c.ch == U' ') std::printf(" .");
+            else std::printf(" %s", ToUtf8(c.ch).c_str());
+        }
+        std::printf("\n");
+    }
+};
+
+// 全角の不変条件: 先頭(幅2)の右は必ず後続(幅0)で、後続の左は必ず先頭
+static bool Consistent(const Term& t) {
+    for(int y = 0; y < t.screen.Rows(); ++y) {
+        for(int x = 0; x < t.screen.Columns(); ++x) {
+            const TerminalCell& c = t.At(x, y);
+            if(c.width == 2) {
+                if(x + 1 >= t.screen.Columns() || t.At(x + 1, y).width != 0) return false;
+                if(c.id == 0) return false;
+            }
+            if(c.width == 0) {
+                if(x == 0 || t.At(x - 1, y).width != 2) return false;
+                if(c.id != 0) return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void Test(const char* name) { std::printf("[%s]\n", name); }
+int main() {
+    Test("CharWidth");
+    CHECK(CharWidth(U'a') == 1);
+    CHECK(CharWidth(U'あ') == 2);
+    CHECK(CharWidth(U'漢') == 2);
+    CHECK(CharWidth(U'ｱ') == 1);           // 半角カナ
+    CHECK(CharWidth(U'　') == 2);          // 全角スペース
+    CHECK(CharWidth(U'Ａ') == 2);          // 全角英字
+    CHECK(CharWidth(U'─') == 1);           // 曖昧幅は半角
+    CHECK(CharWidth(0x3099) == 0);         // 結合濁点
+    CHECK(CharWidth(0x20BB7) == 2);        // 𠮷
+    CHECK(CharWidth(0x1F600) == 2);        // 😀
+
+    Test("Utf8Decoder: 分割入力と不正入力");
+    {
+        Utf8Decoder d;
+        std::vector<char32_t> out;
+        std::string s = "あ";               // E3 81 82
+        d.Feed(s.substr(0, 1), out);
+        CHECK(out.empty());
+        d.Feed(s.substr(1), out);
+        CHECK(out.size() == 1 && out[0] == U'あ');
+        out.clear();
+        d.Feed(std::string("\xF0\xA0\xAE\xB7", 4), out);   // 𠮷
+        CHECK(out.size() == 1 && out[0] == 0x20BB7);
+        out.clear();
+        d.Feed(std::string("\xE3\x41", 2), out);           // 途中で壊れた列
+        CHECK(out.size() == 2 && out[0] == 0xFFFD && out[1] == U'A');
+        out.clear();
+        d.Feed(std::string("\xC0\x80\xFF", 3), out);       // 過長表現・不正バイト
+        CHECK(!out.empty() && out[0] == 0xFFFD);
+    }
+
+    Test("LFは列を変えない(emacsの行番号が消える不具合)");
+    {
+        Term t;
+        t.Feed("ab\ncd");              // LFのみ: 下の行の同じ列(2)から続く
+        CHECK(t.At(0, 0).ch == U'a' && t.At(1, 0).ch == U'b');
+        CHECK(t.At(2, 1).ch == U'c' && t.At(3, 1).ch == U'd');
+        CHECK(t.At(0, 1).ch == U' ');
+        t.Feed("\r\nef");              // CR+LF: 行頭から
+        CHECK(t.At(0, 2).ch == U'e');
+        // 最右列の自動折り返しは、従来どおり行頭へ戻る
+        Term u;
+        u.Feed(std::string(kColumns, 'x'));
+        u.Feed("y");
+        CHECK(u.At(0, 1).ch == U'y');
+        // 位置指定のあとLFで下へ、同じ列に書く(ConPTYの更新パターン)
+        Term v;
+        v.Feed("\x1b[4;5H\x0a↵");
+        CHECK(v.At(4, 4).ch == U'↵');
+    }
+
+    Test("カーソルの表示状態(CSI ? 25 h/l)");
+    {
+        Term t;
+        CHECK(t.screen.CursorVisible());
+        t.Feed("\x1b[?25l");
+        CHECK(!t.screen.CursorVisible());
+        t.Feed("\x1b[?12l");                 // 25を含まない → 変わらない
+        CHECK(!t.screen.CursorVisible());
+        t.Feed("\x1b[?12;25h");              // 複数指定の中に25
+        CHECK(t.screen.CursorVisible());
+        t.Feed("\x1b[>25l");                 // '?' 以外の接頭辞は無視
+        CHECK(t.screen.CursorVisible());
+        t.Feed("\x1b[25l");                  // 接頭辞なし(別の意味) も無視
+        CHECK(t.screen.CursorVisible());
+    }
+
+    Test("カーソルアニメ: 一瞬だけ飛ぶ位置は無視し、非表示中は動かさない");
+    {
+        Term t;
+        VisualTerminal v;
+        int x = -1, y = -1;
+        v.Tick(t.screen, 4);
+        v.CursorPixel(x, y);
+        CHECK(x == 0 && y == 0);
+
+        // モードラインへ一瞬だけ飛んで(1フレーム)、すぐ戻る → 目標は動かない
+        t.Feed("\x1b[31;37H");
+        v.Tick(t.screen, 4);
+        t.Feed("\x1b[5;5H");
+        v.Tick(t.screen, 4);
+        v.CursorPixel(x, y);
+        CHECK(x == 0 && y == 0);
+
+        // 同じ位置に居続ければ、10tick経過後に目標になる
+        for(int i = 0; i < 4; ++i) v.Tick(t.screen, 4);
+        v.CursorPixel(x, y);
+        CHECK(x == 4 * kCellWidth && y == 4 * kCellHeight);
+
+        // 非表示の間は、動いても目標を更新しない
+        t.Feed("\x1b[?25l\x1b[20;20H");
+        for(int i = 0; i < 6; ++i) v.Tick(t.screen, 4);
+        v.CursorPixel(x, y);
+        CHECK(x == 4 * kCellWidth && y == 4 * kCellHeight);
+
+        // 表示に戻して落ち着けば、新しい位置へ
+        t.Feed("\x1b[?25h");
+        for(int i = 0; i < 6; ++i) v.Tick(t.screen, 4);
+        v.CursorPixel(x, y);
+        CHECK(x == 19 * kCellWidth && y == 19 * kCellHeight);
+    }
+
+    Test("カーソルアニメ: 設定0なら即座に追従");
+    {
+        Term t;
+        VisualTerminal v;
+        v.config.cursorSettleTicks = 0;
+        v.Tick(t.screen, 4);
+        t.Feed("\x1b[10;10H");
+        v.Tick(t.screen, 4);
+        int x, y;
+        v.CursorPixel(x, y);
+        CHECK(x == 9 * kCellWidth && y == 9 * kCellHeight);
+    }
+
+    Test("アニメ種別: 効果が始まってからの時間(tick)で見た目が決まる");
+    {
+        AnimationConfig c;
+        GlyphLook base;
+        base.color = RGB(200, 200, 200);
+        AnimState s;
+
+        // 1文字の出現: t=0 で最大の拡大、popTicks 後は等倍。glowTicks 後は元の色
+        GlyphLook a0 = AnimateGlyph(AnimKind::Typed, 0, s, c, base);
+        CHECK(std::fabs(a0.scale - (1.0f + c.typed.popScale)) < 1e-4f);
+        GlyphLook a1 = AnimateGlyph(AnimKind::Typed, c.typed.popTicks, s, c, base);
+        CHECK(std::fabs(a1.scale - 1.0f) < 1e-4f);
+        GlyphLook a2 = AnimateGlyph(AnimKind::Typed, c.typed.glowTicks, s, c, base);
+        CHECK(a2.color == base.color && a2.offsetX == 0 && a2.offsetY == 0);
+
+        // 数文字の出現: 拡大は1文字より控えめ
+        GlyphLook b0 = AnimateGlyph(AnimKind::Burst, 0, s, c, base);
+        CHECK(b0.scale > 1.0f && b0.scale < a0.scale);
+        // 2行以上・再表示: 拡大せず、暗い所から元の色へ
+        GlyphLook k0 = AnimateGlyph(AnimKind::Bulk, 0, s, c, base);
+        CHECK(k0.scale == 1.0f && GetRValue(k0.color) < GetRValue(base.color));
+        GlyphLook k1 = AnimateGlyph(AnimKind::Bulk, c.bulk.fadeInTicks, s, c, base);
+        CHECK(k1.color == base.color);
+        GlyphLook r0 = AnimateGlyph(AnimKind::Reveal, 0, s, c, base);
+        CHECK(r0.scale == 1.0f);
+
+        // 分類: 1文字 / 1行の数文字 / 2行以上
+        CHECK(ClassifyAppear(1, 1) == AnimKind::Typed);
+        CHECK(ClassifyAppear(5, 1) == AnimKind::Burst);
+        CHECK(ClassifyAppear(2, 2) == AnimKind::Bulk);
+
+        // 移動: t=0 で開始時のずれ、4tickごとに (1-follow) 倍
+        s.fromX = -100; s.fromY = 40;
+        GlyphLook m0 = AnimateGlyph(AnimKind::Move, 0, s, c, base);
+        CHECK(std::fabs(m0.offsetX + 100) < 1e-3f && std::fabs(m0.offsetY - 40) < 1e-3f);
+        GlyphLook m1 = AnimateGlyph(AnimKind::Move, 4, s, c, base);
+        CHECK(std::fabs(m1.offsetX + 100 * (1 - c.follow)) < 1e-3f);
+        CHECK(m1.scale == 1.0f && m1.color == base.color);
+
+        // 消去: 終わりで背景色以下の暗さ(Lerp は終端で黒まで落とす)
+        GlyphLook v1 = AnimateGlyph(AnimKind::Vanish, c.fadeTicks, AnimState{}, c, base);
+        CHECK(GetRValue(v1.color) <= GetRValue(kDefaultBg) &&
+              GetBValue(v1.color) <= GetBValue(kDefaultBg));
+    }
+
+    Test("出現の種別: 1回の更新で出た量で分かれ、代替画面からの復帰は再表示になる");
+    {
+        Term t;
+        VisualTerminal v;
+        auto kindOf = [&](int x, int y) {
+            const VisualGlyph* g = v.Find(t.At(x, y).id);
+            if(!g) return AnimKind::Count;
+            for(int k = 0; k < kAnimKindCount; ++k)
+                if(k != (int)AnimKind::Move && g->anims[k].active) return (AnimKind)k;
+            return AnimKind::Count;
+        };
+        t.Feed("a");
+        v.Tick(t.screen, 4);
+        CHECK(kindOf(0, 0) == AnimKind::Typed);
+        t.Feed("bcd");
+        v.Tick(t.screen, 4);
+        CHECK(kindOf(1, 0) == AnimKind::Burst && kindOf(3, 0) == AnimKind::Burst);
+        CHECK(kindOf(0, 0) == AnimKind::Typed);              // 前からの文字は変わらない
+        t.Feed("\r\nxy\r\nz");
+        v.Tick(t.screen, 4);
+        CHECK(kindOf(0, 1) == AnimKind::Bulk && kindOf(0, 2) == AnimKind::Bulk);
+        t.Feed("あ");                                        // 全角1文字も1文字
+        v.Tick(t.screen, 4);
+        CHECK(kindOf(1, 2) == AnimKind::Typed);
+
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        GlyphId a = t.At(0, 0).id;
+        t.Feed("\x1b[?1049h\x1b[HALT");
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // 主画面の文字は消え終わる
+        CHECK(v.Find(a) == nullptr);
+        t.Feed("\x1b[?1049l");
+        v.Tick(t.screen, 4);
+        CHECK(t.At(0, 0).id == a && v.Find(a) != nullptr);
+        CHECK(kindOf(0, 0) == AnimKind::Reveal && kindOf(0, 1) == AnimKind::Reveal);
+        // 復帰と同じ更新で書かれた文字は、新しい文字として扱う
+        t.Feed("\x1b[?1049h\x1b[?1049lQ");
+        v.Tick(t.screen, 4);
+        CHECK(t.At(3, 2).ch == U'Q' && kindOf(3, 2) == AnimKind::Typed);
+    }
+
+    Test("行の書き直しによる挿入・削除は、残りの文字の移動として扱う(光らない)");
+    {
+        Term t;
+        VisualTerminal v;
+        auto kindOf = [&](int x, int y) {
+            const VisualGlyph* g = v.Find(t.At(x, y).id);
+            if(!g) return AnimKind::Count;
+            for(int k = 0; k < kAnimKindCount; ++k)
+                if(k != (int)AnimKind::Move && g->anims[k].active) return (AnimKind)k;
+            return AnimKind::Count;
+        };
+        auto moving = [&](int x, int y) {
+            const VisualGlyph* g = v.Find(t.At(x, y).id);
+            return g && g->Anim(AnimKind::Move).active;
+        };
+        t.Feed("$ abcdefgh");
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+
+        // "abc|defgh" に X を挿入: ConPTY は「X」と、ずれた残り「defgh」を書き直して送る
+        t.Feed("\x1b[1;6HXdefgh\x1b[1;7H");
+        v.Tick(t.screen, 4);
+        CHECK(t.At(5).ch == U'X' && kindOf(5, 0) == AnimKind::Typed);  // 挿入した1文字だけが出現
+        for(int x = 6; x <= 10; ++x) CHECK(kindOf(x, 0) == AnimKind::Count && moving(x, 0));
+
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        // X を削除: 残りを1つ左へ書き直し、行末を消す
+        t.Feed("\x1b[1;6Hdefgh\x1b[K\x1b[1;6H");
+        v.Tick(t.screen, 4);
+        for(int x = 5; x <= 9; ++x) CHECK(kindOf(x, 0) == AnimKind::Count && moving(x, 0));
+        CHECK(t.At(10).ch == U' ');
+
+        // 同じ文字が並んでいても、いちばん近いものへ対応づける
+        t.Feed("\r\x1b[2Kaaaa");
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        t.Feed("\rbaaaa");
+        v.Tick(t.screen, 4);
+        CHECK(kindOf(0, 0) == AnimKind::Typed);
+        for(int x = 1; x <= 4; ++x) CHECK(kindOf(x, 0) == AnimKind::Count);
+
+        // 大量の書き直し(3行以上)では、同じ文字があっても移動にしない(横へ飛び交わない)
+        t.Feed("\x1b[2;1H00 ff 00 ff\r\n00 ff 00 ff\r\n00 ff 00 ff");
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[2;1Hf00 ff 00 f\r\nf00 ff 00 f\r\nf00 ff 00 f");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.rewrittenMoves == 0 && v.stats.appear == AnimKind::Bulk);
+
+        // 1行の中でずれがそろわないもの(別の文字列への書き換え)は、そろったものだけ移動にする
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[2;1H\x1b[2K0f0f0f");
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[2;1Hf0f0f0");   // 1つ右へずれた、とも、1つ左へずれた、とも読める
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.rewrittenMoves == 5);   // どちらか一方のずれ(5文字)だけ
+        CHECK(v.stats.written == 1);
+
+        // 設定で無効にすれば、従来どおり新しい文字として出る
+        v.config.rewriteAsMove = false;
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[1;1Hcbaaaa");
+        v.Tick(t.screen, 4);
+        CHECK(kindOf(1, 0) == AnimKind::Burst);
+    }
+
+    Test("同じ文字の並びの中の挿入・削除は、カーソルの位置で起きたように見せる");
+    {
+        Term t;
+        VisualTerminal v;
+        auto glyphAt = [&](int x) { return v.Find(t.At(x, 0).id); };
+        auto appearing = [&](const VisualGlyph* g) {
+            return g && (g->Anim(AnimKind::Typed).active || g->Anim(AnimKind::Burst).active);
+        };
+        auto settle = [&] { for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4); };
+        t.Feed("$ echoooo");          // o は 5〜8
+        settle();
+
+        // h と o の間に o を挿入: ConPTY は右端(9)に o を1つ書き、カーソルを 6 へ置くだけ
+        t.Feed("\x1b[1;10Ho\x1b[1;7H");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.runShifts == 1);
+        CHECK(appearing(glyphAt(5)));                       // 挿入した位置で出現
+        for(int x = 6; x <= 9; ++x) {
+            CHECK(!appearing(glyphAt(x)));                  // 右端は光らない
+            CHECK(glyphAt(x) && glyphAt(x)->Anim(AnimKind::Move).active);   // 1つ右へ滑る
+        }
+        CHECK(!glyphAt(5)->Anim(AnimKind::Move).active);    // 新しい o は滑ってこない
+        settle();
+
+        // カーソル 6 で Backspace: ConPTY は右端(9)を消し、カーソルを 5 へ置くだけ
+        GlyphId tail = t.At(9, 0).id;
+        t.Feed("\x1b[1;10H\x1b[K\x1b[1;6H");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.runShifts == 1);
+        const VisualGlyph* gone = v.Find(tail);
+        CHECK(gone && gone->Dying() && gone->x == 5 * kCellWidth);   // 消すのは削除した位置
+        for(int x = 5; x <= 8; ++x) CHECK(glyphAt(x) && glyphAt(x)->Anim(AnimKind::Move).active);
+        settle();
+
+        // 並びの右端で打つ・消すのは、ふつうの入力・削除(入れ替えない)
+        t.Feed("\x1b[1;10Ho");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.runShifts == 0 && appearing(glyphAt(9)));
+        settle();
+        t.Feed("\x1b[1;10H\x1b[K");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.runShifts == 0);
+    }
+
+    Test("代替画面 1049: 保存・切り替え・消去・復元");
+    {
+        Term t;
+        t.Feed("main\r\nline2");
+        GlyphId mainId = t.At(0).id;
+        CHECK(t.screen.CursorX() == 5 && t.screen.CursorY() == 1);
+        t.Feed("\x1b[?1049h");
+        CHECK(t.screen.AlternateScreen());
+        CHECK(t.At(0).ch == U' ' && t.At(0).id == 0);      // 代替画面は空
+        CHECK(t.screen.CursorX() == 5 && t.screen.CursorY() == 1);   // カーソルはそのまま
+        t.Feed("\x1b[H\x1b[31malt");
+        CHECK(t.At(0).ch == U'a' && t.At(0).id != mainId);
+        t.Feed("\x1b[?1049l");
+        CHECK(!t.screen.AlternateScreen());
+        CHECK(t.At(0).ch == U'm' && t.At(0).id == mainId);  // 主画面は元のまま(IDも)
+        CHECK(t.At(0, 1).ch == U'l');
+        CHECK(t.screen.CursorX() == 5 && t.screen.CursorY() == 1);   // カーソルを復元
+        t.Feed("x");
+        CHECK(t.At(5, 1).ch == U'x' && t.At(5, 1).fg == kDefaultFg); // 色も復元
+        // もう一度入ると、前回の代替画面の内容は消えている
+        t.Feed("\x1b[?1049h");
+        CHECK(t.At(0).ch == U' ');
+        t.Feed("\x1b[?1049l");
+        // 二重の h / l は何もしない
+        t.Feed("\x1b[?1049l");
+        CHECK(t.At(0).ch == U'm');
+    }
+
+    Test("代替画面 47 / 1047 と、カーソルの保存(ESC 7/8, CSI s/u, ?1048)");
+    {
+        Term t;
+        t.Feed("abc\x1b[?47hXY\x1b[?47l");
+        CHECK(t.At(0).ch == U'a');
+        t.Feed("\x1b[?47h");
+        CHECK(t.At(3).ch == U'X');                          // 47 は消さない
+        t.Feed("\x1b[?47l\x1b[?1047h");
+        CHECK(t.At(3).ch == U'X');                          // 1047 は入るときは消さない
+        t.Feed("\x1b[?1047l\x1b[?1047h");
+        CHECK(t.At(3).ch == U' ');                          // 出るときに消している
+        t.Feed("\x1b[?1047l");
+
+        t.Feed("\x1b[3;4H\x1b" "7\x1b[10;10H\x1b" "8");
+        CHECK(t.screen.CursorX() == 3 && t.screen.CursorY() == 2);
+        t.Feed("\x1b[5;6H\x1b[s\x1b[1;1H\x1b[u");
+        CHECK(t.screen.CursorX() == 5 && t.screen.CursorY() == 4);
+        t.Feed("\x1b[7;8H\x1b[?1048h\x1b[1;1H\x1b[?1048l");
+        CHECK(t.screen.CursorX() == 7 && t.screen.CursorY() == 6);
+    }
+
+    Test("リサイズ: 内容を保ち、はみ出しは切り、カーソルの行を残す");
+    {
+        Term t;
+        t.Feed("hello\r\nあいう");
+        GlyphId h = t.At(0).id;
+        t.screen.Resize(120, 40);
+        CHECK(t.screen.Columns() == 120 && t.screen.Rows() == 40);
+        CHECK(t.At(0).ch == U'h' && t.At(0).id == h);
+        CHECK(t.At(0, 1).ch == U'あ' && Consistent(t));
+        CHECK(t.At(119, 39).ch == U' ');
+
+        // 全角が右端で切れる: 先頭だけ残らない
+        t.screen.Resize(5, 40);   // 「う」(4〜5列目)が右端で切れる
+        CHECK(t.At(2, 1).ch == U'い' && t.At(3, 1).width == 0);
+        CHECK(t.At(4, 1).ch == U' ' && t.At(4, 1).width == 1);
+        CHECK(Consistent(t));
+
+        // 行が減ってカーソルが外に出るなら、上の行を捨てる
+        t.screen.Resize(80, 40);
+        t.Feed("\x1b[30;1Hbottom");
+        t.screen.Resize(80, 10);
+        CHECK(t.screen.CursorY() == 9);
+        CHECK(t.At(0, 9).ch == U'b');
+        CHECK(Consistent(t));
+
+        // 新しい大きさで動く(スクロール領域・最右列の折り返し・CSI r の既定値)
+        t.Feed("\x1b[r\x1b[10;1H");
+        t.Feed(std::string(80, 'z') + "q");
+        CHECK(t.At(0, 9).ch == U'q' && t.At(79, 8).ch == U'z');
+        CHECK(Consistent(t));
+    }
+
+    Test("リサイズ: 代替画面に居ても両方の画面がそろう");
+    {
+        Term t;
+        t.Feed("\x1b[20;1Hmain\x1b[?1049h\x1b[Halt");
+        t.screen.Resize(50, 10);
+        CHECK(t.At(0).ch == U'a');
+        t.Feed("\x1b[?1049l");
+        // 戻り先のカーソル(20行目)が残るように主画面も上を捨てている
+        CHECK(t.screen.CursorY() == 9 && t.screen.CursorX() == 4);
+        CHECK(t.At(0, 9).ch == U'm');
+        CHECK(Consistent(t));
+    }
+
+    Test("リサイズ: Visual層も新しい大きさで走査する");
+    {
+        Term t;
+        VisualTerminal v;
+        t.screen.Resize(30, 6);
+        t.Feed("\x1b[6;30Hz");
+        v.Tick(t.screen, 4);   // 範囲外を読まない(落ちない)
+        Selection s;
+        s.Set(0, 0, 99, 40);   // 古い大きさの選択でも、画面の外は読まない
+        CHECK(SelectionText(t.screen, s).size() > 0);
+    }
+
+    Test("全角は2セル: 先頭+後続");
+    {
+        Term t;
+        t.Feed("あいう");
+        t.Dump(8);
+        CHECK(t.At(0).ch == U'あ' && t.At(0).width == 2 && t.At(0).id != 0);
+        CHECK(t.At(1).width == 0 && t.At(1).id == 0);
+        CHECK(t.At(2).ch == U'い' && t.At(4).ch == U'う');
+        CHECK(t.screen.CursorX() == 6);
+        CHECK(Consistent(t));
+    }
+
+    Test("サロゲートペアと絵文字は2セル");
+    {
+        Term t;
+        t.Feed("a𠮷b😀c");
+        t.Dump(8);
+        CHECK(t.At(1).ch == 0x20BB7 && t.At(1).width == 2);
+        CHECK(t.At(3).ch == U'b');
+        CHECK(t.At(4).ch == 0x1F600 && t.At(4).width == 2);
+        CHECK(t.At(6).ch == U'c');
+        CHECK(Consistent(t));
+    }
+
+    Test("右端: 全角は折り返して、最右列は空白");
+    {
+        Term t;
+        t.Feed(std::string(kColumns - 1, 'a'));
+        t.Feed("あ");
+        t.Dump(3, 1);
+        CHECK(t.At(kColumns - 1, 0).ch == U' ');
+        CHECK(t.At(0, 1).ch == U'あ' && t.At(0, 1).width == 2);
+        CHECK(Consistent(t));
+    }
+
+    Test("右端ぴったりに全角が収まるとき(98,99列)は折り返さない");
+    {
+        Term t;
+        t.Feed(std::string(kColumns - 2, 'a'));
+        t.Feed("あ");
+        CHECK(t.At(kColumns - 2, 0).ch == U'あ');
+        CHECK(t.At(kColumns - 1, 0).width == 0);
+        t.Feed("b");   // 保留されていた折り返しが起きて、次の行の先頭へ
+        CHECK(t.At(0, 1).ch == U'b');
+        CHECK(Consistent(t));
+    }
+
+    Test("全角の先頭を半角で上書き → 残りの半分も空白");
+    {
+        Term t;
+        t.Feed("あい\rx");
+        t.Dump(6);
+        CHECK(t.At(0).ch == U'x' && t.At(0).width == 1);
+        CHECK(t.At(1).ch == U' ' && t.At(1).width == 1);
+        CHECK(t.At(2).ch == U'い');
+        CHECK(Consistent(t));
+    }
+
+    Test("全角の後続を半角で上書き → 先頭も空白");
+    {
+        Term t;
+        t.Feed("あい\r\x1b[Cx");
+        t.Dump(6);
+        CHECK(t.At(0).ch == U' ' && t.At(0).width == 1);
+        CHECK(t.At(1).ch == U'x');
+        CHECK(Consistent(t));
+    }
+
+    Test("後続セルへの空白は全角を壊さない(ConPTYの履歴再描画)");
+    {
+        Term t;
+        t.Feed("あい");
+        GlyphId id = t.At(0).id;
+        t.Feed("\x1b[1;2H ");               // あ の右半分へ空白
+        t.Dump(6);
+        CHECK(t.At(0).ch == U'あ' && t.At(0).width == 2 && t.At(0).id == id);
+        CHECK(t.At(1).width == 0);
+        CHECK(t.At(2).ch == U'い');
+        CHECK(Consistent(t));
+        // 同じ操作で、後続セルへ全角を重ねるときは従来どおり先頭を壊す
+        t.Feed("\x1b[1;2Hう");
+        CHECK(t.At(0).ch == U' ' && t.At(1).ch == U'う');
+        CHECK(Consistent(t));
+        // 全角の消去(先頭から空白2つ)は従来どおり消える
+        Term u;
+        u.Feed("あい\r  ");
+        CHECK(u.At(0).ch == U' ' && u.At(0).width == 1 && u.At(1).width == 1);
+        CHECK(u.At(2).ch == U'い');
+        CHECK(Consistent(u));
+    }
+
+    Test("履歴再描画の再現: 先頭の「あ」は消えない");
+    {
+        // 実際のConPTYのシーケンス(history_trace.bin)と同じ形:
+        // 「echo あああ...」の行へ、CUP→CUF→CUF のあと " いうえお..." を書く
+        Term t;
+        t.Feed("~')\xEF\xBE\x89 echo ");
+        for(int i = 0; i < 20; ++i) t.Feed("あ");
+        t.Feed("\x1b[1;9H\x1b[1C\x1b[2C いうえお 漢字\x1b[K");
+        t.Dump(26);
+        CHECK(t.At(10).ch == U'あ' && t.At(10).width == 2);
+        CHECK(t.At(12).ch == U'い' && t.At(14).ch == U'う');
+        CHECK(Consistent(t));
+    }
+
+    Test("全角を全角で半分ずらして上書き");
+    {
+        Term t;
+        t.Feed("あいう\r\x1b[Cえ");   // 1列目から「え」→ あ・い の半分ずつを壊す
+        t.Dump(8);
+        CHECK(t.At(0).ch == U' ');
+        CHECK(t.At(1).ch == U'え' && t.At(1).width == 2);
+        CHECK(t.At(3).ch == U' ');
+        CHECK(t.At(4).ch == U'う');
+        CHECK(Consistent(t));
+    }
+
+    Test("同じ全角の再描画ではIDを維持(再発光しない)");
+    {
+        Term t;
+        t.Feed("あ");
+        GlyphId before = t.At(0).id;
+        t.Feed("\rあ");
+        CHECK(t.At(0).id == before);
+        t.Feed("\rい");
+        CHECK(t.At(0).id != before);
+    }
+
+    Test("EL: 全角を切る位置からの消去は全角ごと消す");
+    {
+        Term t;
+        t.Feed("あいう\x1b[2G\x1b[K");   // カーソルは1列目(あの後続)
+        t.Dump(8);
+        CHECK(t.At(0).ch == U' ' && t.At(1).ch == U' ' && t.At(2).ch == U' ');
+        CHECK(Consistent(t));
+    }
+
+    Test("EL 1: 先頭までの消去が全角の先頭で終わるなら後続も消す");
+    {
+        Term t;
+        t.Feed("あいう\x1b[3G\x1b[1K");   // カーソルは2列目(いの先頭)まで消去
+        t.Dump(8);
+        CHECK(t.At(0).ch == U' ' && t.At(2).ch == U' ' && t.At(3).ch == U' ');
+        CHECK(t.At(4).ch == U'う');
+        CHECK(Consistent(t));
+    }
+
+    Test("ECH: 全角の片方だけ消そうとしても整合する");
+    {
+        Term t;
+        t.Feed("あいう\x1b[2G\x1b[X");
+        t.Dump(8);
+        CHECK(t.At(0).ch == U' ' && t.At(1).ch == U' ');
+        CHECK(t.At(2).ch == U'い');
+        CHECK(Consistent(t));
+    }
+
+    Test("DCH: 文字の削除で全角が孤立しない");
+    {
+        Term t;
+        t.Feed("あいう\r\x1b[P");    // 1セル削除(あの先頭を消す)
+        t.Dump(8);
+        CHECK(Consistent(t));
+        CHECK(t.At(1).ch == U'い');
+    }
+    {
+        Term t;
+        t.Feed("aあい\r\x1b[2P");   // 'a'と「あ」の先頭の2セルを削除 → 「あ」の後続が孤立しない
+        t.Dump(8);
+        CHECK(Consistent(t));
+        CHECK(t.At(0).ch == U' ' || t.At(0).ch == U'い');
+    }
+    {
+        Term t;
+        t.Feed("あいう\x1b[2G\x1b[P");  // 後続の位置から削除
+        t.Dump(8);
+        CHECK(Consistent(t));
+    }
+
+    Test("ICH: 文字の挿入で全角が割れない");
+    {
+        Term t;
+        t.Feed("あい\x1b[2G\x1b[@");
+        t.Dump(8);
+        CHECK(Consistent(t));
+    }
+    {
+        Term t;
+        t.Feed("ab\r\x1b[@");       // 先頭に挿入 → 文字が右へずれる(IDは維持)
+        GlyphId a = t.At(1).id;
+        CHECK(t.At(1).ch == U'a' && a != 0);
+        CHECK(Consistent(t));
+    }
+    {
+        Term t;   // 右端に全角があって押し出される場合
+        t.Feed(std::string(kColumns - 2, 'a'));
+        t.Feed("あ");
+        t.Feed("\r\x1b[@");
+        CHECK(Consistent(t));
+    }
+
+    Test("スクロール: 全角もIDも崩れずに動く");
+    {
+        Term t;
+        t.Feed("あ\r\n");
+        GlyphId id = t.At(0, 0).id;
+        for(int i = 0; i < kRows; ++i) t.Feed("\r\n");
+        CHECK(t.At(0, 0).id != id);   // 画面外へ出た
+        Term u;
+        u.Feed("\x1b[2;1Hあ");
+        id = u.At(0, 1).id;
+        u.Feed("\x1b[1;1H\x1bM");     // 逆改行で下へスクロール
+        CHECK(u.At(0, 2).id == id && u.At(0, 2).width == 2 && u.At(1, 2).width == 0);
+        CHECK(Consistent(u));
+    }
+
+    Test("結合文字は読み捨て(崩れない)");
+    {
+        Term t;
+        t.Feed("か\xE3\x82\x99き");   // か + 結合濁点 + き
+        t.Dump(6);
+        CHECK(t.At(0).ch == U'か' && t.At(2).ch == U'き');
+        CHECK(Consistent(t));
+    }
+
+    Test("選択: テキスト抽出(行末の空白は削る、改行はCRLF)");
+    {
+        Term t;
+        t.Feed("hello   \r\nworld");
+        Selection s;
+        s.Set(0, 0, 4, 1);
+        CHECK(SelectionText(t.screen, s) == L"hello\r\nworld");
+        s.Set(4, 1, 0, 0);   // 逆向きにドラッグしても同じ
+        CHECK(SelectionText(t.screen, s) == L"hello\r\nworld");
+        s.Set(1, 0, 3, 0);   // 1行の一部
+        CHECK(SelectionText(t.screen, s) == L"ell");
+        s.Set(2, 0, 2, 0);   // 1セルだけ
+        CHECK(SelectionText(t.screen, s) == L"l");
+        CHECK(SelectionText(t.screen, Selection{}) == L"");   // 未選択
+    }
+
+    Test("選択: 自動折り返しの行は改行を入れずにつなぐ");
+    {
+        Term t;
+        t.Feed(std::string(kColumns, 'a') + "bcd\r\nxyz");
+        CHECK(t.screen.RowWrapped(0));
+        CHECK(!t.screen.RowWrapped(1));
+        Selection s;
+        s.Set(0, 0, 2, 1);
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd");
+        s.Set(0, 0, 2, 2);   // 明示的な改行(CRLF)は残す
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd\r\nxyz");
+    }
+
+    Test("選択: 全角が入りきらず空けた最右列は、折り返しの連結で取り除く");
+    {
+        Term t;
+        t.Feed(std::string(kColumns - 1, 'a') + "あい");
+        CHECK(t.screen.RowWrapped(0));
+        Selection s;
+        s.Set(0, 0, 3, 1);
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns - 1, L'a') + L"あい");
+    }
+
+    Test("選択: 折り返しの記録はスクロールで一緒に動き、消去で消える");
+    {
+        Term t;
+        t.Feed("\r\n" + std::string(kColumns, 'a') + "b");   // 2行目→3行目へ折り返す
+        CHECK(t.screen.RowWrapped(1));
+        t.Feed("\x1b[S");                                     // 1行上へスクロール
+        CHECK(t.screen.RowWrapped(0) && !t.screen.RowWrapped(1));
+        t.Feed("\x1b[1;1H\x1b[2K");
+        CHECK(!t.screen.RowWrapped(0));
+    }
+
+    Test("選択: 全角の途中から始まっても、全角を割らない");
+    {
+        Term t;
+        t.Feed("あいう");
+        Selection s;
+        s.Set(1, 0, 2, 0);   // あの後続セルから、いの先頭セルまで
+        CHECK(SelectionText(t.screen, s) == L"あい");
+        s.Set(0, 0, 0, 0);   // あの先頭だけ → 全角1文字
+        CHECK(SelectionText(t.screen, s) == L"あ");
+        // ハイライト: 全角の片方だけが塗られない
+        s.Set(0, 0, 0, 0);
+        CHECK(s.ContainsCell(t.screen, 1, 0));    // 後続セルも
+        s.Set(1, 0, 1, 0);
+        CHECK(s.ContainsCell(t.screen, 0, 0));    // 先頭セルも
+        CHECK(!s.ContainsCell(t.screen, 2, 0));
+    }
+
+    Test("選択: サロゲートペアは1文字としてコピーされる");
+    {
+        Term t;
+        t.Feed("a𠮷b");
+        Selection s;
+        s.Set(0, 0, 3, 0);
+        CHECK(SelectionText(t.screen, s) == L"a\U00020BB7b");
+    }
+
+    Test("選択: ダブルクリックで語を選ぶ");
+    {
+        Term t;
+        t.Feed("ls  /usr/local/bin  x\r\n日本語 abc");
+        Selection s;
+        SelectWordAt(t.screen, 8, 0, s);
+        CHECK(SelectionText(t.screen, s) == L"/usr/local/bin");
+        SelectWordAt(t.screen, 0, 0, s);
+        CHECK(SelectionText(t.screen, s) == L"ls");
+        SelectWordAt(t.screen, 3, 0, s);     // 空白の上 → 空白1つ(コピーすると空)
+        CHECK(s.active && SelectionText(t.screen, s).empty());
+        SelectWordAt(t.screen, 3, 1, s);     // 全角の後続セルをクリック → 語全体
+        CHECK(SelectionText(t.screen, s) == L"日本語");
+        SelectWordAt(t.screen, 8, 1, s);
+        CHECK(SelectionText(t.screen, s) == L"abc");
+    }
+
+    Test("選択: クリックだけでは選択にならず、ドラッグで選択になる");
+    {
+        Selection s;
+        s.Begin(3, 2);
+        CHECK(!s.active && s.dragging);
+        s.Update(3, 2);
+        CHECK(!s.active);
+        s.Update(5, 2);
+        CHECK(s.active);
+        CHECK(s.Contains(4, 2) && !s.Contains(6, 2) && !s.Contains(2, 2));
+        s.Update(3, 2);          // 元の位置へ戻したら選択なし
+        CHECK(!s.active);
+        s.Begin(10, 1);
+        s.Update(2, 3);          // 複数行: 途中の行は全部含む
+        CHECK(s.Contains(0, 2) && s.Contains(kColumns - 1, 2));
+        CHECK(!s.Contains(9, 1) && s.Contains(10, 1));
+        s.Clear();
+        CHECK(!s.active && !s.dragging);
+    }
+
+    Test("ペースト: 改行・制御文字・ブラケット");
+    {
+        CHECK(PasteText(L"a\r\nb\nc\rd", false) == "a\rb\rc\rd");
+        CHECK(PasteText(L"a\tb", false) == "a\tb");
+        CHECK(PasteText(L"x\x1b[201~y", false) == "x[201~y");       // ESC は取り除く
+        CHECK(PasteText(L"a\x07" L"b\x7f" L"c", false) == "abc");     // BEL・DEL
+        CHECK(PasteText(L"あ\U00020BB7", false) == "\xE3\x81\x82\xF0\xA0\xAE\xB7");
+        CHECK(PasteText(L"a\xD800" L"b", false) == "ab");              // 対にならないサロゲート
+        CHECK(PasteText(L"ab", true) == "\x1b[200~ab\x1b[201~");
+        CHECK(PasteText(L"", false).empty());
+    }
+
+    Test("ブラケットペーストの要求(CSI ? 2004 h/l)");
+    {
+        Term t;
+        CHECK(!t.screen.BracketedPaste());
+        t.Feed("\x1b[?2004h");
+        CHECK(t.screen.BracketedPaste());
+        t.Feed("\x1b[?2004l");
+        CHECK(!t.screen.BracketedPaste());
+    }
+
+    Test("ランダム入力でも不変条件が保たれる");
+    {
+        Term t;
+        unsigned seed = 12345;
+        auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fff; };
+        const char* pieces[] = {"あ", "い", "漢", "a", "b", "𠮷", "😀", "\r", "\n", "\b",
+                                "\x1b[@", "\x1b[3@", "\x1b[P", "\x1b[3P", "\x1b[K", "\x1b[1K",
+                                "\x1b[2K", "\x1b[X", "\x1b[2X", "\x1b[5G", "\x1b[99G", "\x1b[100G",
+                                "\x1b[2C", "\x1b[3D", "\x1b[L", "\x1b[M", "\x1b[S", "\x1b[T"};
+        bool ok = true;
+        for(int i = 0; i < 20000 && ok; ++i) {
+            t.Feed(pieces[rnd() % (sizeof(pieces) / sizeof(*pieces))]);
+            if(!Consistent(t)) {
+                std::printf("  不変条件が壊れた(step %d)\n", i);
+                ok = false;
+            }
+        }
+        CHECK(ok);
+    }
+
+    std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
+    return failures ? 1 : 0;
+}

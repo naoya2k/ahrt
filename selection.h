@@ -1,0 +1,159 @@
+// selection.h — 範囲選択と、コピー・ペーストで使うテキスト変換(Windowsのクリップボードには触れない)
+#pragma once
+#include "screen.h"
+
+// ---------------------------------------------------------------------------
+// 範囲選択: セル座標の「読み順の連続選択」。端のセルも含む
+// ---------------------------------------------------------------------------
+struct Selection {
+    bool active = false;      // 選択範囲がある(ハイライトする)
+    bool dragging = false;    // マウスのボタンを押している間
+    int anchorX = 0, anchorY = 0;   // 押した位置
+    int caretX = 0, caretY = 0;     // いまの位置
+
+    void Clear() { active = false; dragging = false; }
+
+    void Begin(int x, int y) {
+        anchorX = caretX = x;
+        anchorY = caretY = y;
+        active = false;       // 動かすまでは選択にしない(ただのクリック)
+        dragging = true;
+    }
+
+    void Update(int x, int y) {
+        caretX = x;
+        caretY = y;
+        active = (caretX != anchorX || caretY != anchorY);
+    }
+
+    void Set(int x0, int y0, int x1, int y1) {
+        anchorX = x0; anchorY = y0;
+        caretX = x1; caretY = y1;
+        active = true;
+        dragging = false;
+    }
+
+    // 読み順で小さい方を start、大きい方を end にする
+    void Normalized(int& sx, int& sy, int& ex, int& ey) const {
+        bool anchorFirst = anchorY < caretY || (anchorY == caretY && anchorX <= caretX);
+        sx = anchorFirst ? anchorX : caretX;
+        sy = anchorFirst ? anchorY : caretY;
+        ex = anchorFirst ? caretX : anchorX;
+        ey = anchorFirst ? caretY : anchorY;
+    }
+
+    bool Contains(int x, int y) const {
+        if(!active) return false;
+        int sx, sy, ex, ey;
+        Normalized(sx, sy, ex, ey);
+        if(y < sy || y > ey) return false;
+        if(y == sy && x < sx) return false;
+        if(y == ey && x > ex) return false;
+        return true;
+    }
+
+    // 全角は先頭と後続の2セルで1つとして扱う(片方だけがハイライトされないように)
+    bool ContainsCell(const TerminalScreen& screen, int x, int y) const {
+        if(Contains(x, y)) return true;
+        const TerminalCell& c = screen.CellAt(x, y);
+        if(c.width == 0 && x > 0 && Contains(x - 1, y)) return true;
+        if(c.width == 2 && x + 1 < screen.Columns() && Contains(x + 1, y)) return true;
+        return false;
+    }
+};
+
+// ダブルクリック: 空白で区切られた「語」を選ぶ(パスやURLもそのまま選べる)
+inline void SelectWordAt(const TerminalScreen& screen, int x, int y, Selection& selection) {
+    auto isWord = [&](int cx) {
+        const TerminalCell& c = screen.CellAt(cx, y);
+        return c.width == 0 || c.ch != U' ';   // 全角の後続も語の一部
+    };
+    if(screen.CellAt(x, y).width == 0 && x > 0) --x;   // 後続セルなら先頭へ
+    if(!isWord(x)) {
+        selection.Set(x, y, x, y);
+        return;
+    }
+    int x0 = x, x1 = x;
+    while(x0 > 0 && isWord(x0 - 1)) --x0;
+    while(x1 < screen.Columns() - 1 && isWord(x1 + 1)) ++x1;
+    selection.Set(x0, y, x1, y);
+}
+
+// ---------------------------------------------------------------------------
+// 選択範囲のテキスト(UTF-16)。
+//   * 行末の空白は削る
+//   * 自動折り返しで続いている行は、改行を入れずにつなぐ
+//   * 改行は CRLF(Windowsのクリップボードの慣習)
+//   * 全角の後続セルは飛ばす
+// ---------------------------------------------------------------------------
+inline std::wstring SelectionText(const TerminalScreen& screen, const Selection& selection) {
+    if(!selection.active) return L"";
+    int sx, sy, ex, ey;
+    selection.Normalized(sx, sy, ex, ey);
+    // リサイズで画面が小さくなっても、画面の外は読まない
+    if(sy >= screen.Rows()) return L"";
+    sx = std::min(sx, screen.Columns() - 1);
+    if(ey >= screen.Rows()) { ey = screen.Rows() - 1; ex = screen.Columns() - 1; }
+    ex = std::min(ex, screen.Columns() - 1);
+
+    std::wstring out;
+    for(int y = sy; y <= ey; ++y) {
+        int x0 = (y == sy) ? sx : 0;
+        int x1 = (y == ey) ? ex : screen.Columns() - 1;
+        if(screen.CellAt(x0, y).width == 0 && x0 > 0) --x0;   // 全角の途中から始まるなら先頭から
+
+        std::wstring line;
+        for(int x = x0; x <= x1; ++x) {
+            const TerminalCell& c = screen.CellAt(x, y);
+            if(c.width == 0) continue;
+            wchar_t unit[2];
+            int n = ToUtf16(c.ch, unit);
+            line.append(unit, n);
+        }
+
+        bool joinsNext = y < ey && screen.RowWrapped(y);
+        // 全角が入りきらず最右列を空けて折り返した行は、その空白を取り除いてつなぐ
+        if(joinsNext && x1 == screen.Columns() - 1 && !line.empty() && line.back() == L' ' &&
+           screen.CellAt(screen.Columns() - 1, y).id == 0 && screen.CellAt(0, y + 1).width == 2)
+            line.pop_back();
+        if(!joinsNext) {
+            while(!line.empty() && line.back() == L' ') line.pop_back();
+        }
+        out += line;
+        if(y < ey && !joinsNext) out += L"\r\n";
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// ペーストするテキスト(UTF-8)。
+//   * 改行(CRLF / LF / CR)は、Enterキーと同じ CR にする
+//   * タブ以外の制御文字(ESCを含む)は取り除く。ブラケットペーストの終端を偽装されないため
+//   * bracketed が true なら ESC[200~ ... ESC[201~ で囲む(bashが貼り付けを実行せず、入力欄に入れる)
+// ---------------------------------------------------------------------------
+inline std::string PasteText(const std::wstring& text, bool bracketed) {
+    std::string out;
+    if(bracketed) out += "\x1b[200~";
+    for(size_t i = 0; i < text.size(); ++i) {
+        char32_t cp = text[i];
+        if(cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.size() &&
+           text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (text[i + 1] - 0xDC00);
+            ++i;
+        } else if(cp >= 0xD800 && cp <= 0xDFFF) {
+            continue;   // 対にならないサロゲートは捨てる
+        }
+
+        if(cp == U'\r') {
+            if(i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+            out += '\r';
+        } else if(cp == U'\n') {
+            out += '\r';
+        } else if(cp == U'\t' || (cp >= 0x20 && cp != 0x7f && !(cp >= 0x80 && cp < 0xa0))) {
+            out += ToUtf8(cp);
+        }
+        // それ以外の制御文字は捨てる
+    }
+    if(bracketed) out += "\x1b[201~";
+    return out;
+}

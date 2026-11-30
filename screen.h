@@ -1,0 +1,539 @@
+// screen.h — 端末の真実: セルの格子・カーソル・スクロール領域・色
+// アニメーション状態は持たない(それは animation.h)。
+#pragma once
+#include "common.h"
+#include "unicode.h"
+
+struct TerminalCell {
+    char32_t ch = U' ';
+    COLORREF fg = kDefaultFg;
+    COLORREF bg = kDefaultBg;
+    GlyphId id = 0;       // 0 = 空白(グリフなし)。全角の後続セルも 0
+    uint8_t width = 1;    // 1=通常  2=全角の先頭  0=全角の後続(先頭の右隣)
+};
+
+class TerminalScreen {
+public:
+    explicit TerminalScreen(int columns = kColumns, int rows = kRows)
+        : cols_(std::max(1, columns)), rows_(std::max(1, rows)),
+          cells_(cols_ * rows_), wrapped_(rows_, 0),
+          otherCells_(cols_ * rows_), otherWrapped_(rows_, 0),
+          scrollBottom_(rows_ - 1) {}
+
+    int Columns() const { return cols_; }
+    int Rows() const { return rows_; }
+
+    // 画面の大きさを変える(ウィンドウのリサイズ)。折り返しの組み直しはしない。
+    // 行が減るときは、カーソルの行が画面に残るように上の行を捨てる(xterm と同じ)。
+    // 代替画面に居るときも、両方の画面を同じ大きさにそろえる
+    void Resize(int columns, int rows) {
+        columns = std::max(1, columns);
+        rows = std::max(1, rows);
+        if(columns == cols_ && rows == rows_) return;
+
+        int shift = std::max(0, cursorY_ - (rows - 1));   // 上へ捨てる行数(表示中の画面)
+        ResizeBuffer(cells_, wrapped_, columns, rows, shift);
+        // 裏の画面: 代替画面に居るなら裏は主画面なので、保存したカーソル(戻り先)が残るように捨てる。
+        // 主画面に居るなら裏は代替画面(使うときに消す)なので捨てない
+        int otherShift = altActive_ ? std::max(0, saved_.y - (rows - 1)) : 0;
+        ResizeBuffer(otherCells_, otherWrapped_, columns, rows, otherShift);
+
+        cols_ = columns;
+        rows_ = rows;
+        cursorY_ = std::clamp(cursorY_ - shift, 0, rows_ - 1);
+        cursorX_ = std::clamp(cursorX_, 0, cols_ - 1);
+        saved_.x = std::clamp(saved_.x, 0, cols_ - 1);
+        saved_.y = std::clamp(saved_.y - (altActive_ ? otherShift : shift), 0, rows_ - 1);
+        scrollTop_ = 0;
+        scrollBottom_ = rows_ - 1;
+        wrapPending_ = false;
+    }
+
+    // DECSC / DECRC (ESC 7 / ESC 8, CSI s / CSI u): カーソル位置と色を保存・復元する
+    void SaveCursor() {
+        saved_.x = cursorX_;
+        saved_.y = cursorY_;
+        saved_.fg = fg_;
+        saved_.bg = bg_;
+        saved_.reverse = reverse_;
+        saved_.wrapPending = wrapPending_;
+    }
+
+    void RestoreCursor() {
+        cursorX_ = std::clamp(saved_.x, 0, cols_ - 1);
+        cursorY_ = std::clamp(saved_.y, 0, rows_ - 1);
+        fg_ = saved_.fg;
+        bg_ = saved_.bg;
+        reverse_ = saved_.reverse;
+        wrapPending_ = saved_.wrapPending;
+    }
+
+    // 代替画面(CSI ? 47 / 1047 / 1049 h/l)。
+    //   47:   画面を切り替えるだけ
+    //   1047: 切り替える。主画面へ戻る前に代替画面を消す
+    //   1049: カーソルを保存して代替画面へ切り替え、消す。戻るときはカーソルを復元する
+    // 代替画面のセルは新しい GlyphId を持つので、切り替えると主画面の文字は消え、代替画面の文字が出現する
+    void SetAlternateScreen(int mode, bool on) {
+        if(on == altActive_) return;
+        if(on) {
+            if(mode == 1049) SaveCursor();
+            SwapBuffers();
+            if(mode == 1049) ClearAll();
+        } else {
+            if(mode == 1047 || mode == 1049) ClearAll();
+            SwapBuffers();
+            if(mode == 1049) RestoreCursor();
+        }
+        wrapPending_ = false;
+    }
+
+    bool AlternateScreen() const { return altActive_; }
+
+    // 次に振る GlyphId。これより小さいIDは、すでに書かれたことのある文字
+    // (Visual層は、これで「新しく書かれた文字」と「前からあって再び見えた文字」を見分ける)
+    GlyphId NextId() const { return nextId_; }
+
+    void Put(char32_t ch) {
+        if(ch == U'\r') {
+            cursorX_ = 0;
+            wrapPending_ = false;
+            return;
+        }
+        if(ch == U'\n') {
+            LineFeed();   // LFは1行下げるだけ。列は変えない(CRは別に来る)
+            wrapPending_ = false;
+            return;
+        }
+        if(ch == U'\b') {
+            if(cursorX_ > 0) --cursorX_;
+            wrapPending_ = false;
+            return;
+        }
+        if(ch < 0x20 || (ch >= 0x7f && ch < 0xa0)) return;
+
+        int width = CharWidth(ch);
+        if(width == 0) return;   // 結合文字などは未対応(読み捨て)
+
+        if(wrapPending_) {
+            wrapped_[cursorY_] = 1;   // この行は次の行へ折り返して続く(コピー時に1行へ戻す)
+            NewLine();
+            wrapPending_ = false;
+        }
+
+        // 全角が最右列にかかるときは、最右列を空白にして次の行へ送る
+        if(width == 2 && cursorX_ == cols_ - 1) {
+            BreakWide(cursorX_, cursorY_);
+            Cell(cursorX_, cursorY_) = BlankCell();
+            wrapped_[cursorY_] = 1;
+            NewLine();
+        }
+
+        WriteCell(cursorX_, cursorY_, ch, width);
+        if(cursorX_ + width >= cols_) {
+            cursorX_ = cols_ - 1;
+            wrapPending_ = true;
+        } else {
+            cursorX_ += width;
+        }
+    }
+
+    void CursorUp(int n) {
+        cursorY_ = std::max(0, cursorY_ - n);
+        wrapPending_ = false;
+    }
+
+    void CursorDown(int n) {
+        cursorY_ = std::min(rows_ - 1, cursorY_ + n);
+        wrapPending_ = false;
+    }
+
+    void CursorRight(int n) {
+        cursorX_ = std::min(cols_ - 1, cursorX_ + n);
+        wrapPending_ = false;
+    }
+
+    void CursorLeft(int n) {
+        cursorX_ = std::max(0, cursorX_ - n);
+        wrapPending_ = false;
+    }
+
+    void SetCursor(int row, int col) {
+        cursorY_ = std::clamp(row - 1, 0, rows_ - 1);
+        cursorX_ = std::clamp(col - 1, 0, cols_ - 1);
+        wrapPending_ = false;
+    }
+
+    void EraseDisplay(int mode) {
+        wrapPending_ = false;
+
+        if(mode == 0) {
+            EraseLine(0);
+            for(int y = cursorY_ + 1; y < rows_; ++y) ClearLine(y);
+        } else if(mode == 1) {
+            for(int y = 0; y < cursorY_; ++y) ClearLine(y);
+            EraseLine(1);
+        } else if(mode == 2 || mode == 3) {
+            for(int y = 0; y < rows_; ++y) ClearLine(y);
+            cursorX_ = 0;
+            cursorY_ = 0;
+        }
+    }
+
+    void EraseLine(int mode) {
+        wrapPending_ = false;
+
+        if(mode == 0) {
+            ClearCells(cursorY_, cursorX_, cols_ - 1);
+        } else if(mode == 1) {
+            ClearCells(cursorY_, 0, cursorX_);
+        } else if(mode == 2) {
+            ClearLine(cursorY_);
+        }
+    }
+
+    void EraseCharacters(int count) {
+        count = std::clamp(count, 1, cols_ - cursorX_);
+        ClearCells(cursorY_, cursorX_, cursorX_ + count - 1);
+        wrapPending_ = false;
+    }
+
+    void SetScrollRegion(int top, int bottom) {
+        int newTop = std::clamp(top - 1, 0, rows_ - 1);
+        int newBottom = std::clamp(bottom - 1, 0, rows_ - 1);
+        if(newTop >= newBottom) return;
+
+        scrollTop_ = newTop;
+        scrollBottom_ = newBottom;
+        cursorX_ = 0;
+        cursorY_ = 0;
+    }
+
+    void InsertLines(int count) {
+        if(cursorY_ < scrollTop_ || cursorY_ > scrollBottom_) return;
+        count = std::clamp(count, 1, scrollBottom_ - cursorY_ + 1);
+
+        for(int y = scrollBottom_; y >= cursorY_ + count; --y)
+            CopyLine(y - count, y);
+
+        for(int y = cursorY_; y < cursorY_ + count; ++y)
+            ClearLine(y);
+    }
+
+    void DeleteLines(int count) {
+        if(cursorY_ < scrollTop_ || cursorY_ > scrollBottom_) return;
+        count = std::clamp(count, 1, scrollBottom_ - cursorY_ + 1);
+
+        for(int y = cursorY_; y <= scrollBottom_ - count; ++y)
+            CopyLine(y + count, y);
+
+        for(int y = scrollBottom_ - count + 1; y <= scrollBottom_; ++y)
+            ClearLine(y);
+    }
+
+    void InsertChars(int count) {
+        count = std::clamp(count, 1, cols_ - cursorX_);
+        BreakWide(cursorX_, cursorY_);   // 全角の途中に挿入するなら、その全角は壊す
+        for(int x = cols_ - 1; x >= cursorX_ + count; --x)
+            Cell(x, cursorY_) = Cell(x - count, cursorY_);
+        FillBlank(cursorY_, cursorX_, cursorX_ + count - 1);
+        // 右端からはみ出して後続セルを失った全角の先頭を消す
+        if(Cell(cols_ - 1, cursorY_).width == 2) Cell(cols_ - 1, cursorY_) = BlankCell();
+        wrapPending_ = false;
+    }
+
+    void DeleteChars(int count) {
+        count = std::clamp(count, 1, cols_ - cursorX_);
+        if(Cell(cursorX_, cursorY_).width == 0) BreakWide(cursorX_, cursorY_);
+        // 消す範囲の右端が全角の先頭なら、後続セルが孤立するので消す
+        int next = cursorX_ + count;
+        if(next < cols_ && Cell(next, cursorY_).width == 0) Cell(next, cursorY_) = BlankCell();
+        for(int x = cursorX_; x < cols_ - count; ++x)
+            Cell(x, cursorY_) = Cell(x + count, cursorY_);
+        FillBlank(cursorY_, cols_ - count, cols_ - 1);
+        wrapPending_ = false;
+    }
+
+    void ScrollUp(int count) { ScrollRegionUp(count); }
+
+    void ScrollDown(int count) {
+        count = std::clamp(count, 1, scrollBottom_ - scrollTop_ + 1);
+        for(int y = scrollBottom_; y >= scrollTop_ + count; --y)
+            CopyLine(y - count, y);
+        for(int y = scrollTop_; y < scrollTop_ + count; ++y)
+            ClearLine(y);
+    }
+
+    void ReverseIndex() {
+        wrapPending_ = false;
+        if(cursorY_ == scrollTop_) ScrollDown(1);
+        else if(cursorY_ > 0) --cursorY_;
+    }
+
+    void SetColumn(int col) {
+        cursorX_ = std::clamp(col - 1, 0, cols_ - 1);
+        wrapPending_ = false;
+    }
+
+    void SetRow(int row) {
+        cursorY_ = std::clamp(row - 1, 0, rows_ - 1);
+        wrapPending_ = false;
+    }
+
+    void SetGraphics(const std::vector<int>& params) {
+        if(params.empty()) {
+            ResetColors();
+            return;
+        }
+
+        for(size_t i = 0; i < params.size(); ++i) {
+            int p = params[i];
+            if(p == 0) ResetColors();
+            else if(p == 7) reverse_ = true;
+            else if(p == 27) reverse_ = false;
+            else if(p >= 30 && p <= 37) fg_ = BasicColor(p - 30, false);
+            else if(p == 39) fg_ = kDefaultFg;
+            else if(p >= 40 && p <= 47) bg_ = BasicColor(p - 40, false);
+            else if(p == 49) bg_ = kDefaultBg;
+            else if(p >= 90 && p <= 97) fg_ = BasicColor(p - 90, true);
+            else if(p >= 100 && p <= 107) bg_ = BasicColor(p - 100, true);
+            else if(p == 38 || p == 48) {
+                COLORREF& target = (p == 38) ? fg_ : bg_;
+                if(i + 2 < params.size() && params[i + 1] == 5) {
+                    target = Color256(params[i + 2]);
+                    i += 2;
+                } else if(i + 4 < params.size() && params[i + 1] == 2) {
+                    target = RGB(params[i + 2] & 255, params[i + 3] & 255, params[i + 4] & 255);
+                    i += 4;
+                }
+            }
+        }
+    }
+
+    const TerminalCell& CellAt(int x, int y) const { return cells_[y * cols_ + x]; }
+    int CursorX() const { return cursorX_; }
+    int CursorY() const { return cursorY_; }
+    // 行が自動折り返しで次の行へ続いているか
+    bool RowWrapped(int y) const { return wrapped_[y] != 0; }
+    // bash等が要求したブラケットペースト(CSI ? 2004 h)
+    bool BracketedPaste() const { return bracketedPaste_; }
+    void SetBracketedPaste(bool on) { bracketedPaste_ = on; }
+    bool CursorVisible() const { return cursorVisible_; }       // DECTCEM (CSI ? 25 h/l)
+    void SetCursorVisible(bool visible) { cursorVisible_ = visible; }
+
+private:
+    TerminalCell& Cell(int x, int y) { return cells_[y * cols_ + x]; }
+
+    // 行頭へ戻って1行下げる(自動折り返し用)
+    void NewLine() {
+        cursorX_ = 0;
+        LineFeed();
+    }
+
+    // 列は変えずに1行下げる。スクロール領域の最下行ならスクロールする
+    void LineFeed() {
+        if(cursorY_ == scrollBottom_) {
+            ScrollRegionUp(1);
+            return;
+        }
+
+        if(cursorY_ < rows_ - 1) ++cursorY_;
+    }
+
+    void ScrollRegionUp(int count) {
+        count = std::clamp(count, 1, scrollBottom_ - scrollTop_ + 1);
+
+        for(int y = scrollTop_; y <= scrollBottom_ - count; ++y)
+            CopyLine(y + count, y);
+
+        for(int y = scrollBottom_ - count + 1; y <= scrollBottom_; ++y)
+            ClearLine(y);
+    }
+
+    void CopyLine(int source, int destination) {
+        for(int x = 0; x < cols_; ++x)
+            Cell(x, destination) = Cell(x, source);
+        wrapped_[destination] = wrapped_[source];
+    }
+
+    // 同じ文字・同じ色の再描画では ID を維持し、再発光させない
+    // width=2 のときは (x,y) に先頭、(x+1,y) に後続を置く
+    void WriteCell(int x, int y, char32_t ch, int width) {
+        COLORREF fg = reverse_ ? bg_ : fg_;
+        COLORREF bg = reverse_ ? fg_ : bg_;
+        TerminalCell& cell = Cell(x, y);
+
+        // ConPTYは、変更範囲を全角の右半分(後続セル)から描き始め、空白を1つ書くことがある
+        // (bashの履歴を呼び出して「あ」の位置が同じ行を書き換えるとき)。
+        // 全角を消す意図ではないので、後続セルへの空白は何もしない。
+        // 全角を消すときは、先頭セルから空白が書かれるので、そちらは従来どおり消える。
+        if(ch == U' ' && width == 1 && cell.width == 0) return;
+
+        if(cell.ch == ch && cell.fg == fg && cell.bg == bg && cell.width == width &&
+           (cell.id != 0 || ch == U' ')) {
+            if(width != 2) return;
+            const TerminalCell& tail = Cell(x + 1, y);
+            if(tail.width == 0 && tail.bg == bg) return;
+        }
+
+        // 既存の全角の一部を上書きするなら、残りの半分も空白にする
+        BreakWide(x, y);
+        if(width == 2) BreakWide(x + 1, y);
+
+        cell.ch = ch;
+        cell.fg = fg;
+        cell.bg = bg;
+        cell.width = (uint8_t)width;
+        cell.id = (ch == U' ') ? 0 : nextId_++;
+
+        if(width == 2) {
+            TerminalCell& tail = Cell(x + 1, y);
+            tail.ch = U' ';
+            tail.fg = fg;
+            tail.bg = bg;
+            tail.width = 0;
+            tail.id = 0;
+        }
+    }
+
+    // (x,y) が全角の一部なら、その全角(先頭と後続)を空白にする
+    void BreakWide(int x, int y) {
+        const TerminalCell& cell = Cell(x, y);
+        TerminalCell blank = BlankCell();
+        if(cell.width == 0 && x > 0) {
+            Cell(x - 1, y) = blank;
+            Cell(x, y) = blank;
+        } else if(cell.width == 2 && x + 1 < cols_) {
+            Cell(x, y) = blank;
+            Cell(x + 1, y) = blank;
+        }
+    }
+
+    TerminalCell BlankCell() const {
+        TerminalCell blank;
+        blank.ch = U' ';
+        blank.width = 1;
+        blank.fg = reverse_ ? bg_ : fg_;
+        blank.bg = reverse_ ? fg_ : bg_;
+        blank.id = 0;
+        return blank;
+    }
+
+    static COLORREF Color256(int n) {
+        n = std::clamp(n, 0, 255);
+        if(n < 8) return BasicColor(n, false);
+        if(n < 16) return BasicColor(n - 8, true);
+        if(n < 232) {
+            n -= 16;
+            auto level = [](int v) { return v == 0 ? 0 : 55 + v * 40; };
+            return RGB(level(n / 36), level((n / 6) % 6), level(n % 6));
+        }
+        int g = 8 + (n - 232) * 10;
+        return RGB(g, g, g);
+    }
+
+    // 範囲を空白にする。範囲の端が全角を切るときは、その全角も一緒に消す
+    void ClearCells(int row, int first, int last) {
+        first = std::clamp(first, 0, cols_ - 1);
+        last = std::clamp(last, 0, cols_ - 1);
+        if(first > last) return;
+
+        wrapped_[row] = 0;
+        if(Cell(first, row).width == 0 && first > 0) --first;
+        if(Cell(last, row).width == 2 && last + 1 < cols_) ++last;
+        FillBlank(row, first, last);
+    }
+
+    // 全角の整合を見ずに、範囲を空白で埋める
+    void FillBlank(int row, int first, int last) {
+        first = std::clamp(first, 0, cols_ - 1);
+        last = std::clamp(last, 0, cols_ - 1);
+        TerminalCell blank = BlankCell();
+        for(int x = first; x <= last; ++x) Cell(x, row) = blank;
+    }
+
+    void ClearLine(int row) {
+        ClearCells(row, 0, cols_ - 1);
+    }
+
+    static COLORREF BasicColor(int index, bool bright) {
+        static const COLORREF normal[] = {
+            RGB(0,0,0), RGB(205,49,49), RGB(13,188,121), RGB(229,229,16),
+            RGB(36,114,200), RGB(188,63,188), RGB(17,168,205), RGB(229,229,229)
+        };
+        static const COLORREF high[] = {
+            RGB(102,102,102), RGB(241,76,76), RGB(35,209,139), RGB(245,245,67),
+            RGB(59,142,234), RGB(214,112,214), RGB(41,184,219), RGB(255,255,255)
+        };
+        return bright ? high[index] : normal[index];
+    }
+
+    void ResetColors() {
+        fg_ = kDefaultFg;
+        bg_ = kDefaultBg;
+        reverse_ = false;
+    }
+
+    // 表示中ではない方の画面と入れ替える
+    void SwapBuffers() {
+        std::swap(cells_, otherCells_);
+        std::swap(wrapped_, otherWrapped_);
+        altActive_ = !altActive_;
+    }
+
+    // 画面全体を既定の色の空白にする(カーソルは動かさない)
+    void ClearAll() {
+        TerminalCell blank;
+        std::fill(cells_.begin(), cells_.end(), blank);
+        std::fill(wrapped_.begin(), wrapped_.end(), 0);
+    }
+
+    // 格子の大きさを変える。上から shift 行を捨て、はみ出す分は切り、足りない分は空白で埋める
+    static void ResizeBuffer(std::vector<TerminalCell>& cells, std::vector<uint8_t>& wrapped,
+                             int columns, int rows, int shift) {
+        int oldRows = (int)wrapped.size();
+        int oldCols = oldRows > 0 ? (int)cells.size() / oldRows : 0;
+        std::vector<TerminalCell> next(columns * rows);
+        std::vector<uint8_t> nextWrapped(rows, 0);
+        for(int y = 0; y < rows; ++y) {
+            int sy = y + shift;
+            if(sy >= oldRows) break;
+            int n = std::min(columns, oldCols);
+            for(int x = 0; x < n; ++x) next[y * columns + x] = cells[sy * oldCols + x];
+            // 右端で切れた全角の先頭は空白にする
+            TerminalCell& last = next[y * columns + columns - 1];
+            if(last.width == 2) last = TerminalCell{};
+            // 列が変わると、折り返しのつながりは保てない
+            nextWrapped[y] = (columns == oldCols) ? wrapped[sy] : 0;
+        }
+        cells.swap(next);
+        wrapped.swap(nextWrapped);
+    }
+
+    struct SavedCursor {
+        int x = 0, y = 0;
+        COLORREF fg = kDefaultFg;
+        COLORREF bg = kDefaultBg;
+        bool reverse = false;
+        bool wrapPending = false;
+    };
+
+    int cols_;
+    int rows_;
+    std::vector<TerminalCell> cells_;          // 表示中の画面
+    std::vector<uint8_t> wrapped_;
+    std::vector<TerminalCell> otherCells_;     // 表示していない方の画面(主画面 or 代替画面)
+    std::vector<uint8_t> otherWrapped_;
+    bool altActive_ = false;
+    SavedCursor saved_;
+    int cursorX_ = 0;
+    int cursorY_ = 0;
+    int scrollTop_ = 0;
+    int scrollBottom_;
+    bool wrapPending_ = false;
+    bool cursorVisible_ = true;
+    bool bracketedPaste_ = false;
+    COLORREF fg_ = kDefaultFg;
+    COLORREF bg_ = kDefaultBg;
+    bool reverse_ = false;
+    GlyphId nextId_ = 1;
+};

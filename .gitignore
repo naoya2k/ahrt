@@ -1,0 +1,5 @@
+# ビルドで作られる実行ファイル(vtterm.exe、tests/ の screen_test.exe・replay.exe)
+*.exe
+
+# 作業用
+tmp/

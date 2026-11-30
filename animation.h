@@ -1,0 +1,217 @@
+// animation.h — 表示上のアニメーション(Visual層)
+//
+// 端末の真実(TerminalScreen)にはアニメーション状態を持たせず、ここで GlyphId ごとに保持する。
+//
+// 仕組み:
+//   グリフには「何が起きたか」を表すアニメーションの種別(AnimKind: 出現・再表示・移動・消去)を付与する。
+//   出現は、1回の更新で出た量(1文字/1行の数文字/2行以上)で種別を分ける。
+//   種別ごとの関数が、その効果が始まってからの時間 t を受け取り、
+//   拡大率・オフセット位置・色(GlyphLook)を返す。
+//
+// 時間の単位はすべて tick(1/240秒)。60fps の1フレーム = 4tick、24fps の1コマ = 10tick、
+// 1秒 = 240tick、1ms ≒ 0.24tick。
+//
+// 見た目を変えるには:
+//   * 数値を変える  → AnimationConfig の既定値を書き換える(下記)
+//   * ON/OFFする    → 出現・再表示は種別ごとの設定(typed など)の時間を 0 に、他は該当の xxxEnabled を false にする
+//   * 動きを変える  → animation.cpp の種別ごとの関数(LookTyped、LookBulk など)を書き換える
+//   * 種別を足す    → AnimKind に1つ足し、animation.cpp の kAnimations に1行足す
+#pragma once
+#include "common.h"
+#include "screen.h"
+#include "selection.h"
+#include <unordered_map>
+
+// 時間の単位: 1tick = 1/240秒
+constexpr float kTicksPerSecond = 240.0f;
+constexpr float kTicksPerFrame60 = 4.0f;   // 60fps の1フレーム
+
+// ---------------------------------------------------------------------------
+// 出現・再表示の種別ごとの設定。種別ごとに別の構造体で、その種別の関数が使う値だけを持つ
+// (種別ごとにまったく違う動きにできるように、共通の形にはしない)
+// ---------------------------------------------------------------------------
+
+// 1文字の出現(キー入力): 大きく出て等倍へ戻り、そのあと虹色から元の色へ戻る
+struct TypedConfig {
+    float popTicks = 72.0f;         // 等倍へ戻るまで(300ms)
+    float popScale = 1.0f;          // 最大の拡大(1.0 = 2倍)
+    float glowTicks = 144.0f;       // 出現から発光が終わるまで(600ms)。popTicks を過ぎてから光る
+    float glowHueSpeed = 5.0f;      // 色相の回転速度(度/tick)
+};
+
+// 1行の数文字の出現(補完、行の書き換えなど): 少しだけ大きく出て等倍へ戻る。光らない
+struct BurstConfig {
+    float popTicks = 48.0f;         // 等倍へ戻るまで(200ms)
+    float popScale = 0.25f;         // 最大の拡大(0.25 = 1.25倍)
+};
+
+// 2行以上の出現(コマンドの出力など): 拡大も発光もせず、暗い所から浮かび上がる
+struct BulkConfig {
+    float fadeInTicks = 36.0f;      // 元の色になるまで(150ms)
+};
+
+// 再表示(代替画面から主画面へ戻ったなど。入力ではない): 消える側と短く重ねて切り替える
+struct RevealConfig {
+    float fadeInTicks = 24.0f;      // 元の色になるまで(100ms)
+};
+
+// ---------------------------------------------------------------------------
+// 設定: ここの数値を変えるだけで見た目が変わる(時間はすべて tick)
+// ---------------------------------------------------------------------------
+struct AnimationConfig {
+    // 出現: 1回の更新(Tick)で新しく出た文字の量で、種別を分ける
+    //   1文字だけ        → typed(キー入力のエコー)
+    //   1行の中で数文字  → burst(補完、行の書き換えなど)
+    //   2行以上にわたる  → bulk(コマンドの出力、全画面の再描画など)
+    // 時間を 0 にすると、その種別は効果なしで即座に表示する
+    TypedConfig typed;
+    BurstConfig burst;
+    BulkConfig bulk;
+    // 再表示: 前からあった文字が、また見えるようになった
+    RevealConfig reveal;
+
+    // 消去: フェードアウト
+    bool  fadeEnabled = true;
+    float fadeTicks = 53.0f;        // 53tick ≒ 220ms
+
+    // 移動: 新しい位置へ滑る(スクロール・挿入・削除)
+    bool  slideEnabled = true;
+    // 同じ更新の中で、ある文字が消え、同じ行に同じ文字(同じ色)が新しく書かれたら、
+    // 消えた文字が移ったものとみなす(ConPTY は行の途中の挿入・削除を、行の残りの書き直しで送るため)
+    bool  rewriteAsMove = true;
+    // 同じ文字の並び(「oooo」)の中で挿入・削除したとき、出現・消去を並びの右端ではなく
+    // カーソルの位置で起こし、並びの残りを滑らせる(並びの中では ID が変わらないため)
+    bool  runEditAtCursor = true;
+    int   rewriteMaxRows = 2;       // 新しく書かれた文字がこの行数以下のときだけ(行の編集)。大量の出力では行わない
+    float follow = 0.4f;            // 4tick(60fpsの1フレーム)あたりの追従率。大きいほど速い
+
+    // カーソルの滑らかな移動
+    bool  cursorSmooth = true;
+    // カーソルが同じ位置にこの時間とどまってから、目標位置を更新する。
+    // ConPTYは更新の途中でカーソルをモードライン等へ一瞬動かすので、その移動を無視する。0で無効
+    float cursorSettleTicks = 10.0f;     // ≒ 42ms
+    // カーソルが非表示(CSI ? 25 l)のまま、この時間が過ぎたら描画をやめる。
+    // 更新中の一瞬の非表示では消えない
+    float cursorHideGraceTicks = 60.0f;  // 250ms
+};
+
+// ---------------------------------------------------------------------------
+// アニメーションの種別: グリフに「何が起きたか」を付与する
+// ---------------------------------------------------------------------------
+enum class AnimKind {
+    Typed,    // 出現: 1文字だけ書かれた(キー入力)
+    Burst,    // 出現: 1行の中で数文字が書かれた
+    Bulk,     // 出現: 2行以上にわたって書かれた
+    Reveal,   // 再表示: 前からあった文字がまた見えるようになった(代替画面からの復帰)
+    Move,     // 文字が別のセルへ移った(スクロール・挿入・削除)
+    Vanish,   // 文字が消えた(消去)
+    Count
+};
+constexpr int kAnimKindCount = (int)AnimKind::Count;
+
+// 1つの種別の進行状態
+struct AnimState {
+    bool active = false;
+    float t = 0;                    // その効果が始まってからの時間(tick)
+    float fromX = 0, fromY = 0;     // Move: 開始時の、目標位置からのずれ(px)
+};
+
+// 効果関数が返す見た目
+struct GlyphLook {
+    float scale = 1.0f;             // 拡大率(1 = 等倍)
+    float offsetX = 0, offsetY = 0; // セル位置からのずれ(px)
+    COLORREF color = kDefaultFg;
+};
+
+// ---------------------------------------------------------------------------
+// グリフの表示状態
+// ---------------------------------------------------------------------------
+struct VisualGlyph {
+    char32_t ch = U' ';
+    int cells = 1;                  // 占めるセル数(全角は2)
+    COLORREF fg = kDefaultFg;
+    float x = 0, y = 0;             // 基準位置(px)。通常はセルの位置、消去中は消え始めた位置
+    AnimState anims[kAnimKindCount];
+    bool seen = false;
+
+    AnimState& Anim(AnimKind k) { return anims[(int)k]; }
+    const AnimState& Anim(AnimKind k) const { return anims[(int)k]; }
+    bool Dying() const { return Anim(AnimKind::Vanish).active; }
+};
+
+// 種別とその時間から見た目を求める(base に効果を重ねた結果を返す)
+GlyphLook AnimateGlyph(AnimKind kind, float t, const AnimState& state,
+                       const AnimationConfig& config, const GlyphLook& base);
+
+// 1回の更新で新しく出た文字の数と行数から、出現の種別を決める
+AnimKind ClassifyAppear(int newGlyphs, int newRows);
+
+// ---------------------------------------------------------------------------
+// フォントのキャッシュ(拡大時のサイズごとに保持。毎フレーム作らない)
+// ---------------------------------------------------------------------------
+enum class FontKind { Narrow, Wide, Symbol };
+
+class FontCache {
+public:
+    struct Entry { HFONT font = nullptr; int ascent = 0; };
+    const Entry& Get(HDC dc, int size, FontKind kind = FontKind::Narrow);
+    void Clear();
+    ~FontCache() { Clear(); }
+
+private:
+    std::unordered_map<int, Entry> fonts_;   // key = size*4 + kind
+};
+
+// ---------------------------------------------------------------------------
+// Visual層本体
+// ---------------------------------------------------------------------------
+class VisualTerminal {
+public:
+    AnimationConfig config;
+
+    // 真実を走査してグリフの状態を更新する。dt は前回からの経過時間(tick)。
+    // 戻り値: まだアニメーション中か
+    bool Tick(const TerminalScreen& screen, float dt);
+
+    // 落ち着いたカーソル位置(クライアント座標のpx)。IMEの窓の位置合わせ用
+    void CursorPixel(int& x, int& y) const {
+        x = targetCol_ * kCellWidth;
+        y = targetRow_ * kCellHeight;
+    }
+
+    void Draw(HDC dc, const RECT& client, const TerminalScreen& screen, FontCache& fonts,
+              const Selection& selection);
+
+    // 直前の Tick で起きたことの集計。調査用(VTTERM_ANIMLOG で記録できる)
+    struct TickStats {
+        int written = 0;        // 新しく書かれた文字(移動とみなしたものを除く)
+        int writtenRows = 0;    // その行数
+        int rewrittenMoves = 0; // 書き直しを移動とみなした数
+        int revealed = 0;       // 再表示
+        int moved = 0;          // 移動を始めた数(書き直し分を含む)
+        int vanished = 0;       // 消え始めた数
+        int runShifts = 0;      // 同じ文字の並びの中の挿入・削除を、カーソルの位置へ寄せた回数
+        AnimKind appear = AnimKind::Count;
+    } stats;
+
+    // 表示中のグリフ(無ければ nullptr)。テスト・調査用
+    const VisualGlyph* Find(GlyphId id) const {
+        auto it = glyphs_.find(id);
+        return it == glyphs_.end() ? nullptr : &it->second;
+    }
+
+private:
+    GlyphLook LookOf(const VisualGlyph& g) const;
+    void AssignState(GlyphId target, const VisualGlyph& src, float px, float py);
+    void ShiftRunInsert(const TerminalScreen& screen, const std::vector<GlyphId>& written);
+    void ShiftRunDelete(const TerminalScreen& screen);
+
+    std::unordered_map<GlyphId, VisualGlyph> glyphs_;
+    GlyphId seenNextId_ = 0;            // 前回の Tick の時点で、まだ振られていなかった最小のID
+    float cursorX_ = 0, cursorY_ = 0;   // 描画中のカーソル位置(px)
+    int targetCol_ = 0, targetRow_ = 0; // 落ち着いたカーソルのセル位置
+    int candCol_ = 0, candRow_ = 0;     // 新しい位置の候補
+    float candAge_ = 0;                 // 候補が同じ位置に居続けた時間(tick)
+    float hidden_ = 0;                  // カーソルが非表示になっている時間(tick)
+    bool cursorDrawn_ = true;
+};
