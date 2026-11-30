@@ -234,6 +234,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 L"Terminal", MB_ICONERROR);
             return -1;
         }
+        // 花火を文字のインクの中心から出すため、中心の求め方を Visual層へ渡す
+        g.visual.glyphCenter = [](char32_t ch, int cells, float& cx, float& cy) {
+            g.renderer.InkCenter(ch, cells, cx, cy);
+        };
         if(!g.conpty.Start(hwnd, g.screen.Columns(), g.screen.Rows())) {
             MessageBoxW(hwnd, L"ConPTYを開始できませんでした。Windows 10 1809以降が必要です。",
                 L"Terminal", MB_ICONERROR);

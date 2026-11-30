@@ -13,6 +13,7 @@
 #include "screen.h"
 #include "selection.h"
 #include <d2d1.h>
+#include <d2d1_1.h>
 #include <d2d1helper.h>
 #include <dwrite.h>
 #include <unordered_map>
@@ -26,6 +27,9 @@ public:
     void Draw(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection);
     void Release();
     ~Renderer() { Release(); }
+
+    // 文字のインクの中心(セルの左上から)。Visual層が花火を文字の中心から出すのに使う
+    void InkCenter(char32_t ch, int cells, float& cx, float& cy);
 
     // 直前の Draw の集計。調査用(VTTERM_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
@@ -55,6 +59,9 @@ private:
     ID2D1Factory* factory_ = nullptr;
     ID2D1HwndRenderTarget* target_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
+    // 加算合成に使う(Windows 8 以降)。取れなければ、パーティクルはふつうの重ね方で描く
+    ID2D1DeviceContext* context_ = nullptr;
+    std::vector<ParticleDraw> particles_;   // 毎フレーム使い回す
     IDWriteFactory* dwrite_ = nullptr;
     IDWriteTextFormat* formats_[FontKindCount] = {};
     float baseline_ = 0;            // セルの上端から、半角フォントのベースラインまで

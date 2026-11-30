@@ -21,6 +21,7 @@
 #include "common.h"
 #include "screen.h"
 #include "selection.h"
+#include <functional>
 #include <unordered_map>
 
 // 時間の単位: 1tick = 1/240秒
@@ -153,6 +154,25 @@ bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
 // 1回の更新で新しく出た文字の数と行数から、出現の種別を決める
 AnimKind ClassifyAppear(int newGlyphs, int newRows);
 
+// パーティクル(花火の火花など)。生まれた位置・初速と、生まれてからの時間 t だけを持ち、
+// 位置・大きさ・色・不透明度は t から求める(文字の効果と同じく、時間の関数)
+struct Particle {
+    float x0 = 0, y0 = 0;           // 生まれた位置(px)
+    float vx = 0, vy = 0;           // 初速(px/tick)
+    float t = 0;                    // 生まれてからの時間(tick)
+    float life = 60;                // 寿命(tick)
+    float size = 1.5f;              // 芯の半径(px)
+    COLORREF color = RGB(255, 255, 255);
+};
+
+// 描画する1粒。加算合成で描く(重なるほど明るくなる)
+struct ParticleDraw {
+    float x = 0, y = 0;             // 中心(px)
+    float radius = 1;               // 芯の半径(px)。まわりに淡い光を足して描く
+    COLORREF color = RGB(255, 255, 255);
+    float alpha = 1;
+};
+
 // 描画する1文字。Visual層が作り、描画(renderer.cpp)が描く
 struct GlyphDraw {
     char32_t ch = U' ';
@@ -182,6 +202,14 @@ public:
     // (重なったとき、出現する文字が上に来るように)
     void CollectGlyphs(std::vector<GlyphDraw>& out) const;
 
+    // 描くパーティクルを並べる
+    void CollectParticles(std::vector<ParticleDraw>& out) const;
+    size_t ParticleCount() const { return particles_.size(); }
+
+    // 文字のインクの中心(セルの左上から)を答える関数。描画側(Renderer)が設定する。
+    // 設定されていなければセルの中心を使う。花火を文字の中心から出すため
+    std::function<void(char32_t ch, int cells, float& cx, float& cy)> glyphCenter;
+
     // カーソル(ビーム)を描くか、描く位置(px)
     bool CursorDrawn() const { return cursorDrawn_; }
     float CursorDrawX() const { return cursorX_; }
@@ -196,6 +224,7 @@ public:
         int moved = 0;          // 移動を始めた数(書き直し分を含む)
         int vanished = 0;       // 消え始めた数
         int runShifts = 0;      // 同じ文字の並びの中の挿入・削除を、カーソルの位置へ寄せた回数
+        int fireworks = 0;      // 花火を出した数
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -213,6 +242,11 @@ private:
     void AssignState(GlyphId target, const VisualGlyph& src, float px, float py);
     void ShiftRunInsert(const TerminalScreen& screen, const std::vector<GlyphId>& written);
     void ShiftRunDelete(const TerminalScreen& screen);
+    void SpawnFirework(const VisualGlyph& g);
+    float Random();                     // 0 以上 1 未満
+
+    std::vector<Particle> particles_;
+    uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;
     uint64_t tickCount_ = 0;

@@ -469,7 +469,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         ShiftRunDelete(screen);
     }
 
+    // 1文字の出現(キー入力)では、その文字の中心から花火を出す。
+    // 並びの中の挿入で表示の状態が入れ替わった後に見るので、挿入した位置から出る
+    for(auto& kv : glyphs_) {
+        const VisualGlyph& g = kv.second;
+        if(g.bornTick == tickCount_ && g.born == AnimKind::Typed) SpawnFirework(g);
+    }
+
+    // パーティクルの時間を進め、寿命が尽きたものを捨てる
     bool animating = false;
+    for(size_t i = 0; i < particles_.size();) {
+        particles_[i].t += dt;
+        if(particles_[i].t >= particles_[i].life) {
+            particles_[i] = particles_.back();
+            particles_.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    if(!particles_.empty()) animating = true;
+
     for(auto it = glyphs_.begin(); it != glyphs_.end();) {
         VisualGlyph& g = it->second;
         if(!g.seen && !g.Dying()) {
@@ -539,6 +558,66 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     if(cursorX_ != cx || cursorY_ != cy) animating = true;
 
     return animating;
+}
+
+// ---------------------------------------------------------------------------
+// パーティクル(花火)
+// ---------------------------------------------------------------------------
+float VisualTerminal::Random() {
+    random_ ^= random_ << 13;
+    random_ ^= random_ >> 17;
+    random_ ^= random_ << 5;
+    return (random_ >> 8) * (1.0f / 16777216.0f);
+}
+
+// 文字の中心から、火花を放射状に飛ばす。色は花火ごとに1つの色相を選び、少しずつばらつかせる
+void VisualTerminal::SpawnFirework(const VisualGlyph& g) {
+    float cx = g.cells * kCellWidth * 0.5f, cy = kCellHeight * 0.5f;
+    if(glyphCenter) glyphCenter(g.ch, g.cells, cx, cy);
+    float x0 = g.x + cx, y0 = g.y + cy;
+
+    const int count = 28;
+    float hue = Random() * 360.0f;
+    for(int i = 0; i < count; ++i) {
+        Particle p;
+        p.x0 = x0;
+        p.y0 = y0;
+        float angle = (i + Random() * 0.8f) * (6.2831853f / count);
+        float speed = 0.6f + Random() * 1.2f;          // px/tick。空気抵抗で 17〜51px ほど進んで止まる
+        p.vx = std::cos(angle) * speed;
+        p.vy = std::sin(angle) * speed;
+        p.life = 50.0f + Random() * 40.0f;              // 50〜90tick(約0.2〜0.4秒)
+        p.size = 0.9f + Random() * 0.9f;
+        p.color = Rainbow(hue + (Random() - 0.5f) * 60.0f, 1.0f);
+        particles_.push_back(p);
+    }
+    ++stats.fireworks;
+}
+
+// 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。
+// 空気抵抗(速さが 1tick ごとに drag の割合で減る)と、少しの重力で落ちる。
+// はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
+static ParticleDraw ParticleAt(const Particle& p) {
+    const float drag = 0.035f;      // 1tick あたりの減速
+    const float gravity = 0.004f;   // px/tick²
+    float t = p.t;
+    float travel = (1.0f - std::exp(-drag * t)) / drag;   // 速さ 1 で進む距離
+    float life = std::clamp(t / p.life, 0.0f, 1.0f);
+
+    ParticleDraw d;
+    d.x = p.x0 + p.vx * travel;
+    d.y = p.y0 + p.vy * travel + 0.5f * gravity * t * t;
+    d.radius = p.size * (1.0f - 0.6f * life);
+    d.alpha = std::pow(1.0f - life, 1.5f);
+    float hot = std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);  // 最初の 12tick(50ms)は白から色へ
+    d.color = Lerp(p.color, RGB(255, 255, 255), hot);
+    return d;
+}
+
+void VisualTerminal::CollectParticles(std::vector<ParticleDraw>& out) const {
+    out.clear();
+    out.reserve(particles_.size());
+    for(const Particle& p : particles_) out.push_back(ParticleAt(p));
 }
 
 void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {

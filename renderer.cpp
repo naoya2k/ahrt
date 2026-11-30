@@ -73,10 +73,12 @@ bool Renderer::CreateTarget() {
         DiscardTarget();
         return false;
     }
+    target_->QueryInterface(__uuidof(ID2D1DeviceContext), reinterpret_cast<void**>(&context_));
     return true;
 }
 
 void Renderer::DiscardTarget() {
+    SafeRelease(context_);
     SafeRelease(brush_);
     SafeRelease(target_);
 }
@@ -157,6 +159,12 @@ const Renderer::GlyphShape& Renderer::Shape(char32_t ch, int cells) {
     return shapes_.emplace(key, shape).first->second;
 }
 
+void Renderer::InkCenter(char32_t ch, int cells, float& cx, float& cy) {
+    const GlyphShape& shape = Shape(ch, cells);
+    cx = shape.inkCX;
+    cy = shape.inkCY;
+}
+
 // ---------------------------------------------------------------------------
 // 描画
 // ---------------------------------------------------------------------------
@@ -202,6 +210,22 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     }
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
+
+    // パーティクル: 加算合成(重なるほど明るくなる)。淡く大きな光と、明るい芯を重ねて丸く光らせる
+    visual.CollectParticles(particles_);
+    if(!particles_.empty()) {
+        if(context_) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        for(const ParticleDraw& p : particles_) {
+            if(p.alpha <= 0.0f || p.radius <= 0.0f) continue;
+            D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
+            brush_->SetColor(ToColor(p.color));
+            brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
+            target_->FillEllipse(D2D1::Ellipse(c, p.radius * 3.0f, p.radius * 3.0f), brush_);
+            brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
+            target_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
+        }
+        if(context_) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
 
     // カーソル(ビーム)
     if(visual.CursorDrawn()) {

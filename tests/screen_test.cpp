@@ -277,6 +277,41 @@ int main() {
         CHECK(t.At(3, 2).ch == U'Q' && bornOf(3, 2) == AnimKind::Typed);
     }
 
+    Test("花火: 1文字の入力でだけ文字の中心から出て、いつか消え、アニメーションが止まる");
+    {
+        Term t;
+        VisualTerminal v;
+        t.Feed("a");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 1 && v.ParticleCount() > 0);
+        // 火花は文字の近くから出る(まだ遠くへは行っていない)
+        std::vector<ParticleDraw> sparks;
+        v.CollectParticles(sparks);
+        bool closeBy = true;
+        for(const ParticleDraw& p : sparks)
+            if(std::fabs(p.x - kCellWidth * 0.5f) > 20 || std::fabs(p.y - kCellHeight * 0.5f) > 20) closeBy = false;
+        CHECK(closeBy);
+        // 文字の中心を描画側が教えるなら、そこから出る
+        v.glyphCenter = [](char32_t, int, float& cx, float& cy) { cx = 3; cy = 5; };
+        t.Feed("b");
+        v.Tick(t.screen, 0);
+        v.CollectParticles(sparks);
+        CHECK(std::fabs(sparks.back().x - (kCellWidth + 3)) < 1e-3f && std::fabs(sparks.back().y - 5) < 1e-3f);
+
+        // 数文字・複数行の出現では出ない
+        t.Feed("cde");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 0);
+        t.Feed("\r\nxy\r\nz");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 0);
+
+        // いつか全部消えて、アニメーションが止まる(10秒以内)
+        bool animating = true;
+        for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating && v.ParticleCount() == 0);
+    }
+
     Test("行の書き直しによる挿入・削除は、残りの文字の移動として扱う(光らない)");
     {
         Term t;
