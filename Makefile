@@ -1,6 +1,6 @@
 # Makefile — Cygwin の make と MinGW-w64 でビルドする
 #
-#   make          vtterm.exe をビルドする
+#   make          vtterm.exe をビルドする(Direct2D / DirectWrite を使う)
 #   make run      ビルドして起動する
 #   make test     画面の論理テストをビルドして実行する
 #   make replay   記録の再生ツール(tests/replay.exe)をビルドする
@@ -23,8 +23,9 @@ REPLAY   := tests/replay.exe
 
 all: $(APP)
 
-$(APP): main.cpp animation.cpp $(HEADERS)
-	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows main.cpp animation.cpp -limm32 -o $@
+$(APP): main.cpp animation.cpp renderer.cpp $(HEADERS)
+	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows main.cpp animation.cpp renderer.cpp \
+	    -limm32 -ld2d1 -ldwrite -o $@
 
 run: $(APP)
 	./$(APP)

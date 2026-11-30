@@ -4,6 +4,7 @@
 #include "unicode.h"
 #include "animation.h"
 #include "conpty.h"
+#include "renderer.h"
 #include "screen.h"
 #include "selection.h"
 #include "vt_parser.h"
@@ -11,41 +12,11 @@
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kTimerMs = 16;
 
-struct BackBuffer {
-    HDC dc = nullptr;
-    HBITMAP bitmap = nullptr;
-    HGDIOBJ oldBitmap = nullptr;
-    int width = 0;
-    int height = 0;
-
-    void Ensure(HDC target, int newWidth, int newHeight) {
-        if(dc && width == newWidth && height == newHeight) return;
-        Reset();
-        dc = CreateCompatibleDC(target);
-        bitmap = CreateCompatibleBitmap(target, std::max(1, newWidth), std::max(1, newHeight));
-        oldBitmap = SelectObject(dc, bitmap);
-        width = newWidth;
-        height = newHeight;
-    }
-
-    void Reset() {
-        if(dc && oldBitmap) SelectObject(dc, oldBitmap);
-        if(bitmap) DeleteObject(bitmap);
-        if(dc) DeleteDC(dc);
-        dc = nullptr;
-        bitmap = nullptr;
-        oldBitmap = nullptr;
-    }
-
-    ~BackBuffer() { Reset(); }
-};
-
 struct App {
     TerminalScreen screen;
     VtParser parser{screen};
     PseudoConsole conpty;
-    BackBuffer backBuffer;
-    FontCache fonts;
+    Renderer renderer;
     VisualTerminal visual;
     Selection selection;
     Utf8Decoder utf8;
@@ -72,10 +43,11 @@ void LogTick(float dt) {
         return;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d\n",
+    // draw / glyphs は直前に描いたフレームのもの(EndDraw の垂直同期の待ちを含む)
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
         now.QuadPart * 1000.0 / g.frequency.QuadPart, dt, g.packetsSinceTick, g.bytesSinceTick,
         s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
-        s.vanished, s.revealed);
+        s.vanished, s.revealed, g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
     fflush(log);
 }
 
@@ -257,6 +229,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         QueryPerformanceFrequency(&g.frequency);
         QueryPerformanceCounter(&g.lastTick);
         SetTimer(hwnd, kTimerId, kTimerMs, nullptr);
+        if(!g.renderer.Init(hwnd)) {
+            MessageBoxW(hwnd, L"Direct2D / DirectWrite を初期化できませんでした。",
+                L"Terminal", MB_ICONERROR);
+            return -1;
+        }
         if(!g.conpty.Start(hwnd, g.screen.Columns(), g.screen.Rows())) {
             MessageBoxW(hwnd, L"ConPTYを開始できませんでした。Windows 10 1809以降が必要です。",
                 L"Terminal", MB_ICONERROR);
@@ -306,7 +283,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return TRUE;
 
     case WM_SIZE:
-        if(wParam != SIZE_MINIMIZED) ResizeTerminal(hwnd, LOWORD(lParam), HIWORD(lParam));
+        if(wParam == SIZE_MINIMIZED) return 0;
+        g.renderer.Resize(LOWORD(lParam), HIWORD(lParam));   // 描画先は毎回ウィンドウの大きさに合わせる
+        ResizeTerminal(hwnd, LOWORD(lParam), HIWORD(lParam));
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_DISPLAYCHANGE:
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
     case WM_CHAR: {
@@ -393,12 +377,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_PAINT: {
         PAINTSTRUCT paint;
-        HDC dc = BeginPaint(hwnd, &paint);
-        RECT client;
-        GetClientRect(hwnd, &client);
-        g.backBuffer.Ensure(dc, client.right, client.bottom);
-        g.visual.Draw(g.backBuffer.dc, client, g.screen, g.fonts, g.selection);
-        BitBlt(dc, 0, 0, client.right, client.bottom, g.backBuffer.dc, 0, 0, SRCCOPY);
+        BeginPaint(hwnd, &paint);   // 描くのは Direct2D。ここでは更新領域を済ませるだけ
+        g.renderer.Draw(g.screen, g.visual, g.selection);
         EndPaint(hwnd, &paint);
         return 0;
     }
@@ -445,7 +425,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_DESTROY:
         KillTimer(hwnd, kTimerId);
         g.conpty.Stop();
-        g.fonts.Clear();
+        g.renderer.Release();
         PostQuitMessage(0);
         return 0;
     }

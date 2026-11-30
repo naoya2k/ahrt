@@ -176,33 +176,6 @@ static bool StartAnim(VisualGlyph& g, AnimKind kind, const AnimationConfig& c,
 }
 
 // ---------------------------------------------------------------------------
-// FontCache
-// ---------------------------------------------------------------------------
-const FontCache::Entry& FontCache::Get(HDC dc, int size, FontKind kind) {
-    int key = size * 4 + (int)kind;
-    auto it = fonts_.find(key);
-    if(it != fonts_.end()) return it->second;
-    const wchar_t* face = kind == FontKind::Wide   ? kWideFontName
-                        : kind == FontKind::Symbol ? kSymbolFontName
-                                                   : kNarrowFontName;
-    Entry entry;
-    entry.font = CreateFontW(size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, face);
-    HGDIOBJ old = SelectObject(dc, entry.font);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    entry.ascent = tm.tmAscent;
-    SelectObject(dc, old);
-    return fonts_.emplace(key, entry).first->second;
-}
-
-void FontCache::Clear() {
-    for(auto& kv : fonts_) DeleteObject(kv.second.font);
-    fonts_.clear();
-}
-
-// ---------------------------------------------------------------------------
 // VisualTerminal
 // ---------------------------------------------------------------------------
 // グリフの見た目: 元の色・等倍・ずれ無しから始め、動いている種別を順に重ねる
@@ -568,63 +541,23 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     return animating;
 }
 
-void VisualTerminal::Draw(HDC dc, const RECT& client, const TerminalScreen& screen,
-                          FontCache& fonts, const Selection& selection) {
-    HBRUSH background = CreateSolidBrush(kDefaultBg);
-    FillRect(dc, &client, background);
-    DeleteObject(background);
-
-    // セル背景(静的)
-    SetBkMode(dc, OPAQUE);
-    for(int y = 0; y < screen.Rows(); ++y) {
-        for(int x = 0; x < screen.Columns(); ++x) {
-            const TerminalCell& cell = screen.CellAt(x, y);
-            bool selected = selection.ContainsCell(screen, x, y);
-            if(cell.bg == kDefaultBg && !selected) continue;
-            RECT r{x * kCellWidth, y * kCellHeight,
-                   (x + 1) * kCellWidth, (y + 1) * kCellHeight};
-            SetBkColor(dc, selected ? kSelectionBg : cell.bg);
-            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &r, nullptr, 0, nullptr);
-        }
-    }
-
-    // グリフ: ベースラインと水平中心を固定し、拡大時は上方向へ膨らむ
-    SetBkMode(dc, TRANSPARENT);
-    SetTextAlign(dc, TA_BASELINE | TA_CENTER);
-    const int baseAscent = fonts.Get(dc, kFontHeight).ascent;
-    auto drawGlyph = [&](const VisualGlyph& g) {
-        GlyphLook style = LookOf(g);
-        float gx = g.x + style.offsetX;
-        float gy = g.y + style.offsetY;
-
-        // 全角は2セル幅に収まる専用フォントで描く。ベースラインは半角と共通
-        bool wide = g.cells == 2;
-        FontKind kind = !wide ? FontKind::Narrow
-                      : (g.ch >= 0x1F000 || (g.ch >= 0x2190 && g.ch < 0x2C00)) ? FontKind::Symbol
-                      : FontKind::Wide;
-        int size = (int)((wide ? kWideFontHeight : kFontHeight) * style.scale + 0.5f);
-        float addascent = kFontHeight * (style.scale - 1.0f) / 4;
-        SelectObject(dc, fonts.Get(dc, size, kind).font);
-        SetTextColor(dc, style.color);
-
-        wchar_t text[2];
-        int length = ToUtf16(g.ch, text);
-        ExtTextOutW(dc, (int)(gx + g.cells * kCellWidth * 0.5f + 0.5f),
-            (int)(gy + baseAscent + 0.5f + addascent), 0, nullptr, text, length, nullptr);
+void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {
+    out.clear();
+    out.reserve(glyphs_.size());
+    auto add = [&](const VisualGlyph& g) {
+        GlyphDraw d;
+        d.ch = g.ch;
+        d.cells = g.cells;
+        d.look = LookOf(g);
+        d.x = g.x + d.look.offsetX;
+        d.y = g.y + d.look.offsetY;
+        out.push_back(d);
     };
     // 消えていく文字を先に描き、そのあとに残っている文字・出現する文字を上に重ねる。
     // glyphs_ は unordered_map で、そのまま回すと順番が決まらず、同じ場所で消える文字と
     // 出現する文字が重なったとき(emacs の行の挿入など)、どちらが上になるかが毎回変わってちらつく
     for(const auto& kv : glyphs_)
-        if(kv.second.Dying()) drawGlyph(kv.second);
+        if(kv.second.Dying()) add(kv.second);
     for(const auto& kv : glyphs_)
-        if(!kv.second.Dying()) drawGlyph(kv.second);
-
-    // カーソル(ビーム)
-    if(!cursorDrawn_) return;
-    HBRUSH cursorBrush = CreateSolidBrush(RGB(220, 220, 240));
-    int cx = (int)(cursorX_ + 0.5f), cy = (int)(cursorY_ + 0.5f);
-    RECT cursor{cx, cy + 2, cx + 2, cy + kCellHeight - 2};
-    FillRect(dc, &cursor, cursorBrush);
-    DeleteObject(cursorBrush);
+        if(!kv.second.Dying()) add(kv.second);
 }

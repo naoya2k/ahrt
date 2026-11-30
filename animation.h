@@ -6,7 +6,8 @@
 //   グリフには「何が起きたか」を表すアニメーションの種別(AnimKind: 出現・再表示・移動・消去)を付与する。
 //   出現は、1回の更新で出た量(1文字/1行の数文字/2行以上)で種別を分ける。
 //   種別ごとの関数が、その効果が始まってからの時間 t を受け取り、
-//   拡大率・オフセット位置・色(GlyphLook)を返す。
+//   拡大率・オフセット位置・色・不透明度(GlyphLook)を返す。
+//   描画の方法(Direct2D)は知らない。描くものの一覧(CollectGlyphs)を renderer.cpp へ渡す。
 //
 // 時間の単位はすべて tick(1/240秒)。60fps の1フレーム = 4tick、24fps の1コマ = 10tick、
 // 1秒 = 240tick、1ms ≒ 0.24tick。
@@ -118,9 +119,10 @@ struct AnimState {
 
 // 効果関数が返す見た目
 struct GlyphLook {
-    float scale = 1.0f;             // 拡大率(1 = 等倍)
+    float scale = 1.0f;             // 拡大率(1 = 等倍)。文字のインクの中心を支点に拡大する
     float offsetX = 0, offsetY = 0; // セル位置からのずれ(px)
     COLORREF color = kDefaultFg;
+    float alpha = 1.0f;             // 不透明度(1 = 不透明、0 = 見えない)。下の文字や背景と重なる
 };
 
 // ---------------------------------------------------------------------------
@@ -151,20 +153,12 @@ bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
 // 1回の更新で新しく出た文字の数と行数から、出現の種別を決める
 AnimKind ClassifyAppear(int newGlyphs, int newRows);
 
-// ---------------------------------------------------------------------------
-// フォントのキャッシュ(拡大時のサイズごとに保持。毎フレーム作らない)
-// ---------------------------------------------------------------------------
-enum class FontKind { Narrow, Wide, Symbol };
-
-class FontCache {
-public:
-    struct Entry { HFONT font = nullptr; int ascent = 0; };
-    const Entry& Get(HDC dc, int size, FontKind kind = FontKind::Narrow);
-    void Clear();
-    ~FontCache() { Clear(); }
-
-private:
-    std::unordered_map<int, Entry> fonts_;   // key = size*4 + kind
+// 描画する1文字。Visual層が作り、描画(renderer.cpp)が描く
+struct GlyphDraw {
+    char32_t ch = U' ';
+    int cells = 1;                  // 占めるセル数(全角は2)
+    float x = 0, y = 0;             // セルの左上(px)。効果のずれを含む
+    GlyphLook look;
 };
 
 // ---------------------------------------------------------------------------
@@ -184,8 +178,14 @@ public:
         y = targetRow_ * kCellHeight;
     }
 
-    void Draw(HDC dc, const RECT& client, const TerminalScreen& screen, FontCache& fonts,
-              const Selection& selection);
+    // 描く文字を、描く順に並べる。消えていく文字が先、残っている文字・出現する文字が後
+    // (重なったとき、出現する文字が上に来るように)
+    void CollectGlyphs(std::vector<GlyphDraw>& out) const;
+
+    // カーソル(ビーム)を描くか、描く位置(px)
+    bool CursorDrawn() const { return cursorDrawn_; }
+    float CursorDrawX() const { return cursorX_; }
+    float CursorDrawY() const { return cursorY_; }
 
     // 直前の Tick で起きたことの集計。調査用(VTTERM_ANIMLOG で記録できる)
     struct TickStats {
