@@ -326,6 +326,39 @@ int main() {
         CHECK(!animating && v.ParticleCount() == 0);
     }
 
+    Test("影のカーソル: 落ち着かずに動き続ける間は出て、一瞬の移動では出ず、落ち着いたら消える");
+    {
+        Term t;
+        VisualTerminal v;   // 落ち着き待ちは既定(10tick)
+        for(int i = 0; i < 20; ++i) v.Tick(t.screen, 4);
+        CHECK(v.GhostAlpha() == 0);
+
+        // 一瞬だけ別の位置へ飛んで戻る(1回の更新だけ): 影は出ない
+        t.Feed("\x1b[31;37H");
+        v.Tick(t.screen, 4);
+        t.Feed("\x1b[1;1H");
+        v.Tick(t.screen, 4);
+        CHECK(v.GhostAlpha() == 0);
+
+        // 押しっぱなしの矢印キー: 更新ごとに1セルずつ動き続ける。本物は落ち着かないが、影が追う
+        int x0, y0, x1, y1;
+        v.CursorPixel(x0, y0);
+        for(int i = 2; i <= 12; ++i) {
+            t.Feed("\x1b[1;" + std::to_string(i) + "H");
+            v.Tick(t.screen, 4);
+        }
+        v.CursorPixel(x1, y1);
+        CHECK(x1 == x0);                                    // 本物の目標は動いていない
+        CHECK(v.GhostAlpha() > 0);                          // 影が出ている
+        CHECK(v.GhostDrawX() > 6 * kCellWidth);             // 影は今の位置(11列目)の近くまで来ている
+
+        // 止まると、本物が落ち着いて追いつき、影は消え、アニメーションも止まる
+        bool animating = true;
+        for(int i = 0; i < 200 && animating; ++i) animating = v.Tick(t.screen, 4);
+        v.CursorPixel(x1, y1);
+        CHECK(x1 == 11 * kCellWidth && v.GhostAlpha() == 0 && !animating);
+    }
+
     Test("カーソルの軌跡: 大きく動いたときだけ、滑っていく間に火花を撒く");
     {
         Term t;

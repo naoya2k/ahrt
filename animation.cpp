@@ -618,6 +618,34 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         if(!particles_.empty()) animating = true;
     }
 
+    // 影のカーソル: 落ち着き待ちの間も、いまのカーソル位置(候補)に薄いカーソルを出して追わせる。
+    // 矢印キーの押しっぱなしのように動き続けると、本物のカーソルは落ち着かず止まって見えるため。
+    // ConPTY が更新の途中で一瞬だけ置く位置(1回の更新だけ)には出さない。
+    // 2回以上続けて落ち着いた位置から離れていたら出し、落ち着いたら薄れて消える
+    bool away = screen.CursorVisible() && (candCol_ != targetCol_ || candRow_ != targetRow_);
+    awayUpdates_ = away ? awayUpdates_ + 1 : 0;
+    const float ghostOpacity = 0.55f;
+    if(awayUpdates_ >= 2) {
+        if(ghostAlpha_ <= 0.0f) {   // 現れるときは本物のカーソルの位置から滑っていく
+            ghostX_ = cursorX_;
+            ghostY_ = cursorY_;
+        }
+        ghostAlpha_ = ghostOpacity;
+    } else if(ghostAlpha_ > 0.0f) {
+        ghostAlpha_ = std::max(0.0f, ghostAlpha_ - ghostOpacity * dt / 24.0f);   // 24tick(100ms)で消える
+    }
+    if(ghostAlpha_ > 0.0f) {
+        // 動き続ける候補に遅れないよう、本物より速く追う(4tick あたり 7割)
+        float gx = (float)((away ? candCol_ : targetCol_) * kCellWidth);
+        float gy = (float)((away ? candRow_ : targetRow_) * kCellHeight);
+        float ghostFollow = 1.0f - std::pow(0.3f, dt / kTicksPerFrame60);
+        ghostX_ += (gx - ghostX_) * ghostFollow;
+        ghostY_ += (gy - ghostY_) * ghostFollow;
+        if(std::fabs(gx - ghostX_) < 0.3f) ghostX_ = gx;
+        if(std::fabs(gy - ghostY_) < 0.3f) ghostY_ = gy;
+        animating = true;
+    }
+
     return animating;
 }
 

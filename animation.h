@@ -216,6 +216,11 @@ public:
     float CursorDrawX() const { return cursorX_; }
     float CursorDrawY() const { return cursorY_; }
 
+    // 影のカーソル(落ち着き待ちの間、いまのカーソル位置を薄く示す)。不透明度が 0 なら描かない
+    float GhostAlpha() const { return ghostAlpha_; }
+    float GhostDrawX() const { return ghostX_; }
+    float GhostDrawY() const { return ghostY_; }
+
     // 直前の Tick で起きたことの集計。調査用(VTTERM_ANIMLOG で記録できる)
     struct TickStats {
         int written = 0;        // 新しく書かれた文字(移動とみなしたものを除く)
@@ -254,6 +259,9 @@ private:
     uint32_t nextBurst_ = 1;            // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
+    int awayUpdates_ = 0;               // カーソルが落ち着いた位置から離れている更新の回数
+    float ghostAlpha_ = 0;              // 影のカーソルの不透明度
+    float ghostX_ = 0, ghostY_ = 0;     // 影のカーソルの描く位置(px)
     uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;

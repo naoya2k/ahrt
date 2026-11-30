@@ -227,6 +227,14 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
         if(context_) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
+    // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
+    if(visual.GhostAlpha() > 0.0f) {
+        float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
+        brush_->SetColor(ToColor(RGB(220, 220, 240)));
+        brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
+        target_->FillRectangle(D2D1::RectF(gx, gy + 2, gx + 2, gy + kCellHeight - 2), brush_);
+    }
+
     // カーソル(ビーム)
     if(visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
