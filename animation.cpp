@@ -59,6 +59,7 @@ static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
         float brightness = p.popTicks > 0 ? std::clamp(t / p.popTicks, 0.0f, 1.0f) : 1.0f;
         float glow = 1.0f - (t - p.popTicks) / (p.glowTicks - p.popTicks);
         out.color = Lerp(out.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
+        out.intensity = 1.0f + 3.0f * glow;   // HDR: 虹色の間は明るく光る(最大4倍)
     }
     return true;
 }
@@ -78,9 +79,12 @@ static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
     if (t >= 200) return false;
 	if (t <= 40) {
 		out.color = RGB(255,255,255);
+		out.intensity = 1.0f + 4.0f * (1.0f - t / 40.0f);   // HDR: 出た瞬間は 5倍で光り、1倍へ
 	} else if (t <= 120) {
 	} else {
-        out.color = Lerp(out.color, Rainbow(t * 0.3, 1.0f), 1.0f - (t - 120) / 80.0f);
+        float k = 1.0f - (t - 120) / 80.0f;
+        out.color = Lerp(out.color, Rainbow(t * 0.3, 1.0f), k);
+        out.intensity = 1.0f + 1.0f * k;   // HDR: 虹色の間も少し光る
 	}
     return true;
 }
@@ -93,6 +97,7 @@ static bool AnimateBulk(float t, const AnimState&, const AnimationConfig& c,
     if (t >= 120) return false;
 	if (t <= 40) {
 		out.color = RGB(255,255,255);
+		out.intensity = 1.0f + 2.0f * (1.0f - t / 40.0f);   // HDR: 数文字より控えめに光る(最大3倍)
 	} else {
 		out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
 	}
@@ -814,6 +819,7 @@ static ParticleDraw ParticleAt(const Particle& p) {
     d.alpha = std::pow(1.0f - life, 1.5f);
     float hot = std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);  // 最初の 12tick(50ms)は白から色へ
     d.color = Lerp(p.color, RGB(255, 255, 255), hot);
+    d.intensity = 1.8f + 3.0f * hot;   // HDR: 火花は明るく(白く熱い間はさらに)光る
     return d;
 }
 

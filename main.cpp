@@ -9,8 +9,6 @@
 #include "selection.h"
 #include "vt_parser.h"
 
-constexpr UINT_PTR kTimerId = 1;
-constexpr UINT kTimerMs = 16;
 
 struct App {
     TerminalScreen screen;
@@ -23,6 +21,8 @@ struct App {
     wchar_t highSurrogate = 0;   // WM_CHARで届いたサロゲートペアの前半
     bool dirty = true;        // 画面内容が変わった(Tickが必要)
     bool animating = false;   // アニメーション継続中
+    bool needsDraw = true;    // 描き直しが要る(WM_PAINT、選択の変化など)
+    bool inSizeMove = false;  // 窓をドラッグで動かす・大きさを変えている最中
     LARGE_INTEGER lastTick{};
     LARGE_INTEGER frequency{};
     int packetsSinceTick = 0;   // 調査用: 前回の Tick から届いた ConPTY の出力の回数とバイト数
@@ -50,6 +50,27 @@ void LogTick(float dt) {
         s.vanished, s.revealed, s.fireworks, s.vanishFireworks,
         g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
     fflush(log);
+}
+
+// 1フレーム: 画面の内容が変わったか、アニメーション中なら表示の状態を進め、描いて画面に出す
+void Frame() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
+    float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / g.frequency.QuadPart);
+    // アニメを意図的に10倍遅くしたいときはこっち
+    // float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / 10 / g.frequency.QuadPart);
+    g.lastTick = now;
+    dt = std::clamp(dt, 0.0f, 12.0f);
+    if(g.dirty || g.animating) {
+        g.animating = g.visual.Tick(g.screen, dt);
+        LogTick(dt);
+        g.packetsSinceTick = 0;
+        g.bytesSinceTick = 0;
+        g.dirty = false;
+    }
+    g.renderer.Draw(g.screen, g.visual, g.selection);
+    g.needsDraw = false;
 }
 
 void FeedUtf8(const std::string& bytes) {
@@ -229,9 +250,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_CREATE:
         QueryPerformanceFrequency(&g.frequency);
         QueryPerformanceCounter(&g.lastTick);
-        SetTimer(hwnd, kTimerId, kTimerMs, nullptr);
         if(!g.renderer.Init(hwnd)) {
-            MessageBoxW(hwnd, L"Direct2D / DirectWrite を初期化できませんでした。",
+            MessageBoxW(hwnd, L"Direct3D 11 / Direct2D / DirectWrite を初期化できませんでした。",
                 L"Terminal", MB_ICONERROR);
             return -1;
         }
@@ -252,7 +272,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         ++g.packetsSinceTick;
         g.bytesSinceTick += packet->bytes.size();
         delete packet;
-        g.dirty = true;   // 描画はタイマーで行う(まとめて反映)
+        g.dirty = true;   // 描画は次のフレームでまとめて反映する
         return 0;
     }
 
@@ -260,25 +280,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         DestroyWindow(hwnd);
         return 0;
 
-    case WM_TIMER: {
-        if(wParam != kTimerId) break;
-        if(!g.dirty && !g.animating) return 0;
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
-        float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / g.frequency.QuadPart);
-		// アニメを意図的に10倍遅くしたいときはこっち
-        // float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / 10 / g.frequency.QuadPart);
-        g.lastTick = now;
-        dt = std::clamp(dt, 0.0f, 12.0f);
-        g.animating = g.visual.Tick(g.screen, dt);
-        LogTick(dt);
-        g.packetsSinceTick = 0;
-        g.bytesSinceTick = 0;
-        g.dirty = false;
-        InvalidateRect(hwnd, nullptr, FALSE);
+    case WM_ENTERSIZEMOVE:
+        g.inSizeMove = true;
         return 0;
-    }
+
+    case WM_EXITSIZEMOVE:
+        g.inSizeMove = false;
+        return 0;
 
     case WM_ERASEBKGND:
         return 1;
@@ -381,10 +389,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_PAINT: {
+        // 描くのはメッセージループ(垂直同期に合わせる)。ここでは「描き直しが要る」と覚えるだけ。
+        // ただし窓のドラッグ中は Windows 自身のループが回っていて、こちらのループが回らないので、ここで描く
         PAINTSTRUCT paint;
-        BeginPaint(hwnd, &paint);   // 描くのは Direct2D。ここでは更新領域を済ませるだけ
-        g.renderer.Draw(g.screen, g.visual, g.selection);
+        BeginPaint(hwnd, &paint);
         EndPaint(hwnd, &paint);
+        g.needsDraw = true;
+        if(g.inSizeMove) Frame();
         return 0;
     }
 
@@ -428,7 +439,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
 
     case WM_DESTROY:
-        KillTimer(hwnd, kTimerId);
         g.conpty.Stop();
         g.renderer.Release();
         PostQuitMessage(0);
@@ -460,10 +470,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     ShowWindow(hwnd, showCommand);
     UpdateWindow(hwnd);
 
-    MSG message;
-    while(GetMessageW(&message, nullptr, 0, 0)) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    // メッセージループ: 描くものがあるとき(画面の内容が変わった、アニメーション中、描き直しが要る)は、
+    // スワップチェーンが「次のフレームを描いてよい」と合図するのを待って1フレーム描く(垂直同期、
+    // 溜めるフレームは1枚)。描くものが無いときは、メッセージだけを待つ(CPU を使わない)
+    for(;;) {
+        bool want = g.dirty || g.animating || g.needsDraw;
+        HANDLE wait = g.renderer.FrameWaitHandle();
+        DWORD count = (want && wait) ? 1 : 0;
+        DWORD timeout = !want ? INFINITE : (wait ? INFINITE : 16);   // 合図が無い環境では約16msごと
+        DWORD result = MsgWaitForMultipleObjectsEx(count, count ? &wait : nullptr, timeout,
+                                                   QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if((count && result == WAIT_OBJECT_0) || result == WAIT_TIMEOUT) {
+            Frame();
+            continue;
+        }
+        MSG message;
+        while(PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if(message.message == WM_QUIT) return (int)message.wParam;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
-    return (int)message.wParam;
 }

@@ -1,14 +1,102 @@
 #include "renderer.h"
 #include "unicode.h"
+#include <d3dcompiler.h>
 
 template<class T> static void SafeRelease(T*& p) {
     if(p) p->Release();
     p = nullptr;
 }
 
-static D2D1_COLOR_F ToColor(COLORREF c, float alpha = 1.0f) {
-    return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, alpha);
+// COLORREF に明るさの倍率をかけた色。倍率が 1 を超えると HDR の明るさ(1.0 超え)になる
+static D2D1_COLOR_F ToColor(COLORREF c, float intensity = 1.0f) {
+    return D2D1::ColorF(GetRValue(c) / 255.0f * intensity, GetGValue(c) / 255.0f * intensity,
+                        GetBValue(c) / 255.0f * intensity, 1.0f);
 }
+
+// ---------------------------------------------------------------------------
+// 後処理のシェーダー(HLSL)。起動時にコンパイルする
+//
+// 全部、画面いっぱいの三角形1枚で描く(頂点は SV_VertexID から作る)。
+//   PrefilterPS:  明るい部分だけを取り出しながら 1/2 に縮小する(しきい値はなめらかに効かせる)
+//   DownsamplePS: 1/2 に縮小する(4か所を双線形で読むので、4×4 の平均になる)
+//   UpsamplePS:   テント状(3×3、重み 1-2-1)に読んで拡大する。描き先に足す(加算の重ね方)
+//   CompositePS:  元の絵 + 光のにじみ → トーンマッピング(0.8 以下はそのまま)
+// ---------------------------------------------------------------------------
+static const char kShaderSource[] = R"(
+Texture2D src : register(t0);
+Texture2D extra : register(t1);
+SamplerState linearClamp : register(s0);
+cbuffer Params : register(b0) {
+    float2 texel;       // 読み出し元の 1 画素の大きさ(UV)
+    float threshold;
+    float knee;
+    float intensity;
+    float3 pad;
+};
+
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+
+V FullscreenVS(uint id : SV_VertexID) {
+    V o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.uv = uv;
+    o.pos = float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
+    return o;
+}
+
+float3 Box4(float2 uv) {
+    float3 s = src.Sample(linearClamp, uv + float2(-texel.x, -texel.y)).rgb
+             + src.Sample(linearClamp, uv + float2( texel.x, -texel.y)).rgb
+             + src.Sample(linearClamp, uv + float2(-texel.x,  texel.y)).rgb
+             + src.Sample(linearClamp, uv + float2( texel.x,  texel.y)).rgb;
+    return s * 0.25;
+}
+
+float4 PrefilterPS(V i) : SV_Target {
+    float3 c = Box4(i.uv);
+    float bright = max(c.r, max(c.g, c.b));
+    float soft = clamp(bright - threshold + knee, 0, 2 * knee);
+    soft = soft * soft / (4 * knee + 1e-5);
+    float contribution = max(soft, bright - threshold) / max(bright, 1e-5);
+    return float4(c * contribution, 1);
+}
+
+float4 DownsamplePS(V i) : SV_Target {
+    return float4(Box4(i.uv), 1);
+}
+
+float4 UpsamplePS(V i) : SV_Target {
+    float4 d = float4(texel.x, texel.y, -texel.x, 0);
+    float3 s = src.Sample(linearClamp, i.uv - d.xy).rgb;
+    s += src.Sample(linearClamp, i.uv - d.wy).rgb * 2;
+    s += src.Sample(linearClamp, i.uv - d.zy).rgb;
+    s += src.Sample(linearClamp, i.uv + d.zw).rgb * 2;
+    s += src.Sample(linearClamp, i.uv).rgb * 4;
+    s += src.Sample(linearClamp, i.uv + d.xw).rgb * 2;
+    s += src.Sample(linearClamp, i.uv + d.zy).rgb;
+    s += src.Sample(linearClamp, i.uv + d.wy).rgb * 2;
+    s += src.Sample(linearClamp, i.uv + d.xy).rgb;
+    return float4(s / 16, 1);
+}
+
+// 0.8 まではそのまま、それより明るい所は 1.0 へなめらかに近づける(傾きがつながる)
+float3 SoftClip(float3 x) {
+    const float k = 0.8;
+    float3 over = max(x - k, 0);
+    return min(x, k) + (1 - k) * (1 - exp(-over / (1 - k)));
+}
+
+float4 CompositePS(V i) : SV_Target {
+    float3 c = src.Sample(linearClamp, i.uv).rgb + extra.Sample(linearClamp, i.uv).rgb * intensity;
+    return float4(SoftClip(max(c, 0)), 1);
+}
+)";
+
+// 後処理のシェーダーへ渡す値(16バイト単位にそろえる)
+struct PostParams {
+    float texelX, texelY, threshold, knee;
+    float intensity, pad0, pad1, pad2;
+};
 
 // ---------------------------------------------------------------------------
 // 準備・後始末
@@ -16,7 +104,13 @@ static D2D1_COLOR_F ToColor(COLORREF c, float alpha = 1.0f) {
 bool Renderer::Init(HWND hwnd) {
     hwnd_ = hwnd;
     QueryPerformanceFrequency(&frequency_);
-    if(FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &factory_))) return false;
+    RECT rc;
+    GetClientRect(hwnd_, &rc);
+    width_ = std::max(1L, rc.right);
+    height_ = std::max(1L, rc.bottom);
+
+    if(FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr,
+                                reinterpret_cast<void**>(&factory_)))) return false;
     if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                   reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
 
@@ -47,44 +141,215 @@ bool Renderer::Init(HWND hwnd) {
     probe->GetLineMetrics(&line, 1, &lines);
     baseline_ = line.baseline;
     probe->Release();
-    return true;
+
+    return CreateDevice() && CompileShaders() && CreateSizeDependent();
 }
 
 void Renderer::Release() {
     for(auto& kv : shapes_) SafeRelease(kv.second.layout);
     shapes_.clear();
-    DiscardTarget();
+    ReleaseSizeDependent();
+    SafeRelease(fullscreenVs_);
+    SafeRelease(prefilterPs_);
+    SafeRelease(downsamplePs_);
+    SafeRelease(upsamplePs_);
+    SafeRelease(compositePs_);
+    SafeRelease(linear_);
+    SafeRelease(additiveBlend_);
+    SafeRelease(params_);
+    SafeRelease(brush_);
+    SafeRelease(dc_);
+    SafeRelease(d2dDevice_);
+    if(frameWait_) CloseHandle(frameWait_);
+    frameWait_ = nullptr;
+    SafeRelease(swapChain_);
+    if(d3d_) d3d_->ClearState();
+    SafeRelease(d3d_);
+    SafeRelease(device_);
     for(auto& f : formats_) SafeRelease(f);
     SafeRelease(dwrite_);
     SafeRelease(factory_);
 }
 
-bool Renderer::CreateTarget() {
-    if(target_) return true;
-    RECT rc;
-    GetClientRect(hwnd_, &rc);
-    // DPI を 96 に固定して、DIP = px にする(セルの大きさは px で決めているため)
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), 96.0f, 96.0f);
-    D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
-        hwnd_, D2D1::SizeU(std::max(1L, rc.right), std::max(1L, rc.bottom)));
-    if(FAILED(factory_->CreateHwndRenderTarget(props, hwndProps, &target_))) return false;
-    if(FAILED(target_->CreateSolidColorBrush(ToColor(kDefaultFg), &brush_))) {
-        DiscardTarget();
-        return false;
+// Direct3D 11 のデバイス、Direct2D のデバイス、スワップチェーン
+bool Renderer::CreateDevice() {
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;   // Direct2D と共有するために必要
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                                  D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels,
+                                   (UINT)std::size(levels), D3D11_SDK_VERSION, &device_, nullptr, &d3d_);
+    if(FAILED(hr)) {   // GPU が使えなければ、ソフトウェア(WARP)で描く
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels,
+                               (UINT)std::size(levels), D3D11_SDK_VERSION, &device_, nullptr, &d3d_);
+        if(FAILED(hr)) return false;
     }
-    target_->QueryInterface(__uuidof(ID2D1DeviceContext), reinterpret_cast<void**>(&context_));
+
+    IDXGIDevice* dxgiDevice = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    IDXGIFactory2* dxgiFactory = nullptr;
+    bool ok = SUCCEEDED(device_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) &&
+              SUCCEEDED(factory_->CreateDevice(dxgiDevice, &d2dDevice_)) &&
+              SUCCEEDED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_)) &&
+              SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) &&
+              SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&dxgiFactory)));
+    if(ok) {
+        // フリップ方式。溜めるフレームを1枚にするため、待てるオブジェクトを付ける
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = (UINT)width_;
+        desc.Height = (UINT)height_;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_NONE;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if(FAILED(dxgiFactory->CreateSwapChainForHwnd(device_, hwnd_, &desc, nullptr, nullptr, &swapChain_))) {
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;   // 古い Windows 10 向け
+            ok = SUCCEEDED(dxgiFactory->CreateSwapChainForHwnd(device_, hwnd_, &desc, nullptr, nullptr,
+                                                               &swapChain_));
+        }
+        if(ok) dxgiFactory->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
+    }
+    if(ok) {
+        IDXGISwapChain2* swapChain2 = nullptr;
+        if(SUCCEEDED(swapChain_->QueryInterface(__uuidof(IDXGISwapChain2), reinterpret_cast<void**>(&swapChain2)))) {
+            swapChain2->SetMaximumFrameLatency(1);
+            frameWait_ = swapChain2->GetFrameLatencyWaitableObject();
+            swapChain2->Release();
+        }
+        dc_->SetDpi(96.0f, 96.0f);   // DIP = px
+        // 描画先が浮動小数なので ClearType は使えない
+        dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ok = SUCCEEDED(dc_->CreateSolidColorBrush(ToColor(kDefaultFg), &brush_));
+    }
+    SafeRelease(dxgiFactory);
+    SafeRelease(adapter);
+    SafeRelease(dxgiDevice);
+    return ok;
+}
+
+bool Renderer::CompileShaders() {
+    auto compile = [&](const char* entry, const char* target, ID3DBlob** blob) {
+        ID3DBlob* errors = nullptr;
+        HRESULT hr = D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "bloom", nullptr, nullptr,
+                                entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob, &errors);
+        if(errors) {
+            if(FAILED(hr)) MessageBoxA(hwnd_, (const char*)errors->GetBufferPointer(), entry, MB_ICONERROR);
+            errors->Release();
+        }
+        return SUCCEEDED(hr);
+    };
+    auto pixel = [&](const char* entry, ID3D11PixelShader** ps) {
+        ID3DBlob* blob = nullptr;
+        bool ok = compile(entry, "ps_4_0", &blob) &&
+                  SUCCEEDED(device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(),
+                                                       nullptr, ps));
+        SafeRelease(blob);
+        return ok;
+    };
+    ID3DBlob* vsBlob = nullptr;
+    bool ok = compile("FullscreenVS", "vs_4_0", &vsBlob) &&
+              SUCCEEDED(device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                                    nullptr, &fullscreenVs_));
+    SafeRelease(vsBlob);
+    ok = ok && pixel("PrefilterPS", &prefilterPs_) && pixel("DownsamplePS", &downsamplePs_) &&
+         pixel("UpsamplePS", &upsamplePs_) && pixel("CompositePS", &compositePs_);
+    if(!ok) return false;
+
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler.MaxLOD = D3D11_FLOAT32_MAX;
+    if(FAILED(device_->CreateSamplerState(&sampler, &linear_))) return false;
+
+    D3D11_BLEND_DESC blend{};
+    blend.RenderTarget[0].BlendEnable = TRUE;
+    blend.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if(FAILED(device_->CreateBlendState(&blend, &additiveBlend_))) return false;
+
+    D3D11_BUFFER_DESC buffer{};
+    buffer.ByteWidth = sizeof(PostParams);
+    buffer.Usage = D3D11_USAGE_DEFAULT;
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    return SUCCEEDED(device_->CreateBuffer(&buffer, nullptr, &params_));
+}
+
+bool Renderer::CreateRenderTexture(RenderTexture& rt, int width, int height) {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = (UINT)width;
+    desc.Height = (UINT)height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    rt.width = width;
+    rt.height = height;
+    return SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &rt.texture)) &&
+           SUCCEEDED(device_->CreateRenderTargetView(rt.texture, nullptr, &rt.rtv)) &&
+           SUCCEEDED(device_->CreateShaderResourceView(rt.texture, nullptr, &rt.srv));
+}
+
+void Renderer::ReleaseRenderTexture(RenderTexture& rt) {
+    SafeRelease(rt.srv);
+    SafeRelease(rt.rtv);
+    SafeRelease(rt.texture);
+}
+
+// 窓の大きさで決まるもの: バックバッファ、HDR の絵(scene)と、その Direct2D の描画先、ブルームの段
+bool Renderer::CreateSizeDependent() {
+    ID3D11Texture2D* back = nullptr;
+    if(FAILED(swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)))) return false;
+    HRESULT hr = device_->CreateRenderTargetView(back, nullptr, &backBuffer_);
+    back->Release();
+    if(FAILED(hr) || !CreateRenderTexture(scene_, width_, height_)) return false;
+
+    IDXGISurface* surface = nullptr;
+    if(FAILED(scene_.texture->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(&surface)))) return false;
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    hr = dc_->CreateBitmapFromDxgiSurface(surface, &props, &sceneBitmap_);
+    surface->Release();
+    if(FAILED(hr)) return false;
+
+    // ブルームの段: 1/2, 1/4, ... (どちらかの辺が 2px を切るところでやめる)
+    int w = width_, h = height_;
+    for(int i = 0; i < kBloomLevels; ++i) {
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+        if(!CreateRenderTexture(bloom_[i], w, h)) return false;
+    }
     return true;
 }
 
-void Renderer::DiscardTarget() {
-    SafeRelease(context_);
-    SafeRelease(brush_);
-    SafeRelease(target_);
+void Renderer::ReleaseSizeDependent() {
+    if(dc_) dc_->SetTarget(nullptr);
+    SafeRelease(sceneBitmap_);
+    for(auto& level : bloom_) ReleaseRenderTexture(level);
+    ReleaseRenderTexture(scene_);
+    SafeRelease(backBuffer_);
 }
 
 void Renderer::Resize(int width, int height) {
-    if(target_) target_->Resize(D2D1::SizeU(std::max(1, width), std::max(1, height)));
+    width = std::max(1, width);
+    height = std::max(1, height);
+    if(!swapChain_ || (width == width_ && height == height_)) return;
+    width_ = width;
+    height_ = height;
+    ReleaseSizeDependent();
+    if(d3d_) d3d_->ClearState();
+    swapChain_->ResizeBuffers(0, (UINT)width_, (UINT)height_, DXGI_FORMAT_UNKNOWN,
+                              DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+    CreateSizeDependent();
 }
 
 // ---------------------------------------------------------------------------
@@ -170,13 +435,31 @@ void Renderer::InkCenter(char32_t ch, int cells, float& cx, float& cy) {
 // ---------------------------------------------------------------------------
 void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
                     const Selection& selection) {
+    if(!swapChain_ || !sceneBitmap_) return;
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
-    if(!CreateTarget()) return;
 
-    target_->BeginDraw();
-    target_->SetTransform(D2D1::Matrix3x2F::Identity());
-    target_->Clear(ToColor(kDefaultBg));
+    DrawScene(screen, visual, selection);
+
+    LARGE_INTEGER beforeEnd;
+    QueryPerformanceCounter(&beforeEnd);
+    PostProcess();
+    swapChain_->Present(1, 0);
+
+    LARGE_INTEGER end;
+    QueryPerformanceCounter(&end);
+    lastDrawMs = (end.QuadPart - start.QuadPart) * 1000.0 / frequency_.QuadPart;
+    lastEndDrawMs = (end.QuadPart - beforeEnd.QuadPart) * 1000.0 / frequency_.QuadPart;
+    lastGlyphs = (int)list_.size();
+}
+
+// Direct2D で HDR の絵(scene)を描く
+void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& visual,
+                         const Selection& selection) {
+    dc_->SetTarget(sceneBitmap_);
+    dc_->BeginDraw();
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->Clear(ToColor(kDefaultBg));
 
     // セルの背景と選択(静的)
     for(int y = 0; y < screen.Rows(); ++y) {
@@ -186,45 +469,45 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
             if(cell.bg == kDefaultBg && !selected) continue;
             brush_->SetColor(ToColor(selected ? kSelectionBg : cell.bg));
             brush_->SetOpacity(1.0f);
-            target_->FillRectangle(D2D1::RectF((float)(x * kCellWidth), (float)(y * kCellHeight),
+            dc_->FillRectangle(D2D1::RectF((float)(x * kCellWidth), (float)(y * kCellHeight),
                 (float)((x + 1) * kCellWidth), (float)((y + 1) * kCellHeight)), brush_);
         }
     }
 
-    // 文字: インクの中心を支点に拡大し、不透明度つきで重ねる
+    // 文字: インクの中心を支点に拡大し、不透明度つきで重ねる。明るさの倍率で 1.0 を超えてよい
     visual.CollectGlyphs(list_);
     for(const GlyphDraw& d : list_) {
         if(d.look.alpha <= 0.0f) continue;
         const GlyphShape& shape = Shape(d.ch, d.cells);
         if(!shape.layout) continue;
-        brush_->SetColor(ToColor(d.look.color));
+        brush_->SetColor(ToColor(d.look.color, d.look.intensity));
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
         float scale = d.look.scale * shape.fit;
         if(scale != 1.0f) {
-            target_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale,
+            dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale,
                 D2D1::Point2F(d.x + shape.inkCX, d.y + shape.inkCY)));
         } else {
-            target_->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         }
-        target_->DrawTextLayout(D2D1::Point2F(d.x, d.y + shape.originY), shape.layout, brush_,
-                                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        dc_->DrawTextLayout(D2D1::Point2F(d.x, d.y + shape.originY), shape.layout, brush_,
+                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     }
-    target_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
 
-    // パーティクル: 加算合成(重なるほど明るくなる)。淡く大きな光と、明るい芯を重ねて丸く光らせる
+    // パーティクル: 加算合成(重なるほど明るくなり、1.0 を超えて光る)。淡く大きな光と、明るい芯
     visual.CollectParticles(particles_);
     if(!particles_.empty()) {
-        if(context_) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
         for(const ParticleDraw& p : particles_) {
             if(p.alpha <= 0.0f || p.radius <= 0.0f) continue;
             D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
-            brush_->SetColor(ToColor(p.color));
+            brush_->SetColor(ToColor(p.color, p.intensity));
             brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
-            target_->FillEllipse(D2D1::Ellipse(c, p.radius * 3.0f, p.radius * 3.0f), brush_);
+            dc_->FillEllipse(D2D1::Ellipse(c, p.radius * 3.0f, p.radius * 3.0f), brush_);
             brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
-            target_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
+            dc_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
         }
-        if(context_) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
@@ -232,7 +515,7 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
         brush_->SetColor(ToColor(RGB(220, 220, 240)));
         brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
-        target_->FillRectangle(D2D1::RectF(gx, gy + 2, gx + 2, gy + kCellHeight - 2), brush_);
+        dc_->FillRectangle(D2D1::RectF(gx, gy + 2, gx + 2, gy + kCellHeight - 2), brush_);
     }
 
     // カーソル(ビーム)
@@ -240,17 +523,57 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
         brush_->SetColor(ToColor(RGB(220, 220, 240)));
         brush_->SetOpacity(1.0f);
-        target_->FillRectangle(D2D1::RectF(cx, cy + 2, cx + 2, cy + kCellHeight - 2), brush_);
+        dc_->FillRectangle(D2D1::RectF(cx, cy + 2, cx + 2, cy + kCellHeight - 2), brush_);
     }
 
-    // 描画先が失われた(ディスプレイの変更など)ら、次の Draw で作り直す
-    LARGE_INTEGER beforeEnd;
-    QueryPerformanceCounter(&beforeEnd);
-    if(target_->EndDraw() == D2DERR_RECREATE_TARGET) DiscardTarget();
+    dc_->EndDraw();
+    dc_->SetTarget(nullptr);   // 後処理で scene をシェーダーから読むので、描画先から外す
+}
 
-    LARGE_INTEGER end;
-    QueryPerformanceCounter(&end);
-    lastDrawMs = (end.QuadPart - start.QuadPart) * 1000.0 / frequency_.QuadPart;
-    lastEndDrawMs = (end.QuadPart - beforeEnd.QuadPart) * 1000.0 / frequency_.QuadPart;
-    lastGlyphs = (int)list_.size();
+// 画面いっぱいの1回の描画。src を読んで target に描く(additive なら描き先に足す)
+void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* target, int width, int height,
+                              ID3D11ShaderResourceView* src, int srcWidth, int srcHeight,
+                              ID3D11ShaderResourceView* src2, bool additive) {
+    PostParams p{};
+    p.texelX = 1.0f / srcWidth;
+    p.texelY = 1.0f / srcHeight;
+    p.threshold = bloomThreshold;
+    p.knee = bloomKnee;
+    p.intensity = bloomIntensity;
+    d3d_->UpdateSubresource(params_, 0, nullptr, &p, 0, 0);
+
+    D3D11_VIEWPORT vp{0, 0, (float)width, (float)height, 0, 1};
+    d3d_->RSSetViewports(1, &vp);
+    d3d_->OMSetRenderTargets(1, &target, nullptr);
+    float factor[4] = {0, 0, 0, 0};
+    d3d_->OMSetBlendState(additive ? additiveBlend_ : nullptr, factor, 0xffffffff);
+    d3d_->PSSetShader(ps, nullptr, 0);
+    ID3D11ShaderResourceView* views[2] = {src, src2};
+    d3d_->PSSetShaderResources(0, 2, views);
+    d3d_->Draw(3, 0);
+    // 次の描画で、いま描いたテクスチャを読めるように外しておく
+    ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
+    d3d_->PSSetShaderResources(0, 2, none);
+    ID3D11RenderTargetView* noTarget = nullptr;
+    d3d_->OMSetRenderTargets(1, &noTarget, nullptr);
+}
+
+// ブルーム: 明るい部分を取り出して縮小を重ね、テントで拡大しながら足し戻し、元の絵に足す
+void Renderer::PostProcess() {
+    d3d_->IASetInputLayout(nullptr);
+    d3d_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    d3d_->VSSetShader(fullscreenVs_, nullptr, 0);
+    d3d_->PSSetSamplers(0, 1, &linear_);
+    d3d_->PSSetConstantBuffers(0, 1, &params_);
+
+    FullscreenPass(prefilterPs_, bloom_[0].rtv, bloom_[0].width, bloom_[0].height,
+                   scene_.srv, scene_.width, scene_.height);
+    for(int i = 1; i < kBloomLevels; ++i)
+        FullscreenPass(downsamplePs_, bloom_[i].rtv, bloom_[i].width, bloom_[i].height,
+                       bloom_[i - 1].srv, bloom_[i - 1].width, bloom_[i - 1].height);
+    for(int i = kBloomLevels - 2; i >= 0; --i)
+        FullscreenPass(upsamplePs_, bloom_[i].rtv, bloom_[i].width, bloom_[i].height,
+                       bloom_[i + 1].srv, bloom_[i + 1].width, bloom_[i + 1].height, nullptr, true);
+    FullscreenPass(compositePs_, backBuffer_, width_, height_,
+                   scene_.srv, scene_.width, scene_.height, bloom_[0].srv);
 }

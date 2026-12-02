@@ -25,7 +25,7 @@ all: $(APP)
 
 $(APP): main.cpp animation.cpp renderer.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows main.cpp animation.cpp renderer.cpp \
-	    -limm32 -ld2d1 -ldwrite -o $@
+	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -o $@
 
 run: $(APP)
 	./$(APP)

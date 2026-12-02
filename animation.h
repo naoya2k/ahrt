@@ -126,6 +126,9 @@ struct GlyphLook {
     float offsetX = 0, offsetY = 0; // セル位置からのずれ(px)
     COLORREF color = kDefaultFg;
     float alpha = 1.0f;             // 不透明度(1 = 不透明、0 = 見えない)。下の文字や背景と重なる
+    // 明るさの倍率(1 = 色のまま)。色にかけて描く。1 を超えると HDR の明るさ(1.0 超え)になり、
+    // ブルームで光のにじみが出る(白 RGB(255,255,255) なら、倍率 1 を少し超えたあたりから光る)
+    float intensity = 1.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -176,6 +179,7 @@ struct ParticleDraw {
     float radius = 1;               // 芯の半径(px)。まわりに淡い光を足して描く
     COLORREF color = RGB(255, 255, 255);
     float alpha = 1;
+    float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
 };
 
 // 描画する1文字。Visual層が作り、描画(renderer.cpp)が描く
