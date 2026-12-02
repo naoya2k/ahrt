@@ -171,6 +171,7 @@ struct Particle {
     float size = 1.5f;              // 芯の半径(px)
     COLORREF color = RGB(255, 255, 255);
     uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号)
+    float glow = 1.0f;              // 明るさ(HDR の倍率にかける。カーソルの軌跡は控えめにする)
 };
 
 // 描画する1粒。加算合成で描く(重なるほど明るくなる)

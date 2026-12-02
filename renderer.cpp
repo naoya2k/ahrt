@@ -25,13 +25,19 @@ static D2D1_COLOR_F ToColor(COLORREF c, float intensity = 1.0f) {
 static const char kShaderSource[] = R"(
 Texture2D src : register(t0);
 Texture2D extra : register(t1);
+Texture2D flare : register(t2);
 SamplerState linearClamp : register(s0);
 cbuffer Params : register(b0) {
     float2 texel;       // 読み出し元の 1 画素の大きさ(UV)
     float threshold;
     float knee;
-    float intensity;
-    float3 pad;
+    float intensity;        // ブルームの強さ
+    float flareIntensity;   // レンズフレアの強さ
+    float ghostDispersal;   // ゴーストの間隔(画面の中心へ向かうベクトルの何倍ずつ)
+    float haloWidth;        // ハローの輪の半径(UV)
+    float chroma;           // 色収差(RGB をずらす量。読み出し元の画素数)
+    float aspect;           // 画面の横 / 縦(ハローを真円にするため)
+    float2 pad;
 };
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -86,8 +92,55 @@ float3 SoftClip(float3 x) {
     return min(x, k) + (1 - k) * (1 - exp(-over / (1 - k)));
 }
 
+// レンズフレアの元: 1/2 の明るい部分から、4×4 画素のうちいちばん明るい値を取って 1/8 にする。
+// 平均で縮小すると、1〜2px の火花は薄まって消えてしまうので、明るさの山を残す
+float4 MaxDownPS(V i) : SV_Target {
+    float3 m = 0;
+    [unroll] for(int y = 0; y < 4; ++y)
+        [unroll] for(int x = 0; x < 4; ++x)
+            m = max(m, src.Sample(linearClamp, i.uv + (float2(x, y) - 1.5) * texel).rgb);
+    return float4(m, 1);
+}
+
+// レンズフレア: 明るい部分を、画面の中心を挟んだ反対側に、いくつかの「ゴースト」として映す。
+// 加えて、画面の中心を囲む「ハロー」の輪と、RGB を少しずつずらした色収差(虹色のふち)をつける。
+// 読み出し元は、明るい部分だけを縮小した(ぼやけた)絵
+float3 ChromaSample(float2 uv, float2 dir) {
+    float2 d = dir * texel * chroma;
+    return float3(src.Sample(linearClamp, uv + d).r,
+                  src.Sample(linearClamp, uv).g,
+                  src.Sample(linearClamp, uv - d).b);
+}
+
+float4 FlarePS(V i) : SV_Target {
+    float2 uv = 1 - i.uv;                          // 中心を挟んだ反対側
+    float2 ghostVec = (0.5 - uv) * ghostDispersal;
+    float2 dir = normalize(ghostVec + 1e-6);
+    // ゴーストが映る場所(この画素)が画面の端に近いほど弱くする。光源の位置では重みをつけない
+    // (端末では明るい所が画面の端にも出るので、光源の位置で弱めるとゴーストが消えてしまう)
+    float edge = pow(saturate(1 - length(0.5 - i.uv) / 0.7071), 0.7);
+    float3 result = 0;
+    [unroll] for(int k = 0; k < 5; ++k) {
+        float2 p = frac(uv + ghostVec * k);
+        float w = edge;
+        // ゴーストごとに色味を変える(レンズのコーティングの色のつもり)
+        float3 tint = 0.6 + 0.4 * cos(6.2831853 * (k * 0.21 + float3(0.0, 0.33, 0.67)));
+        result += ChromaSample(p, dir) * w * tint;
+    }
+    // ハロー: 中心から一定の半径の輪(縦横比を直して真円にする)
+    float2 haloVec = dir * haloWidth;
+    haloVec.x /= aspect;
+    float2 hp = uv + haloVec;
+    float2 fromCenter = (hp - 0.5) * float2(aspect, 1);
+    float wh = length(fromCenter) / (0.5 * aspect);
+    wh = pow(saturate(1 - abs(wh - 0.6) * 3), 4);   // 半径の真ん中あたりの細い輪
+    result += ChromaSample(hp, dir) * wh * 0.5 * edge;
+    return float4(result, 1);
+}
+
 float4 CompositePS(V i) : SV_Target {
-    float3 c = src.Sample(linearClamp, i.uv).rgb + extra.Sample(linearClamp, i.uv).rgb * intensity;
+    float3 c = src.Sample(linearClamp, i.uv).rgb + extra.Sample(linearClamp, i.uv).rgb * intensity
+             + flare.Sample(linearClamp, i.uv).rgb * flareIntensity;
     return float4(SoftClip(max(c, 0)), 1);
 }
 )";
@@ -95,7 +148,8 @@ float4 CompositePS(V i) : SV_Target {
 // 後処理のシェーダーへ渡す値(16バイト単位にそろえる)
 struct PostParams {
     float texelX, texelY, threshold, knee;
-    float intensity, pad0, pad1, pad2;
+    float intensity, flareIntensity, ghostDispersal, haloWidth;
+    float chroma, aspect, pad0, pad1;
 };
 
 // ---------------------------------------------------------------------------
@@ -153,6 +207,8 @@ void Renderer::Release() {
     SafeRelease(prefilterPs_);
     SafeRelease(downsamplePs_);
     SafeRelease(upsamplePs_);
+    SafeRelease(maxDownPs_);
+    SafeRelease(flarePs_);
     SafeRelease(compositePs_);
     SafeRelease(linear_);
     SafeRelease(additiveBlend_);
@@ -255,7 +311,9 @@ bool Renderer::CompileShaders() {
                                                     nullptr, &fullscreenVs_));
     SafeRelease(vsBlob);
     ok = ok && pixel("PrefilterPS", &prefilterPs_) && pixel("DownsamplePS", &downsamplePs_) &&
-         pixel("UpsamplePS", &upsamplePs_) && pixel("CompositePS", &compositePs_);
+         pixel("UpsamplePS", &upsamplePs_) && pixel("MaxDownPS", &maxDownPs_) &&
+         pixel("FlarePS", &flarePs_) &&
+         pixel("CompositePS", &compositePs_);
     if(!ok) return false;
 
     D3D11_SAMPLER_DESC sampler{};
@@ -328,13 +386,17 @@ bool Renderer::CreateSizeDependent() {
         h = std::max(1, h / 2);
         if(!CreateRenderTexture(bloom_[i], w, h)) return false;
     }
-    return true;
+    // レンズフレアは 1/4 の大きさで描く(ぼやけていてよい)。その元は 1/8(明るさの山を残した縮小)
+    return CreateRenderTexture(flareSource_, bloom_[2].width, bloom_[2].height) &&
+           CreateRenderTexture(flare_, bloom_[1].width, bloom_[1].height);
 }
 
 void Renderer::ReleaseSizeDependent() {
     if(dc_) dc_->SetTarget(nullptr);
     SafeRelease(sceneBitmap_);
     for(auto& level : bloom_) ReleaseRenderTexture(level);
+    ReleaseRenderTexture(flare_);
+    ReleaseRenderTexture(flareSource_);
     ReleaseRenderTexture(scene_);
     SafeRelease(backBuffer_);
 }
@@ -533,13 +595,19 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
 // 画面いっぱいの1回の描画。src を読んで target に描く(additive なら描き先に足す)
 void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* target, int width, int height,
                               ID3D11ShaderResourceView* src, int srcWidth, int srcHeight,
-                              ID3D11ShaderResourceView* src2, bool additive) {
+                              ID3D11ShaderResourceView* src2, bool additive,
+                              ID3D11ShaderResourceView* src3) {
     PostParams p{};
     p.texelX = 1.0f / srcWidth;
     p.texelY = 1.0f / srcHeight;
     p.threshold = bloomThreshold;
     p.knee = bloomKnee;
     p.intensity = bloomIntensity;
+    p.flareIntensity = flareIntensity;
+    p.ghostDispersal = flareGhostDispersal;
+    p.haloWidth = flareHaloWidth;
+    p.chroma = flareChroma;
+    p.aspect = (float)width_ / (float)height_;
     d3d_->UpdateSubresource(params_, 0, nullptr, &p, 0, 0);
 
     D3D11_VIEWPORT vp{0, 0, (float)width, (float)height, 0, 1};
@@ -548,12 +616,12 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     float factor[4] = {0, 0, 0, 0};
     d3d_->OMSetBlendState(additive ? additiveBlend_ : nullptr, factor, 0xffffffff);
     d3d_->PSSetShader(ps, nullptr, 0);
-    ID3D11ShaderResourceView* views[2] = {src, src2};
-    d3d_->PSSetShaderResources(0, 2, views);
+    ID3D11ShaderResourceView* views[3] = {src, src2, src3};
+    d3d_->PSSetShaderResources(0, 3, views);
     d3d_->Draw(3, 0);
     // 次の描画で、いま描いたテクスチャを読めるように外しておく
-    ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
-    d3d_->PSSetShaderResources(0, 2, none);
+    ID3D11ShaderResourceView* none[3] = {nullptr, nullptr, nullptr};
+    d3d_->PSSetShaderResources(0, 3, none);
     ID3D11RenderTargetView* noTarget = nullptr;
     d3d_->OMSetRenderTargets(1, &noTarget, nullptr);
 }
@@ -571,9 +639,17 @@ void Renderer::PostProcess() {
     for(int i = 1; i < kBloomLevels; ++i)
         FullscreenPass(downsamplePs_, bloom_[i].rtv, bloom_[i].width, bloom_[i].height,
                        bloom_[i - 1].srv, bloom_[i - 1].width, bloom_[i - 1].height);
+    // レンズフレア: 1/2 の明るい部分(足し戻す前)から明るさの山を残して 1/8 に縮め、それから作る
+    if(flareIntensity > 0.0f) {
+        FullscreenPass(maxDownPs_, flareSource_.rtv, flareSource_.width, flareSource_.height,
+                       bloom_[0].srv, bloom_[0].width, bloom_[0].height);
+        FullscreenPass(flarePs_, flare_.rtv, flare_.width, flare_.height,
+                       flareSource_.srv, flareSource_.width, flareSource_.height);
+    }
     for(int i = kBloomLevels - 2; i >= 0; --i)
         FullscreenPass(upsamplePs_, bloom_[i].rtv, bloom_[i].width, bloom_[i].height,
                        bloom_[i + 1].srv, bloom_[i + 1].width, bloom_[i + 1].height, nullptr, true);
     FullscreenPass(compositePs_, backBuffer_, width_, height_,
-                   scene_.srv, scene_.width, scene_.height, bloom_[0].srv);
+                   scene_.srv, scene_.width, scene_.height, bloom_[0].srv, false,
+                   flareIntensity > 0.0f ? flare_.srv : nullptr);
 }

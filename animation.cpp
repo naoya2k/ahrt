@@ -797,6 +797,9 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
         p.life = 24.0f + Random() * 36.0f;                  // 24〜60tick(0.1〜0.25秒)
         p.size = 0.5f + Random() * 0.6f;
         p.color = Lerp(RGB(150, 190, 255), RGB(235, 240, 255), Random());
+        // 軌跡は控えめに光らせる(出力のたびに行頭へ戻るカーソルでも撒くので、花火ほど明るいと
+        // HDR で重なって白く飽和する)
+        p.glow = 0.4f;
         particles_.push_back(p);
     }
     stats.trailSparks += count;
@@ -819,7 +822,7 @@ static ParticleDraw ParticleAt(const Particle& p) {
     d.alpha = std::pow(1.0f - life, 1.5f);
     float hot = std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);  // 最初の 12tick(50ms)は白から色へ
     d.color = Lerp(p.color, RGB(255, 255, 255), hot);
-    d.intensity = 1.8f + 3.0f * hot;   // HDR: 火花は明るく(白く熱い間はさらに)光る
+    d.intensity = p.glow * (1.8f + 3.0f * hot);   // HDR: 火花は明るく(白く熱い間はさらに)光る
     return d;
 }
 

@@ -10,6 +10,8 @@
 //   2. Direct3D 11 の後処理(ブルーム):
 //      明るい部分(1.0 前後から上)だけを取り出して縮小 → 6段まで縮小を重ねる →
 //      テント状のフィルタで拡大しながら1段ずつ足し戻す → 元の絵に足す。
+//      レンズフレア: 縮小した明るい部分を、画面の中心を挟んだ反対側にゴーストとして映し、
+//      ハローの輪と色収差をつけて足す。
 //   3. トーンマッピング: 0.8 以下はそのまま、それより明るい所はなめらかに 1.0 へ収める。
 //      ふつうの文字の色は変わらず、明るすぎる所だけが光のにじみになる。
 //   4. フリップ方式のスワップチェーンへ出す。溜めるフレームは1枚(遅延を増やさない)。
@@ -54,6 +56,13 @@ public:
     float bloomKnee = 0.15f;        // しきい値の手前から、なめらかに光り始める幅
     float bloomIntensity = 1.8f;    // 光のにじみの強さ
 
+    // レンズフレアの調整。明るい部分を、画面の中心を挟んだ反対側に「ゴースト」として映し、
+    // 中心を囲む「ハロー」の輪と、色収差(虹色のふち)をつける。0 で無効
+    float flareIntensity = 0.6f;    // 強さ
+    float flareGhostDispersal = 0.35f;  // ゴーストの間隔(中心へ向かうベクトルの何倍ずつ)
+    float flareHaloWidth = 0.45f;   // ハローの輪の半径(UV)
+    float flareChroma = 1.5f;       // 色収差(RGB をずらす量。1/8 に縮小した絵の画素数)
+
     // 直前の Draw の集計。調査用(VTTERM_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
     double lastEndDrawMs = 0;       // そのうち Direct2D の EndDraw から Present まで(GPU への送り出し)
@@ -90,7 +99,8 @@ private:
     void PostProcess();
     void FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* target, int width, int height,
                         ID3D11ShaderResourceView* src, int srcWidth, int srcHeight,
-                        ID3D11ShaderResourceView* src2 = nullptr, bool additive = false);
+                        ID3D11ShaderResourceView* src2 = nullptr, bool additive = false,
+                        ID3D11ShaderResourceView* src3 = nullptr);
 
     const GlyphShape& Shape(char32_t ch, int cells);
     static FontKind KindOf(char32_t ch, int cells);
@@ -108,10 +118,14 @@ private:
     RenderTexture scene_;                       // HDR の絵(FP16)
     static constexpr int kBloomLevels = 6;
     RenderTexture bloom_[kBloomLevels];         // 1/2, 1/4, ... に縮小した明るい部分
+    RenderTexture flareSource_;                 // レンズフレアの元(1/8。明るさの山を残した縮小)
+    RenderTexture flare_;                       // レンズフレア(1/4 の大きさ)
     ID3D11VertexShader* fullscreenVs_ = nullptr;
     ID3D11PixelShader* prefilterPs_ = nullptr;  // 明るい部分を取り出して縮小
     ID3D11PixelShader* downsamplePs_ = nullptr; // 縮小
     ID3D11PixelShader* upsamplePs_ = nullptr;   // テントで拡大(足し戻し)
+    ID3D11PixelShader* maxDownPs_ = nullptr;    // 明るさの山を残して縮小(レンズフレアの元)
+    ID3D11PixelShader* flarePs_ = nullptr;      // レンズフレア(ゴースト・ハロー・色収差)
     ID3D11PixelShader* compositePs_ = nullptr;  // 元の絵 + 光 → トーンマッピング
     ID3D11SamplerState* linear_ = nullptr;
     ID3D11BlendState* additiveBlend_ = nullptr;
