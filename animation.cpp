@@ -68,12 +68,19 @@ static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
                          const GlyphLook& base, GlyphLook& out) {
     const BurstConfig& p = c.burst;
     out = base;
-    if (t >= 120) return false;
+    // if (t >= 120) return false;
+	// if (t <= 40) {
+	// 	out.color = RGB(255,255,255);
+	// 	out.scale = 1.0f + (40 - t) / 80;
+	// } else {
+	// 	out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+	// }
+    if (t >= 200) return false;
 	if (t <= 40) {
 		out.color = RGB(255,255,255);
-		out.scale = 1.0f + (40 - t) / 80;
+	} else if (t <= 120) {
 	} else {
-		out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+        out.color = Lerp(out.color, Rainbow(t * 0.3, 1.0f), 1.0f - (t - 120) / 80.0f);
 	}
     return true;
 }
@@ -149,8 +156,15 @@ static const Animation kAnimations[kAnimKindCount] = {
     {"vanish", AnimateVanish},
 };
 
+// t がマイナスのあいだは「まだ始まっていない」: 効果なし(out は base のまま)で、続いている扱い。
+// 時間差で始める効果(1行の数文字の出現で、左の文字から順に始めるなど)に使う。
+// 種別ごとの関数は t >= 0 だけを考えればよい
 bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
                   const AnimationConfig& config, const GlyphLook& base, GlyphLook& out) {
+    if(t < 0.0f) {
+        out = base;
+        return true;
+    }
     return kAnimations[(int)kind].animate(t, state, config, base, out);
 }
 
@@ -160,9 +174,10 @@ static bool StillRunning(AnimKind kind, const AnimState& state, const AnimationC
     return AnimateGlyph(kind, state.t, state, c, GlyphLook{}, unused);
 }
 
-// 種別を開始する。t = 0 で終わっているなら始めない。戻り値: 始めたか
+// 種別を開始する。t = 0 で終わっているなら始めない。戻り値: 始めたか。
+// delay を渡すと、t = -delay から始める(delay tick 後に効果が始まる。それまでは効果なし)
 static bool StartAnim(VisualGlyph& g, AnimKind kind, const AnimationConfig& c,
-                      float fromX = 0, float fromY = 0) {
+                      float fromX = 0, float fromY = 0, float delay = 0) {
     AnimState s;
     s.active = true;
     s.fromX = fromX;
@@ -171,6 +186,7 @@ static bool StartAnim(VisualGlyph& g, AnimKind kind, const AnimationConfig& c,
         g.Anim(kind) = AnimState{};
         return false;
     }
+    s.t = -delay;
     g.Anim(kind) = s;
     return true;
 }
@@ -459,9 +475,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
 
     // 新しく書かれた文字の量で、出現の種別を決める(1文字 / 1行の数文字 / 2行以上)
     AnimKind appear = ClassifyAppear((int)written.size(), writtenRows);
+    // 1行の数文字の出現(Burst)は、左の文字から順に、1文字 8tick(1/30秒)ずつ遅らせて始める。
+    // 行の中で左から k 番目(0 から)の新しい文字は t = -8k から始まる(全角も1文字と数える)
+    std::unordered_map<GlyphId, float> delays;
+    if(appear == AnimKind::Burst) {
+        std::vector<std::pair<std::pair<int, float>, GlyphId>> order;   // ((行, x), id)
+        for(GlyphId id : written) {
+            const VisualGlyph& g = glyphs_[id];
+            order.push_back({{(int)std::lround(g.y / kCellHeight), g.x}, id});
+        }
+        std::sort(order.begin(), order.end());
+        int row = -1, rank = 0;
+        for(auto& o : order) {
+            if(o.first.first != row) { row = o.first.first; rank = 0; }
+            delays[o.second] = 8.0f * rank++;
+        }
+    }
     for(GlyphId id : written) {
         VisualGlyph& g = glyphs_[id];
-        StartAnim(g, appear, config);
+        auto d = delays.find(id);
+        StartAnim(g, appear, config, 0, 0, d == delays.end() ? 0.0f : d->second);
         g.born = appear;
         g.bornTick = tickCount_;
     }
@@ -477,18 +510,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
 
     // 出現の花火。並びの中の挿入で表示の状態が入れ替わった後に見るので、挿入した位置から出る
     //   * 1文字の出現(キー入力): その文字の中心から
-    //   * 複数の文字が一度に出た(数文字・2行以上): 最初に出た行(いちばん上の行)の、
-    //     左端と右端の文字から。1行が出たとき、左右の端から広がるように見える。
+    //   * 1行の数文字の出現: 全部の文字から。時間差で始まる文字は、すぐには出さず、
+    //     その文字の効果が始まる(t が 0 になる)ときに出す。行の左から順に発火していく
+    //   * 2行以上の出現: 最初に出た行(いちばん上の行)の、左端と右端の文字から。
     //     (コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る)
-    const VisualGlyph* left = nullptr;
-    const VisualGlyph* right = nullptr;
+    VisualGlyph* left = nullptr;
+    VisualGlyph* right = nullptr;
     auto rowOf = [](const VisualGlyph& g) { return (int)std::lround(g.y / kCellHeight); };
+    auto fire = [&](VisualGlyph& g) {
+        const AnimState& s = g.Anim(g.born);
+        if(s.active && s.t < 0.0f) g.fireAtStart = true;   // 効果が始まるときに出す
+        else SpawnFirework(g.ch, g.cells, g.x, g.y);
+    };
     for(auto& kv : glyphs_) {
-        const VisualGlyph& g = kv.second;
+        VisualGlyph& g = kv.second;
         if(g.bornTick != tickCount_) continue;
-        if(g.born == AnimKind::Typed) {
-            SpawnFirework(g.ch, g.cells, g.x, g.y);
-        } else if(g.born == AnimKind::Burst || g.born == AnimKind::Bulk) {
+        if(g.born == AnimKind::Typed || g.born == AnimKind::Burst) {
+            // 1文字の入力と、1行の数文字の出現は全部の文字から。数文字の出現は左から時間差で
+            // 始まるので、花火も左から順に発火し、前の花火が消える前に次が出て並行に広がる
+            fire(g);
+        } else if(g.born == AnimKind::Bulk) {
             if(!left || rowOf(g) < rowOf(*left)) {   // もっと上の行: その行で数え直す
                 left = right = &g;
             } else if(rowOf(g) == rowOf(*left)) {
@@ -497,8 +538,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             }
         }
     }
-    if(left) SpawnFirework(left->ch, left->cells, left->x, left->y);
-    if(right && right != left) SpawnFirework(right->ch, right->cells, right->x, right->y);
+    if(left) fire(*left);
+    if(right && right != left) fire(*right);
 
     // パーティクルの時間を進め、寿命が尽きたものを捨てる
     bool animating = false;
@@ -539,7 +580,13 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         for(int k = 0; k < kAnimKindCount; ++k) {
             AnimState& s = g.anims[k];
             if(!s.active) continue;
+            float before = s.t;
             s.t += dt;
+            // 時間差で始まる出現の効果が、いま始まった(t が 0 をまたいだ): 予約していた花火を出す
+            if(g.fireAtStart && (AnimKind)k == g.born && before < 0.0f && s.t >= 0.0f) {
+                g.fireAtStart = false;
+                SpawnFirework(g.ch, g.cells, g.x, g.y);
+            }
             if(!StillRunning((AnimKind)k, s, config)) {
                 s = AnimState{};
                 if((AnimKind)k == AnimKind::Vanish) erase = true;

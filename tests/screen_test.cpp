@@ -309,11 +309,26 @@ int main() {
                    std::fabs(p.y - (row + 0.5f) * kCellHeight) < 1) ++n;
             return n;
         };
+        // 1行の数文字の出現は、全部の文字から花火が出る。左から 8tick ずつ遅れて始まるので、
+        // 花火も左から順に、その文字の効果が始まる(t が 0 になる)ときに出る
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 前の花火を消し終える
+        CHECK(v.ParticleCount() == 0);
         t.Feed("cde");   // 2〜4列目
         v.Tick(t.screen, 0);
-        CHECK(v.stats.fireworks == 2 && v.stats.appear == AnimKind::Burst);
-        CHECK(sparksAt(2, 0) > 0 && sparksAt(4, 0) > 0 && sparksAt(3, 0) == 0);
-        // 出力の行と次のプロンプトが同じ更新で届いても、出力の行(上の行)の両端から
+        CHECK(v.stats.fireworks == 1 && v.stats.appear == AnimKind::Burst);
+        CHECK(sparksAt(2, 0) > 0 && sparksAt(3, 0) == 0 && sparksAt(4, 0) == 0);
+        size_t afterFirst = v.ParticleCount();
+        v.Tick(t.screen, 7);
+        CHECK(v.stats.fireworks == 0);
+        v.Tick(t.screen, 1);   // d の t = 0
+        CHECK(v.stats.fireworks == 1 && sparksAt(3, 0) > 0);
+        CHECK(v.ParticleCount() == afterFirst * 2);   // 前の花火は消えずに並行して残る
+        v.Tick(t.screen, 8);   // e の t = 0
+        CHECK(v.stats.fireworks == 1 && sparksAt(4, 0) > 0);
+        CHECK(v.ParticleCount() == afterFirst * 3);
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 0);   // 1文字につき1回だけ
+        // 出力の行と次のプロンプトが同じ更新で届いても、出力の行(上の行)の両端から(2行以上はすぐ)
         t.Feed("\r\nxyzw\r\n$ ");   // 1行目に xyzw、2行目にプロンプト
         v.Tick(t.screen, 0);
         CHECK(v.stats.fireworks == 2 && v.stats.appear == AnimKind::Bulk);
@@ -357,6 +372,39 @@ int main() {
         for(int i = 0; i < 200 && animating; ++i) animating = v.Tick(t.screen, 4);
         v.CursorPixel(x1, y1);
         CHECK(x1 == 11 * kCellWidth && v.GhostAlpha() == 0 && !animating);
+    }
+
+    Test("1行の数文字の出現: 左から 8tick ずつ遅れて始まり、始まるまでは効果なし(2行以上は一斉)");
+    {
+        Term t;
+        VisualTerminal v;
+        t.Feed("abc");   // 1行の数文字 → Burst
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.appear == AnimKind::Burst);
+        auto tOf = [&](AnimKind k, int x, int y) { return v.Find(t.At(x, y).id)->Anim(k).t; };
+        CHECK(tOf(AnimKind::Burst, 0, 0) == 0 && tOf(AnimKind::Burst, 1, 0) == -8 &&
+              tOf(AnimKind::Burst, 2, 0) == -16);
+
+        // 2行以上の出現は遅らせない
+        t.Feed("\r\nde\r\nfg");
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.appear == AnimKind::Bulk);
+        CHECK(tOf(AnimKind::Bulk, 0, 1) == 0 && tOf(AnimKind::Bulk, 1, 1) == 0 &&
+              tOf(AnimKind::Bulk, 1, 2) == 0);
+
+        // t がマイナスのあいだは効果なし(元の見た目のまま)で、続いている扱い
+        GlyphLook base, out;
+        base.color = RGB(10, 20, 30);
+        AnimState s;
+        CHECK(AnimateGlyph(AnimKind::Burst, -5, s, v.config, base, out));
+        CHECK(out.color == base.color && out.scale == base.scale && out.alpha == base.alpha);
+
+        // 全角も1文字と数える
+        Term w;
+        VisualTerminal vw;
+        w.Feed("あいう");
+        vw.Tick(w.screen, 0);
+        CHECK(vw.Find(w.At(4, 0).id)->Anim(AnimKind::Burst).t == -16);
     }
 
     Test("カーソルの軌跡: 大きく動いたときだけ、滑っていく間に火花を撒く");

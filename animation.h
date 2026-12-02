@@ -140,6 +140,8 @@ struct VisualGlyph {
     // 効果が終わっても残る。見た目の調整に左右されずに、分類や挿入・削除の扱いを確かめるため
     AnimKind born = AnimKind::Count;
     uint64_t bornTick = 0;
+    // 出現の効果が始まる(t が 0 になる)ときに花火を出す予約。時間差で始まる文字に使う
+    bool fireAtStart = false;
 
     AnimState& Anim(AnimKind k) { return anims[(int)k]; }
     const AnimState& Anim(AnimKind k) const { return anims[(int)k]; }
