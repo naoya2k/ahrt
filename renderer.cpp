@@ -544,6 +544,12 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         if(!shape.layout) continue;
         brush_->SetColor(ToColor(d.look.color, d.look.intensity));
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
+        // スクロールで流れ去る・滑り込む文字は、スクロールした範囲で切り抜く(範囲の縁から出入りする)
+        if(d.clipped) {
+            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc_->PushAxisAlignedClip(D2D1::RectF(0, d.clipTop, (float)width_, d.clipBottom),
+                                     D2D1_ANTIALIAS_MODE_ALIASED);
+        }
         float scale = d.look.scale * shape.fit;
         if(scale != 1.0f) {
             dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale,
@@ -553,6 +559,10 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         }
         dc_->DrawTextLayout(D2D1::Point2F(d.x, d.y + shape.originY), shape.layout, brush_,
                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        if(d.clipped) {
+            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc_->PopAxisAlignedClip();
+        }
     }
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
 

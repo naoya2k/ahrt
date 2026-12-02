@@ -680,6 +680,124 @@ int main() {
         CHECK(!animating && !v.Bell().active);   // 0.3秒ほどで終わり、アニメーションが止まる
     }
 
+    Test("スクロール: 押し出された行は範囲の外へ流れ去り、空いた所の行は外から滑り込む");
+    {
+        Term t;
+        // 端末のスクロールは記録される(範囲と行数)
+        uint64_t before = t.screen.ScrollCount();
+        for(int i = 0; i < kRows - 1; ++i) t.Feed("line" + std::to_string(i) + "\r\n");
+        t.Feed("last");                                   // 最下行まで埋まった(まだスクロールしていない)
+        CHECK(t.screen.ScrollCount() == before);
+        t.Feed("\r\n");
+        std::vector<ScrollEvent> events;
+        t.screen.ScrollsSince(before, events);
+        CHECK(events.size() == 1 && events[0].top == 0 && events[0].bottom == kRows - 1 && events[0].delta == -1);
+
+        Term u;
+        VisualTerminal v;
+        for(int i = 0; i < kRows - 1; ++i) u.Feed("line" + std::to_string(i) + "\r\n");
+        u.Feed("last");
+        for(int i = 0; i < 1000; ++i) v.Tick(u.screen, 4);   // 効果を終わらせる
+        GlyphId top = u.At(0, 0).id;                           // "line0" の l
+        u.Feed("\r\nNEW");                                     // 1行スクロールして、空いた最下行に書く
+        v.Tick(u.screen, 4);
+        CHECK(v.stats.scrollDelta == -1);
+        CHECK(v.stats.scrolledOut == 5 && v.stats.vanished == 0 && v.stats.vanishFireworks == 0);
+        const VisualGlyph* gone = v.Find(top);
+        CHECK(gone && gone->exiting && gone->clipped && gone->Anim(AnimKind::Move).active);
+        CHECK(gone->y == -kCellHeight);                        // 範囲の外の行へ向かっている
+        CHECK(gone->clipTop == 0 && gone->clipBottom == kRows * kCellHeight);
+        const VisualGlyph* in = v.Find(u.At(0, kRows - 1).id);   // "NEW" の N
+        CHECK(v.stats.scrolledIn == 3 && in && in->clipped && in->Anim(AnimKind::Move).active);
+        CHECK(in->Anim(AnimKind::Move).fromY == kCellHeight);  // 1行下(範囲の外)から滑り込む
+        // 残る行は、ふつうに1行上へ滑る(切り抜かない)
+        const VisualGlyph* stay = v.Find(u.At(0, 0).id);       // いまの最上行("line1")
+        CHECK(stay && !stay->clipped && stay->Anim(AnimKind::Move).active);
+
+        bool animating = true;
+        for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(u.screen, 4);
+        CHECK(!animating && v.Find(top) == nullptr);          // 流れ去り終えたら捨てる
+        CHECK(!v.Find(u.At(0, kRows - 1).id)->clipped);         // 滑り込み終えたら切り抜きを外す
+    }
+
+    Test("スクロールの推定: 書き直しで送られたスクロール(emacs のページ送り)も、滑らせて流す");
+    {
+        Term t;
+        VisualTerminal v;
+        auto text = [](int n) { return "text line " + std::to_string(100 + n) + " of the buffer"; };
+        auto draw = [&](int first) {   // 1〜20行目に text(first)〜、21行目にモードライン(動かない)
+            for(int r = 0; r < 20; ++r)
+                t.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + text(first + r) + "\x1b[K");
+            t.Feed("\x1b[21;1H-- modeline --");
+        };
+        draw(0);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        // 1行目 "text line 100 ..." の末尾の 0(13列目)。書き直しで別の数字になるので、押し出される側になる
+        // (行頭の t などは、同じ文字で上書きされて ID が残り、新しい中身の側になる)
+        GlyphId oldTop = t.At(12, 0).id;
+        draw(5);                                               // 5行上へスクロールした中身を書き直しで送る
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.inferredScroll && v.stats.scrollDelta == -5);
+        // 残った行(1〜15行目)の文字は、5行下から滑ってくる。古い中身なので出現の効果はない
+        const VisualGlyph* kept = v.Find(t.At(0, 0).id);
+        CHECK(kept && kept->Anim(AnimKind::Move).active && kept->Anim(AnimKind::Move).fromY == 5 * kCellHeight);
+        CHECK(kept->bornTick != v.TickCount() || kept->born == AnimKind::Count);
+        // 空いた側(16〜20行目)は新しい中身: 外から滑り込み、範囲で切り抜く
+        const VisualGlyph* in = v.Find(t.At(0, 19).id);
+        CHECK(in && in->clipped && in->Anim(AnimKind::Move).active && in->clipBottom == 20 * kCellHeight);
+        // 押し出された行(もとの1〜5行目)は、フェードせず範囲の外へ流れ去る
+        const VisualGlyph* out = v.Find(oldTop);
+        CHECK(out && out->exiting && out->clipped && out->clipTop == 0);
+        CHECK(v.stats.vanished == 0 && v.stats.vanishFireworks == 0 && v.stats.scrolledOut > 0);
+        // モードラインは動かない
+        const VisualGlyph* mode = v.Find(t.At(3, 20).id);
+        CHECK(mode && !mode->Anim(AnimKind::Move).active);
+        bool animating = true;
+        for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating && v.Find(oldTop) == nullptr);
+
+        // 一致する行が1行だけでも、大きな書き直しで、十分に長く、前後に1行しかない行なら受け入れる
+        // (実際の emacs のページ送りで、前後で一致したのが1行だけだったため)
+        draw(5);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        draw(24);   // 1行だけ重なる: 前の 20行目(text(24))が、新しい 1行目になる
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.inferVotes == 1 && v.stats.inferredScroll && v.stats.scrollDelta == -19);
+
+        // 手がかりの行が無いページ送り(重なって残る行が ``` のような、何度も出てくる短い行だけ)は、
+        // 直前のページ送りのキーを手がかりにする。範囲はモードラインのような帯で区切る
+        {
+            Term d;
+            VisualTerminal w;
+            auto docLine = [&](int n) { return n % 2 ? std::string("```") : text(n); };
+            auto page = [&](int first) {   // 1〜20行目に文章、21行目にモードライン(反転。行番号で毎回変わる)
+                for(int r = 0; r < 20; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + docLine(first + r) + "\x1b[K");
+                d.Feed("\x1b[21;1H\x1b[7m-- modeline L" + std::to_string(first) + std::string(80, '-') + "\x1b[m");
+            };
+            page(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            page(19);   // 19行送る: 重なって残るのは ``` の1行だけ(何度も出てくるので票にならない)
+            w.Tick(d.screen, 4);
+            CHECK(!w.stats.inferredScroll);   // 手がかりが無ければ推定しない
+            page(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            w.HintPage(+1);                   // PageDown を送った
+            page(19);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.inferFromHint && w.stats.scrollDelta == -19);
+            CHECK(w.stats.inferTop == 0 && w.stats.inferBottom == 19);   // モードライン(21行目)は入らない
+            const VisualGlyph* mode = w.Find(d.At(3, 20).id);
+            CHECK(mode && !mode->Anim(AnimKind::Move).active);
+        }
+
+        // 中身がまったく別のものに変わったとき(重なる行が無い)は、スクロールとみなさない
+        t.Feed("\x1b[2J");
+        for(int r = 0; r < 20; ++r) t.Feed("\x1b[" + std::to_string(r + 1) + ";1Hcompletely different " + std::to_string(r));
+        v.Tick(t.screen, 4);
+        CHECK(!v.stats.inferredScroll);
+    }
+
     Test("代替画面 1049: 保存・切り替え・消去・復元");
     {
         Term t;

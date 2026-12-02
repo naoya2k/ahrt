@@ -50,15 +50,18 @@ void LogTick(float dt) {
     if(!log) return;
     static const char* names[] = {"typed", "burst", "bulk", "reveal", "move", "vanish", "-"};
     const auto& s = g.visual.stats;
-    if(g.packetsSinceTick == 0 && s.written == 0 && s.moved == 0 && s.vanished == 0 && s.revealed == 0)
+    if(g.packetsSinceTick == 0 && s.written == 0 && s.moved == 0 && s.vanished == 0 && s.revealed == 0 &&
+       s.scrolledOut == 0)
         return;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // draw / glyphs は直前に描いたフレームのもの(EndDraw の垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | fw=%d vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
         now.QuadPart * 1000.0 / g.frequency.QuadPart, dt, g.packetsSinceTick, g.bytesSinceTick,
         s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
-        s.vanished, s.revealed, s.fireworks, s.vanishFireworks,
+        s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
+        s.scrolledOut, s.scrolledIn,
+        s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.vanishFireworks,
         g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
     fflush(log);
 }
@@ -136,8 +139,8 @@ bool SendSpecialKey(WPARAM key) {
     case VK_END: bytes = "\x1b[F"; break;
     case VK_DELETE: bytes = "\x1b[3~"; break;
     case VK_ESCAPE: bytes = "\x1b"; break;   // WM_CHARでは来ないのでここで送る
-    case VK_PRIOR: bytes = "\x1b[5~"; break;
-    case VK_NEXT: bytes = "\x1b[6~"; break;
+    case VK_PRIOR: bytes = "\x1b[5~"; g.visual.HintPage(-1); break;   // ページ送りの手がかり
+    case VK_NEXT: bytes = "\x1b[6~"; g.visual.HintPage(+1); break;
     case VK_INSERT: bytes = "\x1b[2~"; break;
     default: return false;
     }
@@ -349,6 +352,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
         if(controlDown && wParam <= 0x1f) {
             char controlCode = (char)wParam;
+            if(controlCode == 0x16) g.visual.HintPage(+1);   // C-v(emacs の次のページ)
             g.conpty.Write(std::string(1, controlCode));
         } else if(wParam >= 0x20) {
             char32_t cp = ReceiveChar((wchar_t)wParam);
@@ -451,7 +455,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_SYSCHAR: {
 	g.conpty.Write("\x1b");
-	
+	if(wParam == L'v') g.visual.HintPage(-1);   // M-v(emacs の前のページ)
+
 	char32_t cp = ReceiveChar((wchar_t)wParam);
 	if(cp) g.conpty.Write(ToUtf8(cp));
 	

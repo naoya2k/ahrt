@@ -86,7 +86,10 @@ struct AnimationConfig {
     // 同じ文字の並び(「oooo」)の中で挿入・削除したとき、出現・消去を並びの右端ではなく
     // カーソルの位置で起こし、並びの残りを滑らせる(並びの中では ID が変わらないため)
     bool  runEditAtCursor = true;
-    int   rewriteMaxRows = 2;       // 新しく書かれた文字がこの行数以下のときだけ(行の編集)。大量の出力では行わない
+    int   rewriteMaxRows = 2;
+    // 書き直しからスクロールを推定する(行ごとの中身のハッシュで、何行ずれたかを投票する)。
+    // emacs のページ送りのように、ConPTY がスクロールを書き直しで送ってくるとき用
+    bool  inferScroll = true;       // 新しく書かれた文字がこの行数以下のときだけ(行の編集)。大量の出力では行わない
     float follow = 0.4f;            // 4tick(60fpsの1フレーム)あたりの追従率。大きいほど速い
 
     // カーソルの滑らかな移動
@@ -147,10 +150,16 @@ struct VisualGlyph {
     uint64_t bornTick = 0;
     // 出現の効果が始まる(t が 0 になる)ときに花火を出す予約。時間差で始まる文字に使う
     bool fireAtStart = false;
+    // スクロールで範囲の外へ流れ去っている途中(消去のフェードの代わり)。移動が終わったら捨てる
+    bool exiting = false;
+    // スクロールの範囲で切り抜いて描く(範囲の外へ流れ去る行と、外から滑り込む行)。
+    // 縦の範囲(px)。移動が終わったら外す
+    bool clipped = false;
+    float clipTop = 0, clipBottom = 0;
 
     AnimState& Anim(AnimKind k) { return anims[(int)k]; }
     const AnimState& Anim(AnimKind k) const { return anims[(int)k]; }
-    bool Dying() const { return Anim(AnimKind::Vanish).active; }
+    bool Dying() const { return Anim(AnimKind::Vanish).active || exiting; }
 };
 
 // 種別と、その効果が始まってからの時間 t から見た目を求める。base に効果を重ねた結果を out に返す。
@@ -201,6 +210,8 @@ struct GlyphDraw {
     int cells = 1;                  // 占めるセル数(全角は2)
     float x = 0, y = 0;             // セルの左上(px)。効果のずれを含む
     GlyphLook look;
+    bool clipped = false;           // 縦の範囲 clipTop〜clipBottom(px)で切り抜いて描く
+    float clipTop = 0, clipBottom = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -223,6 +234,13 @@ public:
     // 描く文字を、描く順に並べる。消えていく文字が先、残っている文字・出現する文字が後
     // (重なったとき、出現する文字が上に来るように)
     void CollectGlyphs(std::vector<GlyphDraw>& out) const;
+
+    // ページ送りのキーを送った(PageDown / C-v は +1、PageUp / M-v は -1)。
+    // 書き直しからスクロールを推定するとき、手がかりの行が無ければ、これを手がかりにする(0.5秒だけ有効)
+    void HintPage(int direction) {
+        pageHint_ = direction;
+        pageHintAge_ = 0;
+    }
 
     // 描くパーティクルを並べる
     void CollectParticles(std::vector<ParticleDraw>& out) const;
@@ -266,6 +284,14 @@ public:
         int vanishFireworks = 0;// そのうち消去の花火(0 か 1)
         int trailSparks = 0;    // カーソルの軌跡に撒いた火花の数
         int bells = 0;          // この更新で鳴ったベルの数
+        int scrolledOut = 0;    // スクロールで範囲の外へ流れ去り始めた文字の数
+        int scrolledIn = 0;     // スクロールで範囲の外から滑り込み始めた文字の数
+        int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
+        bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
+        bool inferFromHint = false;    // 推定に、ページ送りのキーの手がかりを使ったか
+        int inferChangedRows = 0;      // 推定に使った、変わった行の数
+        int inferBest = 0, inferVotes = 0;   // いちばん多かったずれと、その票数
+        int inferTop = -1, inferBottom = -1; // 推定した範囲(行)
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -292,6 +318,13 @@ private:
     uint32_t nextBurst_ = 1;            // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
+    int pageHint_ = 0;                  // 直前に送ったページ送りのキーの向き(0 = 無し)
+    float pageHintAge_ = 0;             // その手がかりを受け取ってからの時間(tick)
+    int lastPageRows_ = 0;              // 前回のページ送りで何行ずれたか(同点のときの目安)
+    std::vector<uint64_t> prevRowHash_; // 前回の Tick の、行ごとの中身のハッシュ(スクロールの推定用)
+    std::vector<uint8_t> prevRowBlank_;
+    uint64_t seenScrolls_ = 0;          // 前回の Tick までに読んだスクロールの記録の数
+    std::vector<ScrollEvent> scrollBuffer_;
     uint32_t seenBells_ = 0;            // 前回の Tick までに見たベルの数
     bool bellActive_ = false;           // ベルの光が続いている
     float bellT_ = 0;                   // ベルが鳴ってからの時間(tick)

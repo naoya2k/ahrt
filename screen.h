@@ -4,6 +4,14 @@
 #include "common.h"
 #include "unicode.h"
 
+// 端末が自分でスクロールした記録。行 top〜bottom(0 から)の範囲の中身が delta 行ずれた
+// (マイナスは上へ。押し出された行は消え、反対側に空いた行ができる)。表示側はこれで、
+// 押し出される行を範囲の外へ流し、空いた所に書かれる行を範囲の外から滑り込ませる
+struct ScrollEvent {
+    int top = 0, bottom = 0;
+    int delta = 0;
+};
+
 struct TerminalCell {
     char32_t ch = U' ';
     COLORREF fg = kDefaultFg;
@@ -215,6 +223,7 @@ public:
     void InsertLines(int count) {
         if(cursorY_ < scrollTop_ || cursorY_ > scrollBottom_) return;
         count = std::clamp(count, 1, scrollBottom_ - cursorY_ + 1);
+        RecordScroll(cursorY_, scrollBottom_, count);
 
         for(int y = scrollBottom_; y >= cursorY_ + count; --y)
             CopyLine(y - count, y);
@@ -226,6 +235,7 @@ public:
     void DeleteLines(int count) {
         if(cursorY_ < scrollTop_ || cursorY_ > scrollBottom_) return;
         count = std::clamp(count, 1, scrollBottom_ - cursorY_ + 1);
+        RecordScroll(cursorY_, scrollBottom_, -count);
 
         for(int y = cursorY_; y <= scrollBottom_ - count; ++y)
             CopyLine(y + count, y);
@@ -261,6 +271,7 @@ public:
 
     void ScrollDown(int count) {
         count = std::clamp(count, 1, scrollBottom_ - scrollTop_ + 1);
+        RecordScroll(scrollTop_, scrollBottom_, count);
         for(int y = scrollBottom_; y >= scrollTop_ + count; --y)
             CopyLine(y - count, y);
         for(int y = scrollTop_; y < scrollTop_ + count; ++y)
@@ -323,6 +334,14 @@ public:
     void SetBracketedPaste(bool on) { bracketedPaste_ = on; }
     bool CursorVisible() const { return cursorVisible_; }       // DECTCEM (CSI ? 25 h/l)
 
+    // スクロールの記録。from 番目(0 から数えた通し番号)以降の記録を out に足す。
+    // 古い記録は捨てるので、表示側は毎回の更新で読み終えること
+    uint64_t ScrollCount() const { return scrollBase_ + scrolls_.size(); }
+    void ScrollsSince(uint64_t from, std::vector<ScrollEvent>& out) const {
+        if(from < scrollBase_) from = scrollBase_;
+        for(uint64_t i = from - scrollBase_; i < scrolls_.size(); ++i) out.push_back(scrolls_[i]);
+    }
+
     // ベルが鳴った回数(BEL と、画面を一瞬光らせる要求)。表示側はこの数の増え方で画面を光らせる
     uint32_t Bells() const { return bells_; }
     void Bell() { ++bells_; }
@@ -363,12 +382,23 @@ private:
 
     void ScrollRegionUp(int count) {
         count = std::clamp(count, 1, scrollBottom_ - scrollTop_ + 1);
+        RecordScroll(scrollTop_, scrollBottom_, -count);
 
         for(int y = scrollTop_; y <= scrollBottom_ - count; ++y)
             CopyLine(y + count, y);
 
         for(int y = scrollBottom_ - count + 1; y <= scrollBottom_; ++y)
             ClearLine(y);
+    }
+
+    // スクロールを記録する(まとめるのは表示側で行う。表示側が読んだ後の記録を書き換えないため)。
+    // 古い記録は捨てる。1回の更新でそれより多くスクロールしても、表示側は範囲の高さで頭打ちにするので困らない
+    void RecordScroll(int top, int bottom, int delta) {
+        scrolls_.push_back({top, bottom, delta});
+        if(scrolls_.size() > 4096) {
+            scrolls_.erase(scrolls_.begin(), scrolls_.begin() + 2048);
+            scrollBase_ += 2048;
+        }
     }
 
     void CopyLine(int source, int destination) {
@@ -555,6 +585,8 @@ private:
     bool cursorVisible_ = true;
     bool bracketedPaste_ = false;
     uint32_t bells_ = 0;
+    std::vector<ScrollEvent> scrolls_;  // スクロールの記録(古いものは捨てる)
+    uint64_t scrollBase_ = 0;           // scrolls_[0] の通し番号
     bool screenReverseSeen_ = false;   // CSI ? 5 h が届いて、まだ l が届いていない
     COLORREF fg_ = kDefaultFg;
     COLORREF bg_ = kDefaultBg;
