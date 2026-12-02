@@ -30,12 +30,23 @@ struct App {
 } g;
 
 // デバッグ用: 環境変数 VTTERM_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類を追記する
-void LogTick(float dt) {
+FILE* AnimLog() {
     static FILE* log = [] {
         char path[MAX_PATH];
         if(GetEnvironmentVariableA("VTTERM_ANIMLOG", path, sizeof(path)) == 0) return (FILE*)nullptr;
         return fopen(path, "a");
     }();
+    return log;
+}
+
+double MillisecondsSince(const LARGE_INTEGER& start) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (now.QuadPart - start.QuadPart) * 1000.0 / g.frequency.QuadPart;
+}
+
+void LogTick(float dt) {
+    FILE* log = AnimLog();
     if(!log) return;
     static const char* names[] = {"typed", "burst", "bulk", "reveal", "move", "vanish", "-"};
     const auto& s = g.visual.stats;
@@ -52,8 +63,11 @@ void LogTick(float dt) {
     fflush(log);
 }
 
-// 1フレーム: 画面の内容が変わったか、アニメーション中なら表示の状態を進め、描いて画面に出す
-void Frame() {
+// 1フレーム: 画面の内容が変わったか、アニメーション中なら表示の状態を進め、描いて画面に出す。
+// waited: スワップチェーンの「次のフレームを描いてよい」の合図を、呼ぶ側がもう待ったか。
+// 待っていなければここで待つ(待たずに出すと合図の数がずれ、その後ずっと表示が遅れる)
+void Frame(bool waited) {
+    if(!waited) g.renderer.WaitForFrame();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
@@ -179,7 +193,13 @@ void ResizeTerminal(HWND hwnd, int clientW, int clientH) {
     int rows = std::max(kMinRows, clientH / kCellHeight);
     if(cols == g.screen.Columns() && rows == g.screen.Rows()) return;
     g.screen.Resize(cols, rows);
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
     g.conpty.Resize(cols, rows);
+    if(FILE* log = AnimLog()) {   // 調査用: ConPTY の大きさの変更にかかった時間
+        fprintf(log, "resize %dx%d: conpty=%.2fms\n", cols, rows, MillisecondsSince(start));
+        fflush(log);
+    }
     g.selection.Clear();   // セル座標の選択は、大きさが変わると意味を失う
     g.dirty = true;
     InvalidateRect(hwnd, nullptr, FALSE);
@@ -297,7 +317,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_SIZE:
         if(wParam == SIZE_MINIMIZED) return 0;
-        g.renderer.Resize(LOWORD(lParam), HIWORD(lParam));   // 描画先は毎回ウィンドウの大きさに合わせる
+        {
+            LARGE_INTEGER start;
+            QueryPerformanceCounter(&start);
+            g.renderer.Resize(LOWORD(lParam), HIWORD(lParam));   // 描画先は毎回ウィンドウの大きさに合わせる
+            if(FILE* log = AnimLog()) {   // 調査用: 描画先の作り直しにかかった時間
+                fprintf(log, "resize %dx%dpx: renderer=%.2fms\n", LOWORD(lParam), HIWORD(lParam),
+                        MillisecondsSince(start));
+                fflush(log);
+            }
+        }
         ResizeTerminal(hwnd, LOWORD(lParam), HIWORD(lParam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -395,7 +424,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         BeginPaint(hwnd, &paint);
         EndPaint(hwnd, &paint);
         g.needsDraw = true;
-        if(g.inSizeMove) Frame();
+        if(g.inSizeMove) Frame(false);
         return 0;
     }
 
@@ -481,7 +510,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         DWORD result = MsgWaitForMultipleObjectsEx(count, count ? &wait : nullptr, timeout,
                                                    QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if((count && result == WAIT_OBJECT_0) || result == WAIT_TIMEOUT) {
-            Frame();
+            Frame(count && result == WAIT_OBJECT_0);   // 合図を待って来たのなら、もう待たない
             continue;
         }
         MSG message;

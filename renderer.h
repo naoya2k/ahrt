@@ -48,6 +48,13 @@ public:
     // メッセージループはこれを待ってから描く
     HANDLE FrameWaitHandle() const { return frameWait_; }
 
+    // 合図を待つ(メッセージループ以外から描くとき用。ドラッグ中の WM_PAINT など)。
+    // 待たずに描いて画面に出すと、合図の数がずれて増えていき、その後のフレームが画面の更新を
+    // 待たずに先へ溜まって、入力から表示までが遅れたままになる
+    void WaitForFrame() {
+        if(frameWait_) WaitForSingleObjectEx(frameWait_, 100, TRUE);
+    }
+
     // 文字のインクの中心(セルの左上から)。Visual層が花火を文字の中心から出すのに使う
     void InkCenter(char32_t ch, int cells, float& cx, float& cy);
 
