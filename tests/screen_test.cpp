@@ -319,24 +319,23 @@ int main() {
             return n;
         };
         // 1行の数文字の出現: 波は T = 12√n tick で流れ切る。3文字なら T ≈ 20.8 で、
-        // c, d, e はそれぞれ t = 0, -6.9, -13.9 から始まる。花火は 12tick ごとの区切りに最初に
-        // 始まる文字(c)と、右端(e)から出て、d からは出ない。前の花火は消えずに並行して残る
+        // c, d, e はそれぞれ t = 0, -6.9, -13.9 から始まる。花火は左端(c)と右端(e)からは必ず出て、
+        // 真ん中(d)から出るかは 2発目の時刻(ランダム)しだい。前の花火は消えずに並行して残る
         for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 前の花火を消し終える
         CHECK(v.ParticleCount() == 0);
         t.Feed("cde");   // 2〜4列目
         v.Tick(t.screen, 0);
         CHECK(v.stats.fireworks == 1 && v.stats.appear == AnimKind::Burst);
-        CHECK(sparksAt(2, 0) > 0 && sparksAt(3, 0) == 0 && sparksAt(4, 0) == 0);
-        size_t afterFirst = v.ParticleCount();
-        v.Tick(t.screen, 7);    // d の効果が始まる(花火は出ない)
-        CHECK(v.stats.fireworks == 0);
-        v.Tick(t.screen, 6);    // まだ e は始まらない
-        CHECK(v.stats.fireworks == 0);
+        CHECK(sparksAt(2, 0) > 0 && sparksAt(3, 0) == 0 && sparksAt(4, 0) == 0);   // まず c だけ
+        int total = 1;
+        v.Tick(t.screen, 13);   // e はまだ始まらない(d は始まっている)
+        total += v.stats.fireworks;
+        CHECK(sparksAt(4, 0) == 0);
         v.Tick(t.screen, 1);    // e の t が 0 をまたぐ
-        CHECK(v.stats.fireworks == 1 && sparksAt(4, 0) > 0);
-        CHECK(v.ParticleCount() == afterFirst * 2);   // c の花火は消えずに残る
-        v.Tick(t.screen, 4);
-        CHECK(v.stats.fireworks == 0);   // 1文字につき1回だけ
+        CHECK(v.stats.fireworks >= 1 && sparksAt(4, 0) > 0);
+        total += v.stats.fireworks;
+        for(int i = 0; i < 10; ++i) { v.Tick(t.screen, 4); total += v.stats.fireworks; }
+        CHECK(total == 2 || total == 3);   // c と e、場合によって d。1文字につき1回だけ
         // 2行以上の出現(30文字を超える): 出力の行と次のプロンプトが同じ更新で届いても、
         // 出力の行(上の行)の両端から、すぐに出る
         t.Feed("\r\n" + std::string(32, 'w') + "\r\n$ ");   // 1行目に w が32個、2行目にプロンプト
@@ -446,7 +445,7 @@ int main() {
         CHECK(std::fabs(vw.Find(w.At(4, 0).id)->Anim(AnimKind::Burst).t + 12.0f * std::sqrt(3.0f) * 2 / 3) < 1e-3f);
     }
 
-    Test("カーソルの軌跡: 大きく動いたときだけ、滑っていく間に火花を撒く");
+    Test("カーソルの軌跡: 動いたら距離にかかわらず、滑っていく間に通った長さに応じて火花を撒く");
     {
         Term t;
         VisualTerminal v;
@@ -454,9 +453,16 @@ int main() {
         auto settle = [&] { for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4); };
         v.Tick(t.screen, 4);
 
-        // 1セルだけの移動では撒かない
+        // 1セルだけの移動でも撒く(通った長さ 8px ぶんの、数粒だけ)
         t.Feed("\x1b[1;2H");
         int sparks = 0;
+        for(int i = 0; i < 20; ++i) { v.Tick(t.screen, 4); sparks += v.stats.trailSparks; }
+        int oneCellSparks = sparks;
+        CHECK(oneCellSparks > 0 && oneCellSparks <= 8);
+        settle();
+
+        // 動かなければ撒かない
+        sparks = 0;
         for(int i = 0; i < 20; ++i) { v.Tick(t.screen, 4); sparks += v.stats.trailSparks; }
         CHECK(sparks == 0 && v.ParticleCount() == 0);
 
@@ -473,11 +479,12 @@ int main() {
                 std::vector<ParticleDraw> all;
                 v.CollectParticles(all);
                 for(const ParticleDraw& p : all)
-                    if(p.x < 1 * kCellWidth - 4 || p.x > 59 * kCellWidth + 6 ||
-                       p.y < -4 || p.y > 10 * kCellHeight + 4) alongPath = false;
+                    // 火花は進む向きの逆へ少し流れる(空気抵抗で最大 15px ほど)ので、そのぶんの余裕を見る
+                    if(p.x < 1 * kCellWidth - 20 || p.x > 59 * kCellWidth + 20 ||
+                       p.y < -20 || p.y > 10 * kCellHeight + 20) alongPath = false;
             }
         }
-        CHECK(sparks > 0 && ticksWithSparks >= 2);   // 1回で撒くのではなく、動いている間ずっと
+        CHECK(sparks > oneCellSparks * 10 && ticksWithSparks >= 2);   // 遠いほど多く、動いている間ずっと
         CHECK(alongPath);
 
         // 着いたら撒くのをやめ、いつか全部消えてアニメーションが止まる

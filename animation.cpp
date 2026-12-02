@@ -670,10 +670,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         }
         if((candCol_ != targetCol_ || candRow_ != targetRow_) &&
            candAge_ >= config.cursorSettleTicks) {
-            // 大きく動いた(セル単位で6以上)なら、滑っていく間、軌跡に火花を撒く
-            float jumpX = (float)(candCol_ - targetCol_);
-            float jumpY = (float)(candRow_ - targetRow_) * kCellHeight / kCellWidth;   // 縦は見た目の長さで
-            if(std::sqrt(jumpX * jumpX + jumpY * jumpY) >= 6.0f) cursorTrail_ = true;
+            // 目標が動いたら(距離にかかわらず)、滑っていく間、軌跡に火花を撒く。
+            // 撒く数は通った長さに比例するので、1セルの移動なら数粒だけ
+            cursorTrail_ = true;
             targetCol_ = candCol_;
             targetRow_ = candRow_;
         }
