@@ -109,6 +109,10 @@ public:
             wrapPending_ = false;
             return;
         }
+        if(ch == 0x07) {   // BEL: ベルを鳴らす(表示側が画面を光らせる)
+            Bell();
+            return;
+        }
         if(ch < 0x20 || (ch >= 0x7f && ch < 0xa0)) return;
 
         int width = CharWidth(ch);
@@ -318,6 +322,24 @@ public:
     bool BracketedPaste() const { return bracketedPaste_; }
     void SetBracketedPaste(bool on) { bracketedPaste_ = on; }
     bool CursorVisible() const { return cursorVisible_; }       // DECTCEM (CSI ? 25 h/l)
+
+    // ベルが鳴った回数(BEL と、画面を一瞬光らせる要求)。表示側はこの数の増え方で画面を光らせる
+    uint32_t Bells() const { return bells_; }
+    void Bell() { ++bells_; }
+
+    // 画面全体の反転表示(DECSCNM、CSI ? 5 h/l)。端末で emacs の visible-bell などが
+    // 「反転して、すぐ戻す」ことで画面を光らせるのに使う。反転表示そのものは描かず、ベルとして扱う。
+    // ConPTY は反転する側(h)を飲み込み、戻す側(l)だけを流してくるので、h を見ずに届いた l もベルにする
+    // (h と l の両方が届く場合は、h でだけ鳴らす)
+    void SetScreenReverse(bool on) {
+        if(on) {
+            Bell();
+            screenReverseSeen_ = true;
+        } else {
+            if(!screenReverseSeen_) Bell();
+            screenReverseSeen_ = false;
+        }
+    }
     void SetCursorVisible(bool visible) { cursorVisible_ = visible; }
 
 private:
@@ -532,6 +554,8 @@ private:
     bool wrapPending_ = false;
     bool cursorVisible_ = true;
     bool bracketedPaste_ = false;
+    uint32_t bells_ = 0;
+    bool screenReverseSeen_ = false;   // CSI ? 5 h が届いて、まだ l が届いていない
     COLORREF fg_ = kDefaultFg;
     COLORREF bg_ = kDefaultBg;
     bool reverse_ = false;

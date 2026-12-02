@@ -653,6 +653,33 @@ int main() {
         CHECK(v.stats.runShifts == 0);
     }
 
+    Test("ベル: BEL と画面を光らせる要求(CSI ? 5 h/l)で鳴り、画面がしばらく光って止まる");
+    {
+        Term t;
+        CHECK(t.screen.Bells() == 0);
+        t.Feed("a\ab");                       // BEL は文字にならず、ベルを1回鳴らす
+        CHECK(t.screen.Bells() == 1 && t.At(0).ch == U'a' && t.At(1).ch == U'b');
+        t.Feed("\x1b[?5l");                   // ConPTY は h を飲み込み l だけを流す: l だけでも鳴る
+        CHECK(t.screen.Bells() == 2);
+        t.Feed("\x1b[?5h\x1b[?5l");           // h と l の両方が届いたら、1回だけ
+        CHECK(t.screen.Bells() == 3);
+        t.Feed("\x1b]0;title\a");             // OSC の終わりの BEL はベルではない
+        CHECK(t.screen.Bells() == 3);
+
+        VisualTerminal v;
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);   // それまでのベルを見終える
+        CHECK(!v.Bell().active);
+        t.Feed("\a");
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.bells == 1 && v.Bell().active);
+        v.Tick(t.screen, 4);
+        BellDraw d = v.Bell();
+        CHECK(d.active && d.edge > 0 && d.ringAlpha > 0 && d.ringRadius > 6);
+        bool animating = true;
+        for(int i = 0; i < 100 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating && !v.Bell().active);   // 0.3秒ほどで終わり、アニメーションが止まる
+    }
+
     Test("代替画面 1049: 保存・切り替え・消去・復元");
     {
         Term t;

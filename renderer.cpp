@@ -572,6 +572,36 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
+    // ベル: 画面の縁を一瞬光らせ、カーソルから光の輪を広げる。HDR の明るさで描くので、ブルームで光る。
+    // 縁は、外側ほど濃い細い帯を重ねて、内側へなめらかに薄れる光にする(加算合成)
+    BellDraw bell = visual.Bell();
+    if(bell.active) {
+        const COLORREF bellColor = RGB(170, 200, 255);
+        dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        if(bell.edge > 0.0f) {
+            brush_->SetColor(ToColor(bellColor, 3.0f));
+            const int bands = 12;
+            const float bandWidth = 2.0f;
+            float w = (float)width_, h = (float)height_;
+            for(int i = 0; i < bands; ++i) {
+                float a = bell.edge * (1.0f - (float)i / bands) * (1.0f - (float)i / bands);
+                brush_->SetOpacity(std::clamp(a, 0.0f, 1.0f));
+                float o = i * bandWidth;
+                dc_->FillRectangle(D2D1::RectF(o, o, w - o, o + bandWidth), brush_);              // 上
+                dc_->FillRectangle(D2D1::RectF(o, h - o - bandWidth, w - o, h - o), brush_);      // 下
+                dc_->FillRectangle(D2D1::RectF(o, o + bandWidth, o + bandWidth, h - o - bandWidth), brush_);          // 左
+                dc_->FillRectangle(D2D1::RectF(w - o - bandWidth, o + bandWidth, w - o, h - o - bandWidth), brush_);  // 右
+            }
+        }
+        if(bell.ringAlpha > 0.0f) {
+            brush_->SetColor(ToColor(bellColor, 2.5f));
+            brush_->SetOpacity(std::clamp(bell.ringAlpha, 0.0f, 1.0f));
+            dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(bell.cx, bell.cy), bell.ringRadius, bell.ringRadius),
+                             brush_, 2.5f);
+        }
+        dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
     if(visual.GhostAlpha() > 0.0f) {
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);

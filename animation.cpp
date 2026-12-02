@@ -708,6 +708,24 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         if(!particles_.empty()) animating = true;
     }
 
+    // ベル: 鳴った数が増えていたら、はじめから光らせる(続けて鳴ったら、そのたびに光り直す)。
+    // 輪の中心は、鳴ったときに見えているカーソルの位置
+    if(screen.Bells() != seenBells_) {
+        stats.bells = (int)(screen.Bells() - seenBells_);
+        seenBells_ = screen.Bells();
+        bellActive_ = true;
+        bellT_ = 0;
+        bellX_ = cursorX_ + 1.0f;                 // 棒(幅2px)の真ん中
+        bellY_ = cursorY_ + kCellHeight * 0.5f;
+    } else if(bellActive_) {
+        bellT_ += dt;
+    }
+    if(bellActive_) {
+        BellDraw unused;
+        if(BellAt(bellT_, unused)) animating = true;
+        else bellActive_ = false;
+    }
+
     // 影のカーソル: 落ち着き待ちの間も、いまのカーソル位置(候補)に薄いカーソルを出して追わせる。
     // 矢印キーの押しっぱなしのように動き続けると、本物のカーソルは落ち着かず止まって見えるため。
     // ConPTY が更新の途中で一瞬だけ置く位置(1回の更新だけ)には出さない。
@@ -737,6 +755,21 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     }
 
     return animating;
+}
+
+// ---------------------------------------------------------------------------
+// ベル: 画面の縁が一瞬光り、カーソルから光の輪が広がる(72tick = 0.3秒)
+// ---------------------------------------------------------------------------
+bool BellAt(float t, BellDraw& out) {
+    out = BellDraw{};
+    const float duration = 72.0f;
+    if(t < 0.0f || t >= duration) return false;
+    // 縁: 4tick で立ち上がり、すぐ引く
+    out.edge = t < 4.0f ? t / 4.0f : std::exp(-(t - 4.0f) / 14.0f);
+    // 輪: 半径 6px から約 146px へ、減速しながら広がり、薄れる
+    out.ringRadius = 6.0f + 140.0f * (1.0f - std::exp(-t / 18.0f));
+    out.ringAlpha = std::exp(-t / 22.0f);
+    return true;
 }
 
 // ---------------------------------------------------------------------------

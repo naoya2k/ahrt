@@ -183,6 +183,18 @@ struct ParticleDraw {
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
 };
 
+// ベル(BEL や emacs の visible-bell)の光り方。画面の縁が一瞬光り、カーソルから光の輪が広がる
+struct BellDraw {
+    bool active = false;
+    float edge = 0;                 // 画面の縁の光の強さ(0〜1)
+    float ringRadius = 0;           // カーソルから広がる輪の半径(px)
+    float ringAlpha = 0;            // 輪の不透明度(0〜1)
+    float cx = 0, cy = 0;           // 輪の中心(鳴ったときのカーソルの位置、px)
+};
+
+// ベルが鳴ってからの時間 t(tick)での光り方。戻り値: まだ続いているか(他の効果と同じく時間の関数)
+bool BellAt(float t, BellDraw& out);
+
 // 描画する1文字。Visual層が作り、描画(renderer.cpp)が描く
 struct GlyphDraw {
     char32_t ch = U' ';
@@ -225,6 +237,17 @@ public:
     float CursorDrawX() const { return cursorX_; }
     float CursorDrawY() const { return cursorY_; }
 
+    // ベルの光り方(鳴っていなければ active = false)
+    BellDraw Bell() const {
+        BellDraw d;
+        if(bellActive_ && BellAt(bellT_, d)) {
+            d.active = true;
+            d.cx = bellX_;
+            d.cy = bellY_;
+        }
+        return d;
+    }
+
     // 影のカーソル(落ち着き待ちの間、いまのカーソル位置を薄く示す)。不透明度が 0 なら描かない
     float GhostAlpha() const { return ghostAlpha_; }
     float GhostDrawX() const { return ghostX_; }
@@ -242,6 +265,7 @@ public:
         int fireworks = 0;      // 花火を出した数(入力と消去の両方)
         int vanishFireworks = 0;// そのうち消去の花火(0 か 1)
         int trailSparks = 0;    // カーソルの軌跡に撒いた火花の数
+        int bells = 0;          // この更新で鳴ったベルの数
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -268,6 +292,10 @@ private:
     uint32_t nextBurst_ = 1;            // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
+    uint32_t seenBells_ = 0;            // 前回の Tick までに見たベルの数
+    bool bellActive_ = false;           // ベルの光が続いている
+    float bellT_ = 0;                   // ベルが鳴ってからの時間(tick)
+    float bellX_ = 0, bellY_ = 0;       // 鳴ったときのカーソルの位置(輪の中心、px)
     int awayUpdates_ = 0;               // カーソルが落ち着いた位置から離れている更新の回数
     float ghostAlpha_ = 0;              // 影のカーソルの不透明度
     float ghostX_ = 0, ghostY_ = 0;     // 影のカーソルの描く位置(px)
