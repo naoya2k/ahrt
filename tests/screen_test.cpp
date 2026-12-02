@@ -4,6 +4,7 @@
 #include "../vt_parser.h"
 #include "../animation.h"
 #include <cstdio>
+#include <set>
 
 static int failures = 0;
 
@@ -235,7 +236,11 @@ int main() {
         // 分類: 1文字 / 1行の数文字 / 2行以上
         CHECK(ClassifyAppear(1, 1) == AnimKind::Typed);
         CHECK(ClassifyAppear(5, 1) == AnimKind::Burst);
-        CHECK(ClassifyAppear(2, 2) == AnimKind::Bulk);
+        CHECK(ClassifyAppear(80, 1) == AnimKind::Burst);
+        // 2行以上でも、行が続いていて30文字以内なら数文字の扱い
+        CHECK(ClassifyAppear(30, 2, true) == AnimKind::Burst);
+        CHECK(ClassifyAppear(31, 2, true) == AnimKind::Bulk);
+        CHECK(ClassifyAppear(5, 2, false) == AnimKind::Bulk);   // 間に空いた行がある
     }
 
     Test("出現の種別: 1回の更新で出た量で分かれ、代替画面からの復帰は再表示になる");
@@ -254,9 +259,13 @@ int main() {
         v.Tick(t.screen, 4);
         CHECK(bornOf(1, 0) == AnimKind::Burst && bornOf(3, 0) == AnimKind::Burst);
         CHECK(bornOf(0, 0) == AnimKind::Typed);              // 前からの文字は変わらない
-        t.Feed("\r\nxy\r\nz");
+        t.Feed("\r\nxy\r\nz");                               // 2行でも、続いていて30文字以内なら数文字
         v.Tick(t.screen, 4);
-        CHECK(bornOf(0, 1) == AnimKind::Bulk && bornOf(0, 2) == AnimKind::Bulk);
+        CHECK(bornOf(0, 1) == AnimKind::Burst && bornOf(0, 2) == AnimKind::Burst);
+        t.Feed("\r\n" + std::string(20, 'p') + "\r\n" + std::string(20, 'q'));   // 40文字 → 2行以上
+        v.Tick(t.screen, 4);
+        CHECK(bornOf(0, 3) == AnimKind::Bulk && bornOf(0, 4) == AnimKind::Bulk);
+        t.Feed("\x1b[3;2H");                                 // カーソルを3行目の z の右へ戻す
         t.Feed("あ");                                        // 全角1文字も1文字
         v.Tick(t.screen, 4);
         CHECK(bornOf(1, 2) == AnimKind::Typed);
@@ -309,8 +318,9 @@ int main() {
                    std::fabs(p.y - (row + 0.5f) * kCellHeight) < 1) ++n;
             return n;
         };
-        // 1行の数文字の出現は、全部の文字から花火が出る。左から 8tick ずつ遅れて始まるので、
-        // 花火も左から順に、その文字の効果が始まる(t が 0 になる)ときに出る
+        // 1行の数文字の出現: 波は T = 12√n tick で流れ切る。3文字なら T ≈ 20.8 で、
+        // c, d, e はそれぞれ t = 0, -6.9, -13.9 から始まる。花火は 12tick ごとの区切りに最初に
+        // 始まる文字(c)と、右端(e)から出て、d からは出ない。前の花火は消えずに並行して残る
         for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 前の花火を消し終える
         CHECK(v.ParticleCount() == 0);
         t.Feed("cde");   // 2〜4列目
@@ -318,21 +328,21 @@ int main() {
         CHECK(v.stats.fireworks == 1 && v.stats.appear == AnimKind::Burst);
         CHECK(sparksAt(2, 0) > 0 && sparksAt(3, 0) == 0 && sparksAt(4, 0) == 0);
         size_t afterFirst = v.ParticleCount();
-        v.Tick(t.screen, 7);
+        v.Tick(t.screen, 7);    // d の効果が始まる(花火は出ない)
         CHECK(v.stats.fireworks == 0);
-        v.Tick(t.screen, 1);   // d の t = 0
-        CHECK(v.stats.fireworks == 1 && sparksAt(3, 0) > 0);
-        CHECK(v.ParticleCount() == afterFirst * 2);   // 前の花火は消えずに並行して残る
-        v.Tick(t.screen, 8);   // e の t = 0
+        v.Tick(t.screen, 6);    // まだ e は始まらない
+        CHECK(v.stats.fireworks == 0);
+        v.Tick(t.screen, 1);    // e の t が 0 をまたぐ
         CHECK(v.stats.fireworks == 1 && sparksAt(4, 0) > 0);
-        CHECK(v.ParticleCount() == afterFirst * 3);
+        CHECK(v.ParticleCount() == afterFirst * 2);   // c の花火は消えずに残る
         v.Tick(t.screen, 4);
         CHECK(v.stats.fireworks == 0);   // 1文字につき1回だけ
-        // 出力の行と次のプロンプトが同じ更新で届いても、出力の行(上の行)の両端から(2行以上はすぐ)
-        t.Feed("\r\nxyzw\r\n$ ");   // 1行目に xyzw、2行目にプロンプト
+        // 2行以上の出現(30文字を超える): 出力の行と次のプロンプトが同じ更新で届いても、
+        // 出力の行(上の行)の両端から、すぐに出る
+        t.Feed("\r\n" + std::string(32, 'w') + "\r\n$ ");   // 1行目に w が32個、2行目にプロンプト
         v.Tick(t.screen, 0);
         CHECK(v.stats.fireworks == 2 && v.stats.appear == AnimKind::Bulk);
-        CHECK(sparksAt(0, 1) > 0 && sparksAt(3, 1) > 0);
+        CHECK(sparksAt(0, 1) > 0 && sparksAt(31, 1) > 0);
         CHECK(sparksAt(1, 1) == 0 && sparksAt(0, 2) == 0);
 
         // いつか全部消えて、アニメーションが止まる(10秒以内)
@@ -374,19 +384,48 @@ int main() {
         CHECK(x1 == 11 * kCellWidth && v.GhostAlpha() == 0 && !animating);
     }
 
-    Test("1行の数文字の出現: 左から 8tick ずつ遅れて始まり、始まるまでは効果なし(2行以上は一斉)");
+    Test("1行の数文字の出現: 左から時間差で始まり(流れ切る時間は √文字数 に比例)、始まるまでは効果なし");
     {
         Term t;
         VisualTerminal v;
-        t.Feed("abc");   // 1行の数文字 → Burst
+        t.Feed("abcd");   // 1行の数文字 → Burst。T = 12√4 = 24、1文字 6tick ずつ
         v.Tick(t.screen, 0);
         CHECK(v.stats.appear == AnimKind::Burst);
         auto tOf = [&](AnimKind k, int x, int y) { return v.Find(t.At(x, y).id)->Anim(k).t; };
-        CHECK(tOf(AnimKind::Burst, 0, 0) == 0 && tOf(AnimKind::Burst, 1, 0) == -8 &&
-              tOf(AnimKind::Burst, 2, 0) == -16);
+        CHECK(tOf(AnimKind::Burst, 0, 0) == 0 && std::fabs(tOf(AnimKind::Burst, 1, 0) + 6) < 1e-3f &&
+              std::fabs(tOf(AnimKind::Burst, 3, 0) + 18) < 1e-3f);
 
-        // 2行以上の出現は遅らせない
-        t.Feed("\r\nde\r\nfg");
+        // 長い行ほど1文字あたりは短く、全体は √n に比例: 100文字なら右端は約119tick(0.5秒)後
+        Term l;
+        VisualTerminal vl;
+        l.Feed(std::string(100, 'x'));
+        vl.Tick(l.screen, 0);
+        float lastT = vl.Find(l.At(99, 0).id)->Anim(AnimKind::Burst).t;
+        CHECK(std::fabs(lastT + 12.0f * 10.0f * 99 / 100) < 1e-2f);
+        // 花火は左端と、2発目を 1〜12tick のどこかに置いて以後およそ 12tick おきと、右端だけ。
+        // 約119tick の波なら 10〜12 発になる
+        int fireworks = vl.stats.fireworks;
+        for(int i = 0; i < 40; ++i) { vl.Tick(l.screen, 4); fireworks += vl.stats.fireworks; }
+        CHECK(fireworks >= 10 && fireworks <= 12);
+
+        // 2発目の時刻はランダム: 同じ文字列を何度出しても、毎回同じ所から出るとは限らない
+        std::set<int> secondColumns;
+        for(int round = 0; round < 8; ++round) {
+            vl.Tick(l.screen, 0);
+            l.Feed("\x1b[1;1H\x1b[2K" + std::string(40, round % 2 ? 'y' : 'z'));   // 毎回新しい文字にする
+            std::vector<int> fired;
+            vl.Tick(l.screen, 0);
+            for(int i = 0; i < 30 && fired.size() < 2; ++i) {   // 1tick ずつ進め、2発目の時刻を見る
+                vl.Tick(l.screen, 1);
+                if(vl.stats.fireworks > 0) fired.push_back(i);
+            }
+            if(!fired.empty()) secondColumns.insert(fired[0]);
+            for(int i = 0; i < 1000; ++i) vl.Tick(l.screen, 4);
+        }
+        CHECK(secondColumns.size() >= 2);
+
+        // 2行以上の出現(30文字を超える)は遅らせない
+        t.Feed("\r\n" + std::string(20, 'd') + "\r\n" + std::string(20, 'f'));
         v.Tick(t.screen, 0);
         CHECK(v.stats.appear == AnimKind::Bulk);
         CHECK(tOf(AnimKind::Bulk, 0, 1) == 0 && tOf(AnimKind::Bulk, 1, 1) == 0 &&
@@ -404,7 +443,7 @@ int main() {
         VisualTerminal vw;
         w.Feed("あいう");
         vw.Tick(w.screen, 0);
-        CHECK(vw.Find(w.At(4, 0).id)->Anim(AnimKind::Burst).t == -16);
+        CHECK(std::fabs(vw.Find(w.At(4, 0).id)->Anim(AnimKind::Burst).t + 12.0f * std::sqrt(3.0f) * 2 / 3) < 1e-3f);
     }
 
     Test("カーソルの軌跡: 大きく動いたときだけ、滑っていく間に火花を撒く");
@@ -537,9 +576,12 @@ int main() {
         for(int x = 1; x <= 4; ++x) CHECK(!newNow(x, 0));
 
         // 大量の書き直し(3行以上)では、同じ文字があっても移動にしない(横へ飛び交わない)
-        t.Feed("\x1b[2;1H00 ff 00 ff\r\n00 ff 00 ff\r\n00 ff 00 ff");
+        // (新しく書かれる文字が30文字を超えるように、長い行を4行にする。1行に約12文字が新しくなる)
+        const std::string before = "00 ff 00 ff 00 ff 00 ff 00 ff 00 ff";
+        const std::string after  = "f00 ff 00 ff 00 ff 00 ff 00 ff 00 f";
+        t.Feed("\x1b[2;1H" + before + "\r\n" + before + "\r\n" + before + "\r\n" + before);
         settle();
-        t.Feed("\x1b[2;1Hf00 ff 00 f\r\nf00 ff 00 f\r\nf00 ff 00 f");
+        t.Feed("\x1b[2;1H" + after + "\r\n" + after + "\r\n" + after + "\r\n" + after);
         v.Tick(t.screen, 4);
         CHECK(v.stats.rewrittenMoves == 0 && v.stats.appear == AnimKind::Bulk);
 

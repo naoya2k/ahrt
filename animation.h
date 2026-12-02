@@ -21,8 +21,10 @@
 #include "common.h"
 #include "screen.h"
 #include "selection.h"
+#include <climits>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 
 // 時間の単位: 1tick = 1/240秒
 constexpr float kTicksPerSecond = 240.0f;
@@ -153,8 +155,8 @@ struct VisualGlyph {
 bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
                   const AnimationConfig& config, const GlyphLook& base, GlyphLook& out);
 
-// 1回の更新で新しく出た文字の数と行数から、出現の種別を決める
-AnimKind ClassifyAppear(int newGlyphs, int newRows);
+// 1回の更新で新しく出た文字の数と行数(と、その行が続いているか)から、出現の種別を決める
+AnimKind ClassifyAppear(int newGlyphs, int newRows, bool rowsContiguous = true);
 
 // パーティクル(花火の火花など)。生まれた位置・初速と、生まれてからの時間 t だけを持ち、
 // 位置・大きさ・色・不透明度は t から求める(文字の効果と同じく、時間の関数)

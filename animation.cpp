@@ -115,9 +115,11 @@ static bool AnimateReveal(float t, const AnimState&, const AnimationConfig& c,
 #endif
 }
 
-AnimKind ClassifyAppear(int newGlyphs, int newRows) {
-    if(newRows >= 2) return AnimKind::Bulk;
+// 2行以上でも、行が続いていて(間に空いた行が無い)、全部で30文字以内なら「数文字」の扱いにする。
+// コマンドの短い出力と次のプロンプトが同じ更新で届いたときに、1行ずつ届いたときと同じに見せるため
+AnimKind ClassifyAppear(int newGlyphs, int newRows, bool rowsContiguous) {
     if(newGlyphs <= 1) return AnimKind::Typed;
+    if(newRows >= 2 && !(rowsContiguous && newGlyphs <= 30)) return AnimKind::Bulk;
     return AnimKind::Burst;
 }
 
@@ -473,11 +475,30 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         }
     }
 
-    // 新しく書かれた文字の量で、出現の種別を決める(1文字 / 1行の数文字 / 2行以上)
-    AnimKind appear = ClassifyAppear((int)written.size(), writtenRows);
-    // 1行の数文字の出現(Burst)は、左の文字から順に、1文字 8tick(1/30秒)ずつ遅らせて始める。
-    // 行の中で左から k 番目(0 から)の新しい文字は t = -8k から始まる(全角も1文字と数える)
+    // 新しく書かれた文字の量で、出現の種別を決める(1文字 / 1行の数文字 / 2行以上)。
+    // 行が続いているか(いちばん上からいちばん下までの行が全部ある)も見る
+    bool rowsContiguous = true;
+    if(writtenRows >= 2) {
+        std::unordered_set<int> rows;
+        int top = INT_MAX, bottom = INT_MIN;
+        for(GlyphId id : written) {
+            int r = (int)std::lround(glyphs_[id].y / kCellHeight);
+            rows.insert(r);
+            top = std::min(top, r);
+            bottom = std::max(bottom, r);
+        }
+        rowsContiguous = (int)rows.size() == bottom - top + 1;
+    }
+    AnimKind appear = ClassifyAppear((int)written.size(), writtenRows, rowsContiguous);
+    // 1行の数文字の出現(Burst)は、左の文字から順に遅らせて始める(波が左から右へ流れる)。
+    //   * 波が行を流れ切る時間は、文字数 n の平方根に比例する: T = 12√n tick
+    //     (4文字で約0.1秒、25文字で0.25秒、100文字で0.5秒)。長い行でも間延びしない
+    //   * 左から k 番目(0 から)の文字は t = -T·k/n から始まる(全角も1文字と数える)
+    //   * 花火は全部の文字からではなく、左端の文字と、そこからおよそ 12tick(1/20秒)おきの文字と、
+    //     右端の文字からだけ出す(burstFire)。2発目を出す時刻は 1〜12tick のランダムにして、
+    //     同じ文字列を続けて出しても花火が毎回同じ所から出ないようにする
     std::unordered_map<GlyphId, float> delays;
+    std::unordered_set<GlyphId> burstFire;
     if(appear == AnimKind::Burst) {
         std::vector<std::pair<std::pair<int, float>, GlyphId>> order;   // ((行, x), id)
         for(GlyphId id : written) {
@@ -485,10 +506,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             order.push_back({{(int)std::lround(g.y / kCellHeight), g.x}, id});
         }
         std::sort(order.begin(), order.end());
-        int row = -1, rank = 0;
-        for(auto& o : order) {
-            if(o.first.first != row) { row = o.first.first; rank = 0; }
-            delays[o.second] = 8.0f * rank++;
+        const float kSweepPerSqrt = 12.0f;      // T = 12√n
+        const float kFireInterval = 12.0f;      // 花火の間隔(1/20秒 = 60fpsの3フレーム)
+        for(size_t begin = 0; begin < order.size();) {
+            size_t end = begin;
+            while(end < order.size() && order[end].first.first == order[begin].first.first) ++end;
+            int n = (int)(end - begin);
+            float sweep = kSweepPerSqrt * std::sqrt((float)n);
+            float nextFire = 1.0f + (float)(int)(Random() * 12.0f);   // 2発目: 1〜12tick
+            for(int k = 0; k < n; ++k) {
+                GlyphId id = order[begin + k].second;
+                float delay = sweep * k / n;
+                delays[id] = delay;
+                if(k == 0 || k == n - 1) {
+                    burstFire.insert(id);              // 左端と右端
+                } else if(delay >= nextFire) {
+                    burstFire.insert(id);              // 次の発火の時刻を過ぎて最初に始まる文字
+                    while(nextFire <= delay) nextFire += kFireInterval;
+                }
+            }
+            begin = end;
         }
     }
     for(GlyphId id : written) {
@@ -510,7 +547,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
 
     // 出現の花火。並びの中の挿入で表示の状態が入れ替わった後に見るので、挿入した位置から出る
     //   * 1文字の出現(キー入力): その文字の中心から
-    //   * 1行の数文字の出現: 全部の文字から。時間差で始まる文字は、すぐには出さず、
+    //   * 1行の数文字の出現: 3フレームおきの文字と右端の文字から。時間差で始まる文字は、すぐには出さず、
     //     その文字の効果が始まる(t が 0 になる)ときに出す。行の左から順に発火していく
     //   * 2行以上の出現: 最初に出た行(いちばん上の行)の、左端と右端の文字から。
     //     (コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る)
@@ -525,10 +562,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     for(auto& kv : glyphs_) {
         VisualGlyph& g = kv.second;
         if(g.bornTick != tickCount_) continue;
-        if(g.born == AnimKind::Typed || g.born == AnimKind::Burst) {
-            // 1文字の入力と、1行の数文字の出現は全部の文字から。数文字の出現は左から時間差で
-            // 始まるので、花火も左から順に発火し、前の花火が消える前に次が出て並行に広がる
+        if(g.born == AnimKind::Typed) {
             fire(g);
+        } else if(g.born == AnimKind::Burst) {
+            // 1行の数文字の出現は、選んだ文字(3フレームおき+右端)から。左から時間差で始まるので、
+            // 花火も左から順に発火し、前の花火が消える前に次が出て並行に広がる
+            if(burstFire.count(kv.first)) fire(g);
         } else if(g.born == AnimKind::Bulk) {
             if(!left || rowOf(g) < rowOf(*left)) {   // もっと上の行: その行で数え直す
                 left = right = &g;
