@@ -23,7 +23,6 @@ struct App {
     Selection selection;
     Utf8Decoder utf8;
     AppSettings settings;
-    float timeScale = 1.0f;      // アニメーションの時間の進み方(設定の速さ × ゆっくりにするキー。なめらかに変わる)
     wchar_t highSurrogate = 0;   // WM_CHARで届いたサロゲートペアの前半
     int wheelRemainder = 0;      // ホイールの、まだ1段に満たない回転
     bool dirty = true;        // 画面内容が変わった(Tickが必要)
@@ -85,26 +84,23 @@ void Frame(bool waited) {
     float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / g.frequency.QuadPart);
     g.lastTick = now;
     dt = std::clamp(dt, 0.0f, 12.0f);
+    float realDt = dt;   // 速さの設定やスローで変わらない時間(カーソルの明滅)
     // アニメーションの時間の進み方: 設定の速さに、ゆっくりにするキーを押している間はその速さを掛ける。
-    // キーを押した・離したときは、実時間で約 1/20 秒かけてなめらかに切り替える(急に止まって見えないように)。
-    // アニメーションが止まっているときは、すぐに目標の速さにする
     // 「どのキーでも押している間は 1/2」(設定)と重なったら、遅いほうを使う(掛け合わせない)
     float speed = g.settings.animationSpeed / 100.0f;
     float hold = 1.0f;
     if(g.settings.SlowKeyDown()) hold = std::min(hold, g.settings.slowSpeed / 100.0f);
     if(g.settings.anyKeySlow && AppSettings::AnyKeyDown()) hold = std::min(hold, AppSettings::kAnyKeySpeed);
-    float target = speed * hold;
-    if(g.animating) g.timeScale += (target - g.timeScale) * (1.0f - std::exp(-dt / 12.0f));
-    else g.timeScale = target;
-    float scale = g.timeScale;
-    // Enter を押した直後(1/15 秒)は 1/10 の速さ(設定)。コマンドの出力の出だしをゆっくり見せる。
-    // 短いので、なめらかに切り替えずにすぐ効かせる
+    // 押した瞬間にいきなり遅くし、離した瞬間にいきなり戻す(ゲームのスローモーションと同じ。
+    // なめらかに切り替えると、押した手応えがぼやける)
+    float scale = speed * hold;
+    // Enter を押した直後(1/15 秒)は 1/10 の速さ(設定)。コマンドの出力の出だしをゆっくり見せる
     if(g.settings.enterSlow && g.enterAt.QuadPart != 0 &&
        (now.QuadPart - g.enterAt.QuadPart) < (LONGLONG)(g.frequency.QuadPart * AppSettings::kEnterSlowSeconds))
         scale = std::min(scale, speed * AppSettings::kEnterSlowSpeed);
     dt *= scale;
     if(g.dirty || g.animating) {
-        g.animating = g.visual.Tick(g.screen, dt);
+        g.animating = g.visual.Tick(g.screen, dt, realDt);
         LogTick(dt);
         g.packetsSinceTick = 0;
         g.bytesSinceTick = 0;
@@ -163,6 +159,8 @@ void WriteToShell(const std::string& bytes) {
         g.selection.Clear();
         g.dirty = true;
     }
+    g.visual.RestartCursorBlink();   // 打っている間はカーソルを大きな矩形のままにし、明滅をやり直す
+    g.dirty = true;
     g.conpty.Write(bytes);
 }
 

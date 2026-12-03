@@ -182,7 +182,7 @@ struct Particle {
     float life = 60;                // 寿命(tick)
     float size = 1.5f;              // 芯の半径(px)
     COLORREF color = RGB(255, 255, 255);
-    uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号)
+    uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号。0 は花火ではない: カーソルの軌跡)
     float glow = 1.0f;              // 明るさ(HDR の倍率にかける。カーソルの軌跡は控えめにする)
 };
 
@@ -242,7 +242,12 @@ public:
 
     // 真実を走査してグリフの状態を更新する。dt は前回からの経過時間(tick)。
     // 戻り値: まだアニメーション中か
-    bool Tick(const TerminalScreen& screen, float dt);
+    // realDt: 実時間の経過(tick)。アニメーションの速さの設定やスローで変わらない時間(カーソルの明滅に使う)。
+    // 負なら dt と同じとみなす
+    bool Tick(const TerminalScreen& screen, float dt, float realDt = -1.0f);
+
+    // カーソルの明滅を始めからやり直す(キーを押したとき。カーソルが動いたときは自分でやり直す)
+    void RestartCursorBlink() { blinkT_ = 0; }
 
     // 落ち着いたカーソル位置(クライアント座標のpx)。IMEの窓の位置合わせ用
     void CursorPixel(int& x, int& y) const {
@@ -269,10 +274,21 @@ public:
     // 設定されていなければセルの中心を使う。花火を文字の中心から出すため
     std::function<void(char32_t ch, int cells, float& cx, float& cy)> glyphCenter;
 
-    // カーソル(ビーム)を描くか、描く位置(px)
+    // カーソル(ブロック)を描くか、描く位置(セルの左上、px)
     bool CursorDrawn() const { return cursorDrawn_; }
     float CursorDrawX() const { return cursorX_; }
     float CursorDrawY() const { return cursorY_; }
+    // カーソルの幅(セル数。全角の文字の上では 2)
+    int CursorCells() const { return cursorCells_; }
+    // カーソルの明滅: 大きな矩形(セルいっぱい)と、少し小さな矩形を 700ms ごとに交互に出す。
+    // 5回(1400ms × 5 = 7秒)繰り返したら、大きな矩形のまま止まる。true なら大きな矩形
+    static constexpr float kBlinkHalfTicks = 168.0f;   // 700ms
+    static constexpr int kBlinkCycles = 5;
+    bool CursorLarge() const {
+        if(blinkT_ >= kBlinkHalfTicks * 2 * kBlinkCycles) return true;
+        return std::fmod(blinkT_, kBlinkHalfTicks * 2) < kBlinkHalfTicks;
+    }
+    bool CursorBlinking() const { return blinkT_ < kBlinkHalfTicks * 2 * kBlinkCycles; }
 
     // ベルの光り方(鳴っていなければ active = false)
     BellDraw Bell() const {
@@ -377,4 +393,6 @@ private:
     float candAge_ = 0;                 // 候補が同じ位置に居続けた時間(tick)
     float hidden_ = 0;                  // カーソルが非表示になっている時間(tick)
     bool cursorDrawn_ = true;
+    int cursorCells_ = 1;               // カーソルの幅(セル数)
+    float blinkT_ = 0;                  // カーソルの明滅の経過時間(実時間の tick)
 };

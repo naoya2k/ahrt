@@ -350,6 +350,28 @@ int main() {
         CHECK(!animating && v.ParticleCount() == 0);
     }
 
+    Test("カーソル: 大きな矩形と小さな矩形を 700ms ごとに交互に出し、5回で止まる。全角の上では2セル");
+    {
+        Term t;
+        VisualTerminal v;
+        v.Tick(t.screen, 0);
+        CHECK(v.CursorLarge() && v.CursorBlinking() && v.CursorCells() == 1);
+        v.Tick(t.screen, 4, 100);                   // 実時間で 100tick(スローでも明滅は実時間で進む)
+        CHECK(v.CursorLarge());
+        v.Tick(t.screen, 4, 100);                   // 200tick: 小さな矩形
+        CHECK(!v.CursorLarge());
+        v.Tick(t.screen, 4, 168);                   // 368tick: 大きな矩形
+        CHECK(v.CursorLarge());
+        bool animating = true;
+        for(int i = 0; i < 1000 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating && !v.CursorBlinking() && v.CursorLarge());   // 7秒で止まり、大きな矩形のまま
+        v.RestartCursorBlink();                     // キーを押したら、やり直す
+        CHECK(v.CursorBlinking());
+        t.Feed("あ\b\b");                           // 全角の上へカーソルを戻す
+        for(int i = 0; i < 10; ++i) v.Tick(t.screen, 4);
+        CHECK(v.CursorCells() == 2);
+    }
+
     Test("花火: 同じ所では 1/15 秒(16tick)に1回まで(流れ続ける出力の左端、同じセルの打ち直し)");
     {
         Term t;
@@ -410,7 +432,7 @@ int main() {
 
         // 止まると、本物が落ち着いて追いつき、影は消え、アニメーションも止まる
         bool animating = true;
-        for(int i = 0; i < 200 && animating; ++i) animating = v.Tick(t.screen, 4);
+        for(int i = 0; i < 1000 && animating; ++i) animating = v.Tick(t.screen, 4);   // カーソルの明滅(7秒)も待つ
         v.CursorPixel(x1, y1);
         CHECK(x1 == 11 * kCellWidth && v.GhostAlpha() == 0 && !animating);
     }
@@ -713,8 +735,10 @@ int main() {
         CHECK(d.cx > kCellWidth * 2 && d.cx < kColumns * kCellWidth * 0.5f &&
               d.cy > kCellHeight && d.cy < kRows * kCellHeight * 0.5f);
         bool animating = true;
-        for(int i = 0; i < 100 && animating; ++i) animating = v.Tick(t.screen, 4);
-        CHECK(!animating && !v.Bell().active);   // 0.3秒ほどで終わり、アニメーションが止まる
+        for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
+        CHECK(!v.Bell().active);                 // 0.4秒ほどで終わる
+        for(int i = 0; i < 1000 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating);                       // カーソルの明滅も止まれば、アニメーションが止まる
     }
 
     Test("スクロール: 押し出された行は範囲の外へ流れ去り、空いた所の行は外から滑り込む");

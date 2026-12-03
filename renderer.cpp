@@ -651,21 +651,31 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->FillRectangle(D2D1::RectF((float)width_ - 5, top, (float)width_, std::min(h, bottom)), brush_);
     }
 
+    // カーソル(ブロック): 範囲選択の背景のような色の矩形を、文字の上に加算合成で重ねる。
+    // 文字を反転させず、下の文字はそのまま透けて(明るくなって)見える。
+    // 明滅は、セルいっぱいの大きな矩形と、少し小さな矩形の交互
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+    float cursorW = (float)(visual.CursorCells() * kCellWidth);
+    // 縦はセルの上端から、下の kCursorBottomCut px を削る(行間のぶん下へはみ出して見えないように)
+    const float kCursorBottomCut = 2.0f;   // 8×22 のセルで 8×20
+    const float cursorH = kCellHeight - kCursorBottomCut;
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
     if(visual.GhostAlpha() > 0.0f) {
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
-        brush_->SetColor(ToColor(RGB(220, 220, 240), cursorIntensity));
+        brush_->SetColor(ToColor(kSelectionBg, cursorIntensity));
         brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
-        dc_->FillRectangle(D2D1::RectF(gx, gy + 2, gx + 2, gy + kCellHeight - 2), brush_);
+        dc_->FillRectangle(D2D1::RectF(gx, gy, gx + kCellWidth, gy + cursorH), brush_);
     }
-
-    // カーソル(ビーム)
     if(visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
-        brush_->SetColor(ToColor(RGB(220, 220, 240), cursorIntensity));
+        // 小さな矩形: 大きな矩形より左右 1px、上下 3px 内側
+        float insetX = visual.CursorLarge() ? 0.0f : 1.0f, insetY = visual.CursorLarge() ? 0.0f : 3.0f;
+        brush_->SetColor(ToColor(kSelectionBg, cursorIntensity));
         brush_->SetOpacity(1.0f);
-        dc_->FillRectangle(D2D1::RectF(cx, cy + 2, cx + 2, cy + kCellHeight - 2), brush_);
+        dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + cursorW - insetX, cy + cursorH - insetY),
+                           brush_);
     }
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
     dc_->EndDraw();
     dc_->SetTarget(nullptr);   // 後処理で scene をシェーダーから読むので、描画先から外す

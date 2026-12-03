@@ -332,7 +332,8 @@ void VisualTerminal::ShiftRunDelete(const TerminalScreen& screen) {
     ++stats.runShifts;
 }
 
-bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
+bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) {
+    if(realDt < 0.0f) realDt = dt;
     for(auto& kv : glyphs_) kv.second.seen = false;
     stats = TickStats{};
     ++tickCount_;
@@ -1029,6 +1030,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             cursorTrail_ = true;
             targetCol_ = candCol_;
             targetRow_ = candRow_;
+            blinkT_ = 0;   // 動いたら明滅をやり直す
         }
         if(candCol_ != targetCol_ || candRow_ != targetRow_) animating = true;  // 待機中も時間を進める
     } else {
@@ -1036,6 +1038,18 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         if(hidden_ < config.cursorHideGraceTicks) animating = true;
     }
     cursorDrawn_ = cursorShown || hidden_ < config.cursorHideGraceTicks;
+
+    // カーソルの幅: 全角の文字の上では2セル(全角の後続セルに居るときも、その全角を覆う)
+    cursorCells_ = 1;
+    if(targetRow_ >= 0 && targetRow_ < screen.Rows() && targetCol_ >= 0 && targetCol_ < screen.Columns()) {
+        const TerminalCell& under = screen.CellAt(targetCol_, targetRow_);
+        if(under.width == 2 && targetCol_ + 1 < screen.Columns()) cursorCells_ = 2;
+    }
+    // 明滅(大きな矩形と少し小さな矩形の交互)は実時間で進める。決まった回数で止まる
+    if(cursorDrawn_ && CursorBlinking()) {
+        blinkT_ += realDt;
+        animating = true;
+    }
 
     // カーソルも滑らかに追従(dt に依存しない指数減衰: 4tickあたり config.follow)
     float cx = (float)(targetCol_ * kCellWidth);
@@ -1066,7 +1080,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         bellActive_ = true;
         bellT_ = 0;
         const float kTowardCenter = 0.3f;
-        float curX = cursorX_ + 1.0f;                 // 棒(幅2px)の真ん中
+        float curX = cursorX_ + cursorCells_ * kCellWidth * 0.5f;   // ブロックの真ん中
         float curY = cursorY_ + kCellHeight * 0.5f;
         float w = screen.Columns() * (float)kCellWidth, h = screen.Rows() * (float)kCellHeight;
         float midX = w * 0.5f, midY = h * 0.5f;
@@ -1227,7 +1241,7 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
 }
 
 // カーソルが (x0, y0) から (x1, y1) へ動いた区間に、細かい火花を撒く。
-// カーソルは縦の棒なので、セルの高さのどこかから出す。火花は進む向きの逆へ少し流れ、すぐ消える。
+// カーソルはセルの大きさの矩形なので、矩形の中のどこかから出す。火花は進む向きの逆へ少し流れ、すぐ消える。
 // 色はカーソルに近い青白い色(花火の虹色とは違う)
 void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
     float dx = x1 - x0, dy = y1 - y0;
@@ -1238,7 +1252,7 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
     for(int i = 0; i < count; ++i) {
         float k = (i + Random()) / count;
         Particle p;
-        p.x0 = x0 + dx * k + 1.0f;                           // 棒(幅2px)の真ん中
+        p.x0 = x0 + dx * k + Random() * kCellWidth;         // ブロックの幅のどこか
         p.y0 = y0 + dy * k + 3.0f + Random() * (kCellHeight - 6.0f);
         float back = 0.15f + Random() * 0.35f;              // 進む向きの逆へ
         float side = (Random() - 0.5f) * 0.5f;              // 横へのばらつき
@@ -1271,10 +1285,12 @@ static ParticleDraw ParticleAt(const Particle& p, float flash) {
     d.radius = p.size * (1.0f - 0.6f * life);
     d.alpha = std::pow(1.0f - life, 1.5f);
     float hot = std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);  // 最初の 12tick(50ms)は白から色へ
-    // HDR: 火花はふつう 1.8 倍の明るさで光る。生まれた直後の白く熱い玉は、明るさ 1.2 × flash から
-    // ふつうの明るさへ移っていく(flash は設定の倍率。設定の既定 100% で 0.3。0 なら暗い所から明るくなる)
+    // HDR: 火花はふつう 1.8 倍の明るさで光る。生まれた直後の白く熱い玉は、明るさ peak から
+    // ふつうの明るさへ移っていく。花火の peak は 1.2 × flash(flash は設定の倍率。既定 100% で 0.3。
+    // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま
+    float peak = p.burst != 0 ? 1.2f * flash : 4.8f;
     d.color = Lerp(p.color, RGB(255, 255, 255), hot);
-    d.intensity = p.glow * (1.8f + (1.2f * flash - 1.8f) * hot);
+    d.intensity = p.glow * (1.8f + (peak - 1.8f) * hot);
     return d;
 }
 
