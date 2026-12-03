@@ -246,6 +246,10 @@ public:
     // 負なら dt と同じとみなす
     bool Tick(const TerminalScreen& screen, float dt, float realDt = -1.0f);
 
+    // 文字 ch(セルの左上 x, y、幅 cells セル)の中心から、入力と同じ花火を出す。
+    // IME の変換中の文字列で、打った文字から出すのに使う(変換中の文字列は端末の真実に無いため)
+    void Spark(char32_t ch, int cells, float x, float y) { SpawnFirework(ch, cells, x, y); }
+
     // カーソルの明滅を始めからやり直す(キーを押したとき。カーソルが動いたときは自分でやり直す)
     void RestartCursorBlink() { blinkT_ = 0; }
 

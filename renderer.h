@@ -23,6 +23,7 @@
 #pragma once
 #include "common.h"
 #include "animation.h"
+#include "ime.h"
 #include "screen.h"
 #include "selection.h"
 #include <d2d1.h>
@@ -72,6 +73,13 @@ public:
 
     // カーソルの明るさ(HDR の倍率。1 を超えるとブルームで光る。設定画面で変える)
     float cursorIntensity = 1.0f;
+    // IME で文字を作るモード(ひらがななど)か。カーソルの色を変える
+    bool imeOn = false;
+    // IME の変換中の文字列(on-the-spot)。カーソルの位置から、端末の文字の上に重ねて描く
+    CompositionView composition;
+    // 変換中の動き(後ろの文字の押しのけ、下線の伸び、変換中の文節の移り、光の走り)が続いているか。
+    // 続いている間は、端末の内容が変わらなくても描き続ける
+    bool CompositionAnimating() const { return compAnimating_; }
 
     // 直前の Draw の集計。調査用(VTTERM_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
@@ -153,5 +161,16 @@ private:
     std::unordered_map<uint64_t, GlyphShape> shapes_;   // key = ch | kind << 32
     std::vector<GlyphDraw> list_;   // 毎フレーム使い回す
     std::vector<ParticleDraw> particles_;
+    std::vector<CompositionCell> compCells_;
+    // 変換中の動きの状態(実時間で追いかける。単位はセル)
+    LARGE_INTEGER lastScene_{};
+    bool wasComposing_ = false, hadTarget_ = false, compAnimating_ = false;
+    float compShift_ = 0;           // 後ろの文字を押しのけている量
+    float underlineEnd_ = 0;        // 細い下線の右端(文字列の先頭から)
+    float targetStart_ = 0, targetEnd_ = 0;   // 変換中の文節の背景と太い下線の範囲
+    float glint_ = 0;               // 太い下線を走る光の位相(0〜1)
+    float fuseKick_ = 0;            // 読みの下線の先端の、文字を打った直後の明るさ(1 から減っていく)
+    float fusePulse_ = 0;           // 読みの下線の先端の、ゆっくりした明滅の位相(秒)
+    float lastTotalCells_ = 0;
     LARGE_INTEGER frequency_{};
 };

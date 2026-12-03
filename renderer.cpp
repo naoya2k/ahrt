@@ -536,12 +536,85 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         }
     }
 
+    // IME の変換中の文字列の並びと、その動き。動きは実時間でなめらかに追いかける
+    //   ・カーソルより後ろの端末の文字(同じ論理行)を、変換中の文字列のぶんだけ押しのける
+    //   ・細い下線は、文字が増えると右へ伸び、減ると縮む
+    //   ・変換中の文節の背景と太い下線は、別の文節へ移るとき滑って移る(初めは文節の頭から広がる)
+    //   ・太い下線の上を、ときどき光が左から右へ走る
+    const CompositionView& comp = composition;
+    const bool composing = comp.active && !comp.text.empty();
+    LARGE_INTEGER nowQ;
+    QueryPerformanceCounter(&nowQ);
+    float seconds = lastScene_.QuadPart
+        ? (float)((nowQ.QuadPart - lastScene_.QuadPart) / (double)frequency_.QuadPart) : 0.0f;
+    lastScene_ = nowQ;
+    seconds = std::clamp(seconds, 0.0f, 0.05f);
+    const int columns = screen.Columns();
+    int shiftRowTop = 0, shiftRowBottom = -1;
+    float shiftFrom = 0;            // 押しのける文字の通し番号(row * columns + col)の始まり
+    float totalCells = 0, targetFrom = 0, targetTo = 0;
+    bool hasTarget = false;
+    if(composing) {
+        const int startCol = screen.CursorX(), startRow = screen.CursorY() + screen.ViewOffset();
+        LayoutComposition(comp, startCol, startRow, columns, compCells_);
+        const CompositionCell& end = compCells_[comp.text.size()];
+        float shiftTarget = (float)((end.row - startRow) * columns + end.col - startCol);
+        for(size_t i = 0; i < comp.text.size(); ++i) {
+            if(comp.target[i]) {
+                if(!hasTarget) targetFrom = totalCells;
+                hasTarget = true;
+                targetTo = totalCells + compCells_[i].cells;
+            }
+            totalCells += compCells_[i].cells;
+        }
+        if(!wasComposing_) { compShift_ = 0; underlineEnd_ = 0; lastTotalCells_ = 0; fusePulse_ = 0; }
+        if(hasTarget && !hadTarget_) { targetStart_ = targetEnd_ = targetFrom; glint_ = 0; }
+        // 時定数 45ms で目標へ近づき、十分近づいたら止める
+        float k = 1.0f - std::exp(-seconds / 0.045f);
+        bool moving = false;
+        auto approach = [&](float& v, float target) {
+            v += (target - v) * k;
+            if(std::fabs(target - v) < 0.01f) v = target; else moving = true;
+        };
+        approach(compShift_, shiftTarget);
+        approach(underlineEnd_, totalCells);
+        if(hasTarget) { approach(targetStart_, targetFrom); approach(targetEnd_, targetTo); }
+        const float kGlintPeriod = 1.8f;
+        if(hasTarget) glint_ = std::fmod(glint_ + seconds / kGlintPeriod, 1.0f);
+        // 読みの下線の先端(導火線の火): 文字が増えたら強く光り、時定数 0.15 秒で落ち着く。
+        // 落ち着いた後も、ゆっくり(約 1.6 秒の周期で)明滅し続ける
+        if(totalCells > lastTotalCells_) fuseKick_ = 1.0f;
+        lastTotalCells_ = totalCells;
+        fuseKick_ *= std::exp(-seconds / 0.15f);
+        fusePulse_ = std::fmod(fusePulse_ + seconds, 1000.0f);
+        compAnimating_ = true;   // 変換中は、先端の明滅か走る光が常に動いている
+        shiftRowTop = shiftRowBottom = startRow;
+        while(shiftRowBottom + 1 < screen.Rows() && screen.RowWrapped(shiftRowBottom)) ++shiftRowBottom;
+        shiftFrom = (float)(startRow * columns + startCol);
+    } else {
+        // 確定した文字がシェルから送り返されると、真実の側で後ろの文字がずれるので、押しのけはすぐやめる
+        compShift_ = 0;
+        compAnimating_ = false;
+    }
+    wasComposing_ = composing;
+    hadTarget_ = composing && hasTarget;
+
     // 文字: インクの中心を支点に拡大し、不透明度つきで重ねる。明るさの倍率で 1.0 を超えてよい
     visual.CollectGlyphs(list_);
-    for(const GlyphDraw& d : list_) {
+    for(GlyphDraw d : list_) {
         if(d.look.alpha <= 0.0f) continue;
         const GlyphShape& shape = Shape(d.ch, d.cells);
         if(!shape.layout) continue;
+        // 変換中は、カーソルより後ろの文字を押しのけて描く
+        if(compShift_ > 0.0f) {
+            float row = std::floor(d.y / kCellHeight + 0.5f), col = std::floor(d.x / kCellWidth + 0.5f);
+            if(row >= shiftRowTop && row <= shiftRowBottom && row * columns + col >= shiftFrom) {
+                float newCol, newRow;
+                ShiftCell(col, row, compShift_, columns, newCol, newRow);
+                d.x += (newCol - col) * kCellWidth;
+                d.y += (newRow - row) * kCellHeight;
+            }
+        }
         brush_->SetColor(ToColor(d.look.color, d.look.intensity));
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
         // スクロールで流れ去る・滑り込む文字は、スクロールした範囲で切り抜く(範囲の縁から出入りする)
@@ -651,26 +724,147 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->FillRectangle(D2D1::RectF((float)width_ - 5, top, (float)width_, std::min(h, bottom)), brush_);
     }
 
-    // カーソル(ブロック): 範囲選択の背景のような色の矩形を、文字の上に加算合成で重ねる。
-    // 文字を反転させず、下の文字はそのまま透けて(明るくなって)見える。
-    // 明滅は、セルいっぱいの大きな矩形と、少し小さな矩形の交互
-    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-    float cursorW = (float)(visual.CursorCells() * kCellWidth);
-    // 縦はセルの上端から、下の kCursorBottomCut px を削る(行間のぶん下へはみ出して見えないように)
+    // カーソルの大きさ。縦はセルの上端から、下の kCursorBottomCut px を削る(行間のぶん下へはみ出して見えないように)
     const float kCursorBottomCut = 2.0f;   // 8×22 のセルで 8×20
     const float cursorH = kCellHeight - kCursorBottomCut;
+    const COLORREF cursorColor = imeOn ? kImeCursorColor : kSelectionBg;
+
+    // IME の変換中の文字列(on-the-spot): カーソルの位置から重ねる(後ろの端末の文字は押しのけてある)。
+    // 文節ごとに細い下線を引き、文節の境目は下線を 1px 空ける。変換中の文節は背景を範囲選択の色にし、
+    // 太い下線を引く。動きは上で計算したもの
+    if(composing) {
+        const size_t n = comp.text.size();
+        const float cw = (float)kCellWidth, ch = (float)kCellHeight;
+        brush_->SetOpacity(1.0f);
+        brush_->SetColor(ToColor(kDefaultBg));
+        for(size_t i = 0; i < n; ++i) {
+            const CompositionCell& c = compCells_[i];
+            float x = c.col * cw, y = c.row * ch;
+            dc_->FillRectangle(D2D1::RectF(x, y, x + c.cells * cw, y + ch), brush_);
+        }
+        if(hasTarget) {
+            brush_->SetColor(ToColor(kSelectionBg));
+            ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
+                [&](float c0, float c1, int row, float, float) {
+                    dc_->FillRectangle(D2D1::RectF(c0 * cw, row * ch, c1 * cw, (row + 1) * ch), brush_);
+                });
+        } else {
+            // 変換前(読みを打っている間)のカーソル: 文字の後ろに背景として敷く(加算で重ねると、
+            // 白い文字が明るくなりすぎて読めなくなる)。変換中は文節の背景が位置を示すので出さない
+            const CompositionCell& c = compCells_[std::clamp(comp.caret, 0, (int)n)];
+            float cx = c.col * cw, cy = c.row * ch, w = c.cells * cw;
+            float insetX = visual.CursorLarge() ? 0.0f : 1.0f, insetY = visual.CursorLarge() ? 0.0f : 3.0f;
+            brush_->SetColor(ToColor(cursorColor, cursorIntensity));
+            dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + w - insetX, cy + cursorH - insetY), brush_);
+        }
+        brush_->SetColor(ToColor(kDefaultFg));
+        for(size_t i = 0; i < n; ++i) {
+            const CompositionCell& c = compCells_[i];
+            float x = (float)(c.col * kCellWidth), y = (float)(c.row * kCellHeight);
+            const GlyphShape& shape = Shape(comp.text[i], c.cells);
+            if(shape.layout) {
+                if(shape.fit != 1.0f) {
+                    dc_->SetTransform(D2D1::Matrix3x2F::Scale(shape.fit, shape.fit,
+                        D2D1::Point2F(x + shape.inkCX, y + shape.inkCY)));
+                }
+                dc_->DrawTextLayout(D2D1::Point2F(x, y + shape.originY), shape.layout, brush_,
+                                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            }
+        }
+
+        // 細い下線: 文節ごと(境目を 1px 空ける)。右端は underlineEnd_ まで(文字が増えると伸びていく)。
+        // 読みを打っている間(変換前)は、下線を導火線に見立て、先端に火を灯す: 先端ほど明るく(HDR)、
+        // 後ろへ尾を引いて薄れる。文字を打つと強く光り、伸びる先端について走る
+        const float lineBottom = ch - 2.0f;
+        const float headPx = underlineEnd_ * cw;
+        const float fuseGlow = hasTarget ? 0.0f
+            : 0.9f + 0.5f * std::sin(fusePulse_ * 6.2831853f / 1.6f) + 3.5f * fuseKick_;
+        const float fuseTail = 10.0f + 14.0f * fuseKick_;   // 尾の長さ(px)。打った直後は長い
+        float clauseFrom = 0, u = 0;
+        for(size_t i = 0; i < n; ++i) {
+            u += compCells_[i].cells;
+            if(i + 1 < n && !comp.clauseStart[i + 1]) continue;
+            float a = clauseFrom, b = u;   // 文節 [a, b)
+            clauseFrom = u;
+            ForEachCompositionPiece(compCells_, n, a, std::min(b, underlineEnd_),
+                [&](float c0, float c1, int row, float s, float e) {
+                    float left = c0 * cw + (s <= a ? 1.0f : 0.0f);
+                    float right = c1 * cw - (e >= b ? 1.0f : 0.0f);
+                    if(right <= left) return;
+                    float top = row * ch + lineBottom - 1.0f;
+                    if(fuseGlow <= 0.0f) {
+                        dc_->FillRectangle(D2D1::RectF(left, top, right, top + 1.0f), brush_);
+                        return;
+                    }
+                    // 先端からの距離で明るさを変えるため、2px の細切れで描く
+                    for(float x = left; x < right; x += 2.0f) {
+                        float along = s * cw + (x - c0 * cw) + 1.0f;
+                        float behind = std::max(0.0f, headPx - along);
+                        float glow = fuseGlow * std::exp(-behind / fuseTail);
+                        brush_->SetColor(ToColor(kDefaultFg, 1.0f + glow));
+                        dc_->FillRectangle(D2D1::RectF(x, top, std::min(x + 2.0f, right), top + 1.0f), brush_);
+                    }
+                });
+        }
+        brush_->SetColor(ToColor(kDefaultFg));
+        // 火の芯: 先端に小さな明るい点を加算で重ね、ブルームで丸い光にする
+        if(fuseGlow > 0.0f && underlineEnd_ > 0.0f) {
+            float headCol = 0, headRow = 0;
+            bool found = false;
+            ForEachCompositionPiece(compCells_, n, std::max(0.0f, underlineEnd_ - 0.01f), underlineEnd_,
+                [&](float, float c1, int row, float, float) { headCol = c1; headRow = (float)row; found = true; });
+            if(found) {
+                float hx = headCol * cw - 1.0f, hy = headRow * ch + lineBottom - 0.5f;
+                dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+                brush_->SetColor(ToColor(RGB(255, 200, 140), 1.2f + 2.0f * fuseGlow));
+                brush_->SetOpacity(0.35f);
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, hy), 3.0f, 2.0f), brush_);
+                brush_->SetOpacity(1.0f);
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, hy), 1.2f, 1.0f), brush_);
+                dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                brush_->SetColor(ToColor(kDefaultFg));
+            }
+        }
+        // 太い下線(変換中の文節): 2px の細切れで描き、走る光のところだけ明るく(HDR で少し光る)する。
+        // 光は周期の前半 60% で左から右へ抜け、残りは休む
+        if(hasTarget) {
+            const float glintWidth = 10.0f;
+            float spanPx = (targetEnd_ - targetStart_) * cw;
+            float phase = glint_ / 0.6f;
+            float glintAt = phase < 1.0f ? -glintWidth + phase * (spanPx + 2 * glintWidth) : -1e6f;
+            ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
+                [&](float c0, float c1, int row, float s, float) {
+                    float x0 = c0 * cw, x1 = c1 * cw, top = row * ch + lineBottom - 2.0f;
+                    for(float x = x0; x < x1; x += 2.0f) {
+                        float along = (s - targetStart_) * cw + (x - x0) + 1.0f;
+                        float d = (along - glintAt) / glintWidth;
+                        brush_->SetColor(ToColor(kDefaultFg, 1.0f + 2.2f * std::exp(-d * d)));
+                        dc_->FillRectangle(D2D1::RectF(x, top, std::min(x + 2.0f, x1), top + 2.0f), brush_);
+                    }
+                });
+        }
+    }
+
+    // カーソル(ブロック): 範囲選択の背景のような色の矩形を、文字の上に加算合成で重ねる。
+    // 文字を反転させず、下の文字はそのまま透けて(明るくなって)見える。
+    // 明滅は、セルいっぱいの大きな矩形と、少し小さな矩形の交互。
+    // IME で文字を作るモード(ひらがななど)の間は、暖かい色にする。
+    // 変換中は、上で文字の後ろに描いたので、ここでは描かない
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+    float cursorW = (float)(visual.CursorCells() * kCellWidth);
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
-    if(visual.GhostAlpha() > 0.0f) {
+    if(!composing && visual.GhostAlpha() > 0.0f) {
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
-        brush_->SetColor(ToColor(kSelectionBg, cursorIntensity));
+        brush_->SetColor(ToColor(cursorColor, cursorIntensity));
         brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
         dc_->FillRectangle(D2D1::RectF(gx, gy, gx + kCellWidth, gy + cursorH), brush_);
     }
-    if(visual.CursorDrawn()) {
+    if(!composing && visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
         // 小さな矩形: 大きな矩形より左右 1px、上下 3px 内側
         float insetX = visual.CursorLarge() ? 0.0f : 1.0f, insetY = visual.CursorLarge() ? 0.0f : 3.0f;
-        brush_->SetColor(ToColor(kSelectionBg, cursorIntensity));
+        brush_->SetColor(ToColor(cursorColor, cursorIntensity));
         brush_->SetOpacity(1.0f);
         dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + cursorW - insetX, cy + cursorH - insetY),
                            brush_);

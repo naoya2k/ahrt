@@ -33,6 +33,7 @@ constexpr UINT WM_TERMINAL_EXIT = WM_APP + 2;   // 子プロセス(bash)が終�
 constexpr COLORREF kDefaultFg = RGB(238, 238, 238);
 constexpr COLORREF kDefaultBg = RGB(10, 10, 14);
 constexpr COLORREF kSelectionBg = RGB(38, 79, 120);   // 範囲選択の背景
+constexpr COLORREF kImeCursorColor = RGB(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル
 
 // 文字1つ1つに振られる識別子。0 = グリフなし(空白)
 using GlyphId = uint64_t;

@@ -3,6 +3,7 @@
 #include "../screen.h"
 #include "../vt_parser.h"
 #include "../animation.h"
+#include "../ime.h"
 #include <cstdio>
 #include <set>
 
@@ -348,6 +349,43 @@ int main() {
         bool animating = true;
         for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(t.screen, 4);
         CHECK(!animating && v.ParticleCount() == 0);
+    }
+
+    Test("IME の変換中の文字列: カーソルから並べ、右端を越える全角は次の行へ折り返す");
+    {
+        std::vector<int> index;
+        std::u32string s = Utf16ToCodepoints(L"あ\U0001F600い", &index);   // サロゲートペアを含む
+        CHECK(s.size() == 3 && s[1] == 0x1F600);
+        CHECK(index[0] == 0 && index[1] == 1 && index[2] == 1 && index[3] == 2 && index[4] == 3);
+
+        CompositionView c;
+        c.text = U"aあい";
+        c.active = true;
+        std::vector<CompositionCell> cells;
+        LayoutComposition(c, 6, 3, 10, cells);              // 10桁の画面の 6列目から
+        CHECK(cells.size() == 4);
+        CHECK(cells[0].col == 6 && cells[0].row == 3 && cells[0].cells == 1);
+        CHECK(cells[1].col == 7 && cells[1].cells == 2);     // あ: 7〜8列
+        CHECK(cells[2].col == 0 && cells[2].row == 4);       // い: 9列目からは入らないので次の行へ
+        CHECK(cells[3].col == 2 && cells[3].row == 4);       // 末尾(カーソル)
+
+        // 範囲 [0.5, 3.5) の切れ端: a の後ろ半分、あ の全部(3行目)、い の前半分(4行目)
+        std::vector<float> pieces;
+        ForEachCompositionPiece(cells, c.text.size(), 0.5f, 3.5f,
+            [&](float c0, float c1, int row, float s, float e) {
+                pieces.insert(pieces.end(), {c0, c1, (float)row, s, e});
+            });
+        CHECK(pieces.size() == 15);
+        CHECK(pieces[0] == 6.5f && pieces[1] == 7.0f && pieces[2] == 3);
+        CHECK(pieces[5] == 7.0f && pieces[6] == 9.0f && pieces[7] == 3);
+        CHECK(pieces[10] == 0.0f && pieces[11] == 0.5f && pieces[12] == 4 && pieces[14] == 3.5f);
+
+        // 押しのけ: 3行目8列の文字を 6 セルずらすと、4行目4列へ回る(10桁)
+        float col, row;
+        ShiftCell(8, 3, 6, 10, col, row);
+        CHECK(col == 4 && row == 4);
+        ShiftCell(2, 3, 1.5f, 10, col, row);
+        CHECK(col == 3.5f && row == 3);
     }
 
     Test("カーソル: 大きな矩形と小さな矩形を 700ms ごとに交互に出し、5回で止まる。全角の上では2セル");

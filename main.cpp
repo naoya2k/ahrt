@@ -4,6 +4,7 @@
 #include "unicode.h"
 #include "animation.h"
 #include "conpty.h"
+#include "ime.h"
 #include "renderer.h"
 #include "screen.h"
 #include "selection.h"
@@ -30,6 +31,9 @@ struct App {
     bool needsDraw = true;    // 描き直しが要る(WM_PAINT、選択の変化など)
     bool inSizeMove = false;  // 窓をドラッグで動かす・大きさを変えている最中
     LARGE_INTEGER lastTick{};
+    CompositionView ime;         // IME の変換中の文字列
+    CompositionView committed;   // 確定してシェルへ送った文字列(送り返されてくるまで描き続ける)
+    LARGE_INTEGER committedAt{};
     LARGE_INTEGER enterAt{};     // 最後に Enter を押した時刻(Enter の直後をゆっくりにする設定のため)
     LARGE_INTEGER frequency{};
     int packetsSinceTick = 0;   // 調査用: 前回の Tick から届いた ConPTY の出力の回数とバイト数
@@ -85,6 +89,11 @@ void Frame(bool waited) {
     g.lastTick = now;
     dt = std::clamp(dt, 0.0f, 12.0f);
     float realDt = dt;   // 速さの設定やスローで変わらない時間(カーソルの明滅)
+    // 確定した文字列が送り返されてこない(アプリが表示しない)ときは、0.2秒で描くのをやめる
+    if(g.committed.active && now.QuadPart - g.committedAt.QuadPart > g.frequency.QuadPart / 5) {
+        g.committed.Clear();
+        if(!g.ime.active) g.renderer.composition.Clear();
+    }
     // アニメーションの時間の進み方: 設定の速さに、ゆっくりにするキーを押している間はその速さを掛ける。
     // 「どのキーでも押している間は 1/2」(設定)と重なったら、遅いほうを使う(掛け合わせない)
     float speed = g.settings.animationSpeed / 100.0f;
@@ -107,7 +116,8 @@ void Frame(bool waited) {
         g.dirty = false;
     }
     g.renderer.Draw(g.screen, g.visual, g.selection);
-    g.needsDraw = false;
+    // 変換中の文字列の動き(押しのけ、下線、走る光)が続いている間は描き続ける
+    g.needsDraw = g.renderer.CompositionAnimating();
 }
 
 void FeedUtf8(const std::string& bytes) {
@@ -354,14 +364,135 @@ void ShowSettings(HWND hwnd) {
     OpenSettingsDialog(hwnd, &g.settings, hooks);
 }
 
-// IMEの変換中文字列と候補窓を、カーソルの位置へ出す(指定しないと画面左上に出る)
+// ---------------------------------------------------------------------------
+// IME(on-the-spot): 変換中の文字列を、IME の窓ではなく端末の画面の中(カーソルの位置)に描く
+// ---------------------------------------------------------------------------
+// 変換中の文字列の並べ始め(いまのカーソルのセル)
+void CompositionOrigin(int& col, int& row) {
+    col = g.screen.CursorX();
+    row = g.screen.CursorY() + g.screen.ViewOffset();
+}
+
+// 変換中の文字列の中で、候補の窓を出す位置(変換中の文節の先頭。無ければカーソル)のセル
+void CompositionAnchor(int& col, int& row) {
+    int c0, r0;
+    CompositionOrigin(c0, r0);
+    std::vector<CompositionCell> cells;
+    LayoutComposition(g.ime, c0, r0, g.screen.Columns(), cells);
+    size_t at = (size_t)std::clamp(g.ime.caret, 0, (int)g.ime.text.size());
+    for(size_t i = 0; i < g.ime.target.size(); ++i) {
+        if(g.ime.target[i]) { at = i; break; }
+    }
+    col = cells[at].col;
+    row = cells[at].row;
+}
+
+std::wstring ImmString(HIMC imc, DWORD kind) {
+    LONG bytes = ImmGetCompositionStringW(imc, kind, nullptr, 0);
+    if(bytes <= 0) return L"";
+    std::wstring s(bytes / sizeof(wchar_t), L'\0');
+    ImmGetCompositionStringW(imc, kind, s.data(), bytes);
+    return s;
+}
+
+// IME から変換中の文字列・文節・カーソルを読み、確定した文字列があればシェルへ送る
+void UpdateComposition(HWND hwnd, LPARAM flags) {
+    HIMC imc = ImmGetContext(hwnd);
+    if(!imc) return;
+    if(flags & GCS_RESULTSTR) {
+        std::u32string result = Utf16ToCodepoints(ImmString(imc, GCS_RESULTSTR));
+        std::string bytes;
+        for(char32_t cp : result) bytes += ToUtf8(cp);
+        // 確定: シェルへ送る。送り返されてきた文字が、ふつうの出現として(波と花火つきで)現れる。
+        // 送り返されてくるまでの一瞬に何も見えなくならないよう、確定した文字列をしばらく描き続ける
+        if(!bytes.empty()) {
+            WriteToShell(bytes);
+            g.committed = g.ime;
+            g.committed.text = result;
+            g.committed.target.assign(result.size(), 0);
+            g.committed.clauseStart.assign(result.size(), 0);
+            g.committed.caret = (int)result.size();
+            g.committed.active = true;
+            QueryPerformanceCounter(&g.committedAt);
+        }
+    }
+    if(flags & GCS_COMPSTR) {
+        std::wstring text16 = ImmString(imc, GCS_COMPSTR);
+        std::vector<int> index;
+        CompositionView next;
+        next.text = Utf16ToCodepoints(text16, &index);
+        next.active = !next.text.empty();
+        next.target.assign(next.text.size(), 0);
+        next.clauseStart.assign(next.text.size(), 0);
+        if(flags & GCS_COMPATTR) {
+            LONG n = ImmGetCompositionStringW(imc, GCS_COMPATTR, nullptr, 0);
+            std::vector<BYTE> attr(std::max<LONG>(0, n));
+            if(n > 0) ImmGetCompositionStringW(imc, GCS_COMPATTR, attr.data(), n);
+            for(size_t k = 0; k < attr.size() && k < text16.size(); ++k) {
+                if(attr[k] == ATTR_TARGET_CONVERTED || attr[k] == ATTR_TARGET_NOTCONVERTED)
+                    next.target[index[k]] = 1;
+            }
+        }
+        if(flags & GCS_COMPCLAUSE) {
+            LONG n = ImmGetCompositionStringW(imc, GCS_COMPCLAUSE, nullptr, 0);
+            std::vector<DWORD> clause(std::max<LONG>(0, n) / sizeof(DWORD));
+            if(n > 0) ImmGetCompositionStringW(imc, GCS_COMPCLAUSE, clause.data(), n);
+            for(DWORD offset : clause)
+                if(offset < text16.size()) next.clauseStart[index[offset]] = 1;
+        }
+        LONG caret16 = (flags & GCS_CURSORPOS) ? ImmGetCompositionStringW(imc, GCS_CURSORPOS, nullptr, 0)
+                                                : (LONG)text16.size();
+        next.caret = index[std::clamp<LONG>(caret16, 0, (LONG)text16.size())];
+
+        // 打った文字(文字列が伸び、カーソルの左に新しい文字が来た)から、入力と同じ火花を出す。
+        // 変換(Space)で文字列が入れ替わるときは出さない
+        if(next.text.size() > g.ime.text.size() && next.caret > 0 && next.caret <= (int)next.text.size() &&
+           next.text.compare(0, g.ime.text.size(), g.ime.text) == 0) {
+            int c0, r0;
+            CompositionOrigin(c0, r0);
+            std::vector<CompositionCell> cells;
+            LayoutComposition(next, c0, r0, g.screen.Columns(), cells);
+            const CompositionCell& c = cells[next.caret - 1];
+            g.visual.Spark(next.text[next.caret - 1], c.cells, (float)(c.col * kCellWidth),
+                           (float)(c.row * kCellHeight));
+        }
+        g.ime = next;
+    } else if(flags & GCS_RESULTSTR) {
+        g.ime.Clear();   // 確定だけで、変換中の文字列が残っていない
+    }
+    ImmReleaseContext(hwnd, imc);
+    g.renderer.composition = g.ime.active ? g.ime : g.committed;
+    g.visual.RestartCursorBlink();
+    g.dirty = true;
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+// IME のオン・オフ(ひらがななど、IME で文字を作るモードか)。カーソルの色を変える
+void UpdateImeOpen(HWND hwnd) {
+    bool on = false;
+    if(HIMC imc = ImmGetContext(hwnd)) {
+        DWORD conversion = 0, sentence = 0;
+        on = ImmGetOpenStatus(imc) && ImmGetConversionStatus(imc, &conversion, &sentence) &&
+             (conversion & IME_CMODE_NATIVE);
+        ImmReleaseContext(hwnd, imc);
+    }
+    if(on != g.renderer.imeOn) {
+        g.renderer.imeOn = on;
+        g.needsDraw = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+// IME の候補の窓を、変換中の文節の下へ出す(文字列の行を覆わないように)
 void PlaceImeWindows(HWND hwnd) {
     HIMC imc = ImmGetContext(hwnd);
     if(!imc) return;
 
-    int x = 0, y = 0;
-    g.visual.CursorPixel(x, y);
+    int col, row;
+    CompositionAnchor(col, row);
+    int x = col * kCellWidth, y = row * kCellHeight;
 
+    // IME によっては、候補の窓の位置を変換中の窓の位置から決めるので、こちらも合わせておく(窓は出さない)
     COMPOSITIONFORM composition{};
     composition.dwStyle = CFS_POINT;
     composition.ptCurrentPos = POINT{x, y};
@@ -369,8 +500,9 @@ void PlaceImeWindows(HWND hwnd) {
 
     CANDIDATEFORM candidate{};
     candidate.dwIndex = 0;
-    candidate.dwStyle = CFS_CANDIDATEPOS;
+    candidate.dwStyle = CFS_EXCLUDE;
     candidate.ptCurrentPos = POINT{x, y + kCellHeight};
+    candidate.rcArea = RECT{x, y, x + kCellWidth * 2, y + kCellHeight};
     ImmSetCandidateWindow(imc, &candidate);
 
     LOGFONTW font{};
@@ -423,6 +555,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         g.bytesSinceTick += packet->bytes.size();
         delete packet;
         g.dirty = true;   // 描画は次のフレームでまとめて反映する
+        // 確定した文字列は、シェルが送り返してきたら描くのをやめる(本物の文字が出現する)
+        if(g.committed.active) {
+            g.committed.Clear();
+            if(!g.ime.active) g.renderer.composition.Clear();
+        }
         return 0;
     }
 
@@ -592,13 +729,43 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     // IME: 既定の窓をそのまま使うが、位置だけカーソルに合わせる(break → DefWindowProc)
+    // IME(on-the-spot): 変換中の窓は出させず、変換中の文字列を自分で描く。
+    // WM_IME_STARTCOMPOSITION / WM_IME_COMPOSITION は DefWindowProc に渡さない
+    // (渡すと IME の窓が出て、確定した文字が WM_IME_CHAR → WM_CHAR でもう一度届く)
+    case WM_IME_SETCONTEXT:
+        lParam &= ~ISC_SHOWUICOMPOSITIONWINDOW;
+        UpdateImeOpen(hwnd);
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+
     case WM_IME_STARTCOMPOSITION:
-    case WM_IME_COMPOSITION:
+        if(g.screen.ViewOffset() > 0) {   // さかのぼって見ていたら、いまの画面へ戻る(入力の場所を見せる)
+            g.screen.ScrollViewToBottom();
+            g.selection.Clear();
+            g.dirty = true;
+        }
+        g.ime.Clear();
         PlaceImeWindows(hwnd);
-        break;
+        return 0;
+
+    case WM_IME_COMPOSITION:
+        UpdateComposition(hwnd, lParam);
+        PlaceImeWindows(hwnd);
+        return 0;
+
+    case WM_IME_ENDCOMPOSITION:
+        g.ime.Clear();
+        g.renderer.composition = g.committed;   // 確定した文字列は、送り返されてくるまで描き続ける
+        g.dirty = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
 
     case WM_IME_NOTIFY:
         if(wParam == IMN_OPENCANDIDATE || wParam == IMN_CHANGECANDIDATE) PlaceImeWindows(hwnd);
+        if(wParam == IMN_SETOPENSTATUS || wParam == IMN_SETCONVERSIONMODE) UpdateImeOpen(hwnd);
+        break;
+
+    case WM_SETFOCUS:
+        UpdateImeOpen(hwnd);
         break;
 
     case WM_DESTROY:
