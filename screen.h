@@ -39,11 +39,18 @@ public:
         rows = std::max(1, rows);
         if(columns == cols_ && rows == rows_) return;
 
+        viewOffset_ = 0;   // 大きさが変わったら、いまの画面を見せる
         int shift = std::max(0, cursorY_ - (rows - 1));   // 上へ捨てる行数(表示中の画面)
-        ResizeBuffer(cells_, wrapped_, columns, rows, shift);
         // 裏の画面: 代替画面に居るなら裏は主画面なので、保存したカーソル(戻り先)が残るように捨てる。
         // 主画面に居るなら裏は代替画面(使うときに消す)なので捨てない
         int otherShift = altActive_ ? std::max(0, saved_.y - (rows - 1)) : 0;
+        // 主画面の上から捨てる行は、スクロールバッファへ送る
+        if(altActive_) {
+            for(int y = 0; y < otherShift; ++y) PushHistory(otherCells_, otherWrapped_, y);
+        } else {
+            for(int y = 0; y < shift; ++y) PushHistory(cells_, wrapped_, y);
+        }
+        ResizeBuffer(cells_, wrapped_, columns, rows, shift);
         ResizeBuffer(otherCells_, otherWrapped_, columns, rows, otherShift);
 
         cols_ = columns;
@@ -83,6 +90,7 @@ public:
     // 代替画面のセルは新しい GlyphId を持つので、切り替えると主画面の文字は消え、代替画面の文字が出現する
     void SetAlternateScreen(int mode, bool on) {
         if(on == altActive_) return;
+        viewOffset_ = 0;   // 画面が入れ替わるので、さかのぼって見ていてもいまの画面へ戻す
         if(on) {
             if(mode == 1049) SaveCursor();
             SwapBuffers();
@@ -184,11 +192,37 @@ public:
         } else if(mode == 1) {
             for(int y = 0; y < cursorY_; ++y) ClearLine(y);
             EraseLine(1);
-        } else if(mode == 2 || mode == 3) {
+        } else if(mode == 2) {
             for(int y = 0; y < rows_; ++y) ClearLine(y);
             cursorX_ = 0;
             cursorY_ = 0;
+        } else if(mode == 3) {   // スクロールバッファだけを消す(xterm と同じ。画面はそのまま)
+            ClearHistory();
         }
+    }
+
+    // 端末を初期状態に戻す(RIS、ESC c。設定画面の「端末のリセット」)。
+    // 画面・スクロールバッファ・色・モードを消す。大きさと、振った GlyphId の通し番号は残す
+    void Reset() {
+        viewOffset_ = 0;
+        if(altActive_) SwapBuffers();
+        ClearAll();
+        std::fill(otherCells_.begin(), otherCells_.end(), TerminalCell{});
+        std::fill(otherWrapped_.begin(), otherWrapped_.end(), 0);
+        history_.clear();
+        saved_ = SavedCursor{};
+        cursorX_ = cursorY_ = 0;
+        scrollTop_ = 0;
+        scrollBottom_ = rows_ - 1;
+        wrapPending_ = false;
+        cursorVisible_ = true;
+        bracketedPaste_ = false;
+        screenReverseSeen_ = false;
+        mouseTracking_ = 0;
+        mouseSgr_ = false;
+        alternateScroll_ = true;
+        appCursorKeys_ = false;
+        ResetColors();
     }
 
     void EraseLine(int mode) {
@@ -324,11 +358,70 @@ public:
         }
     }
 
-    const TerminalCell& CellAt(int x, int y) const { return cells_[y * cols_ + x]; }
+    // 見えているセル。スクロールバッファをさかのぼって見ているときは、上の viewOffset_ 行が
+    // スクロールバッファの行になり、画面の行はその分だけ下にずれる(下へはみ出す行は見えない)。
+    // 表示側(Visual層・描画・範囲選択)はこれだけを見るので、さかのぼって見ているかを気にしなくてよい
+    const TerminalCell& CellAt(int x, int y) const {
+        int r = y - viewOffset_;
+        if(r >= 0) return cells_[r * cols_ + x];
+        static const TerminalCell blank{};
+        const HistoryLine& line = history_[history_.size() + r];
+        if(x >= (int)line.cells.size()) return blank;
+        // 今より広かったときの行: 右端で切れる全角は見せない
+        if(x == cols_ - 1 && line.cells[x].width == 2) return blank;
+        return line.cells[x];
+    }
+    // カーソルの位置(画面の中の位置。さかのぼって見ているかにかかわらない)
     int CursorX() const { return cursorX_; }
     int CursorY() const { return cursorY_; }
-    // 行が自動折り返しで次の行へ続いているか
-    bool RowWrapped(int y) const { return wrapped_[y] != 0; }
+    // 行が自動折り返しで次の行へ続いているか(見えている行で数える)
+    bool RowWrapped(int y) const {
+        int r = y - viewOffset_;
+        if(r >= 0) return wrapped_[r] != 0;
+        return history_[history_.size() + r].wrapped != 0;
+    }
+
+    // スクロールバッファ: 主画面の(全体の)スクロールで上から押し出された行。代替画面には無い
+    int HistorySize() const { return (int)history_.size(); }
+    // さかのぼって見ている行数(0 = いまの画面を見ている)
+    int ViewOffset() const { return viewOffset_; }
+    // さかのぼって見る位置を lines 行動かす(正 = 過去へ)。動いたら、表示側が行を滑らせるよう
+    // 画面全体のスクロールとして記録する(過去へ動くと、中身は下へずれる)。動いた行数を返す
+    int ScrollView(int lines) {
+        if(altActive_) return 0;
+        int next = std::clamp(viewOffset_ + lines, 0, (int)history_.size());
+        int moved = next - viewOffset_;
+        if(moved == 0) return 0;
+        viewOffset_ = next;
+        PushScrollEvent({0, rows_ - 1, moved});
+        return moved;
+    }
+    void ScrollViewToBottom() { ScrollView(-viewOffset_); }
+    void ClearHistory() {
+        ScrollViewToBottom();
+        history_.clear();
+    }
+    void SetHistoryLimit(int lines) {
+        historyLimit_ = std::max(0, lines);
+        while((int)history_.size() > historyLimit_) history_.pop_front();
+        viewOffset_ = std::min(viewOffset_, (int)history_.size());
+    }
+
+    // マウスの報告(CSI ? 9 / 1000 / 1002 / 1003 h)。0 = 報告しない
+    int MouseTracking() const { return mouseTracking_; }
+    void SetMouseTracking(int mode, bool on) {
+        if(on) mouseTracking_ = mode;
+        else if(mouseTracking_ == mode) mouseTracking_ = 0;
+    }
+    // マウスの報告を SGR 形式(CSI < b;x;y M)で送る(CSI ? 1006 h)
+    bool MouseSgr() const { return mouseSgr_; }
+    void SetMouseSgr(bool on) { mouseSgr_ = on; }
+    // 代替画面でホイールを上下の矢印キーとして送る(CSI ? 1007 h/l。mintty と同じく既定で有効)
+    bool AlternateScroll() const { return alternateScroll_; }
+    void SetAlternateScroll(bool on) { alternateScroll_ = on; }
+    // カーソルキーをアプリケーションモード(ESC O A)で送る(DECCKM、CSI ? 1 h)
+    bool AppCursorKeys() const { return appCursorKeys_; }
+    void SetAppCursorKeys(bool on) { appCursorKeys_ = on; }
     // bash等が要求したブラケットペースト(CSI ? 2004 h)
     bool BracketedPaste() const { return bracketedPaste_; }
     void SetBracketedPaste(bool on) { bracketedPaste_ = on; }
@@ -382,6 +475,19 @@ private:
 
     void ScrollRegionUp(int count) {
         count = std::clamp(count, 1, scrollBottom_ - scrollTop_ + 1);
+        // 主画面の全体のスクロールなら、押し出される行をスクロールバッファへ送る
+        // (emacs のように範囲を区切ったスクロールでは送らない。モードラインなどが混ざるため)
+        if(!altActive_ && scrollTop_ == 0 && scrollBottom_ == rows_ - 1 && historyLimit_ > 0) {
+            bool anchored = viewOffset_ > 0;
+            for(int y = 0; y < count; ++y) PushHistory(cells_, wrapped_, y);
+            // さかのぼって見ているなら、見ている位置は同じ行に留まる(viewOffset_ が増えた)ので、
+            // 見えている中身は動かない。スクロールとして記録しない
+            if(anchored) {
+                for(int y = 0; y <= scrollBottom_ - count; ++y) CopyLine(y + count, y);
+                for(int y = scrollBottom_ - count + 1; y <= scrollBottom_; ++y) ClearLine(y);
+                return;
+            }
+        }
         RecordScroll(scrollTop_, scrollBottom_, -count);
 
         for(int y = scrollTop_; y <= scrollBottom_ - count; ++y)
@@ -393,12 +499,36 @@ private:
 
     // スクロールを記録する(まとめるのは表示側で行う。表示側が読んだ後の記録を書き換えないため)。
     // 古い記録は捨てる。1回の更新でそれより多くスクロールしても、表示側は範囲の高さで頭打ちにするので困らない
+    // さかのぼって見ているときは、画面の行は viewOffset_ 行下に見えているので、見えている行に直して記録する
+    // (下へはみ出す部分は見えないので切る)
     void RecordScroll(int top, int bottom, int delta) {
-        scrolls_.push_back({top, bottom, delta});
+        top += viewOffset_;
+        bottom += viewOffset_;
+        if(top >= rows_) return;
+        bottom = std::min(bottom, rows_ - 1);
+        PushScrollEvent({top, bottom, delta});
+    }
+
+    void PushScrollEvent(const ScrollEvent& e) {
+        scrolls_.push_back(e);
         if(scrolls_.size() > 4096) {
             scrolls_.erase(scrolls_.begin(), scrolls_.begin() + 2048);
             scrollBase_ += 2048;
         }
+    }
+
+    // 格子 cells の行 row をスクロールバッファの末尾へ足す。古い行は上限を超えたら捨てる。
+    // さかのぼって見ているなら、同じ行を見続けるよう、見ている位置も1行過去へずらす
+    void PushHistory(const std::vector<TerminalCell>& cells, const std::vector<uint8_t>& wrapped, int row) {
+        if(historyLimit_ <= 0) return;
+        int width = (int)cells.size() / std::max<int>(1, (int)wrapped.size());
+        HistoryLine line;
+        line.cells.assign(cells.begin() + row * width, cells.begin() + (row + 1) * width);
+        line.wrapped = wrapped[row];
+        history_.push_back(std::move(line));
+        if(viewOffset_ > 0) ++viewOffset_;
+        while((int)history_.size() > historyLimit_) history_.pop_front();
+        viewOffset_ = std::min(viewOffset_, (int)history_.size());
     }
 
     void CopyLine(int source, int destination) {
@@ -569,8 +699,20 @@ private:
         bool wrapPending = false;
     };
 
+    struct HistoryLine {
+        std::vector<TerminalCell> cells;   // 押し出されたときの桁数のまま
+        uint8_t wrapped = 0;
+    };
+
     int cols_;
     int rows_;
+    std::deque<HistoryLine> history_;   // スクロールバッファ(古い順)
+    int historyLimit_ = 10000;
+    int viewOffset_ = 0;                // さかのぼって見ている行数
+    int mouseTracking_ = 0;
+    bool mouseSgr_ = false;
+    bool alternateScroll_ = true;
+    bool appCursorKeys_ = false;
     std::vector<TerminalCell> cells_;          // 表示中の画面
     std::vector<uint8_t> wrapped_;
     std::vector<TerminalCell> otherCells_;     // 表示していない方の画面(主画面 or 代替画面)

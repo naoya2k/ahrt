@@ -70,6 +70,9 @@ public:
     float flareHaloWidth = 0.45f;   // ハローの輪の半径(UV)
     float flareChroma = 1.5f;       // 色収差(RGB をずらす量。1/8 に縮小した絵の画素数)
 
+    // カーソルの明るさ(HDR の倍率。1 を超えるとブルームで光る。設定画面で変える)
+    float cursorIntensity = 1.0f;
+
     // 直前の Draw の集計。調査用(VTTERM_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
     double lastEndDrawMs = 0;       // そのうち Direct2D の EndDraw から Present まで(GPU への送り出し)

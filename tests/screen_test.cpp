@@ -350,6 +350,38 @@ int main() {
         CHECK(!animating && v.ParticleCount() == 0);
     }
 
+    Test("花火: 同じ所では 1/15 秒(16tick)に1回まで(流れ続ける出力の左端、同じセルの打ち直し)");
+    {
+        Term t;
+        VisualTerminal v;
+        t.Feed("a");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 1);
+        t.Feed("\bb");                  // 同じセルに打ち直す(a は消え、b が出る)
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 0 && v.stats.fireworksSuppressed >= 1);
+        t.Feed("c");                    // 隣のセルなら出る
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 1);
+        v.Tick(t.screen, 16);           // 時間が過ぎれば、同じ所でもまた出る
+        t.Feed("\bd");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks >= 1);
+
+        // 流れ続ける出力: 毎回、最下行の左端から出ようとするが、16tick に1回まで
+        Term u;
+        VisualTerminal w;
+        for(int i = 0; i < kRows; ++i) u.Feed("\r\n");
+        int fired = 0;
+        for(int i = 0; i < 12; ++i) {   // 4tick ごとに2行ずつ出る(48tick)
+            u.Feed(std::string(40, 'x') + "\r\n" + std::string(40, 'y') + "\r\n");
+            w.Tick(u.screen, 4);
+            fired += w.stats.fireworks;
+        }
+        // 左端は 48tick で 3回まで、右端も同じ。両端合わせて 6回まで(制限しなければ 24回)
+        CHECK(fired <= 6 && fired >= 2);
+    }
+
     Test("影のカーソル: 落ち着かずに動き続ける間は出て、一瞬の移動では出ず、落ち着いたら消える");
     {
         Term t;
@@ -718,6 +750,93 @@ int main() {
         for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(u.screen, 4);
         CHECK(!animating && v.Find(top) == nullptr);          // 流れ去り終えたら捨てる
         CHECK(!v.Find(u.At(0, kRows - 1).id)->clipped);         // 滑り込み終えたら切り抜きを外す
+    }
+
+    Test("スクロールバッファ: 押し出された行が残り、さかのぼって見られる");
+    {
+        Term t;
+        for(int i = 0; i < kRows + 4; ++i) t.Feed("line" + std::to_string(i) + "\r\n");
+        // 最下行(空)にカーソル。line0〜line4 が押し出された
+        CHECK(t.screen.HistorySize() == 5);
+        CHECK(t.At(4, 0).ch == U'5');                       // いまの最上行は line5
+        GlyphId line5 = t.At(0, 0).id;
+        uint64_t before = t.screen.ScrollCount();
+        CHECK(t.screen.ScrollView(3) == 3);                 // 3行さかのぼる
+        CHECK(t.screen.ViewOffset() == 3);
+        CHECK(t.At(4, 0).ch == U'2' && t.At(4, 3).ch == U'5');   // 上3行はスクロールバッファ、画面は3行下に
+        CHECK(t.At(0, 3).id == line5);                      // 画面の文字は同じ ID のまま
+        std::vector<ScrollEvent> events;
+        t.screen.ScrollsSince(before, events);              // 画面全体が3行下へずれた、と記録する
+        CHECK(events.size() == 1 && events[0].top == 0 && events[0].bottom == kRows - 1 && events[0].delta == 3);
+        CHECK(t.screen.ScrollView(100) == 2 && t.screen.ViewOffset() == 5);   // いちばん古い行で止まる
+        CHECK(t.screen.CursorY() == kRows - 1);             // カーソルは画面の中の位置のまま
+
+        // さかのぼって見ている間に出力が来ても、見ている行は動かない(記録もしない)
+        t.screen.ScrollView(-2);                            // 3行さかのぼった所
+        before = t.screen.ScrollCount();
+        t.Feed("more1\r\nmore2\r\n");
+        CHECK(t.screen.HistorySize() == 7 && t.screen.ViewOffset() == 5);
+        CHECK(t.At(4, 0).ch == U'2' && t.At(0, 3).id == line5);
+        CHECK(t.screen.ScrollCount() == before);
+        t.screen.ScrollViewToBottom();
+        CHECK(t.screen.ViewOffset() == 0 && t.At(0, kRows - 3).ch == U'm');
+
+        // 範囲を区切ったスクロール(emacs など)と、代替画面では残さない
+        Term u;
+        u.Feed("\x1b[1;10r\x1b[10;1H");
+        for(int i = 0; i < 5; ++i) u.Feed("x\r\n");
+        CHECK(u.screen.HistorySize() == 0);
+        u.Feed("\x1b[r\x1b[?1049h");
+        for(int i = 0; i < kRows + 3; ++i) u.Feed("alt\r\n");
+        CHECK(u.screen.HistorySize() == 0 && u.screen.ScrollView(1) == 0);
+
+        // ED 3 はスクロールバッファだけを消す。RIS(ESC c)はすべてを初期状態に戻す
+        t.screen.ScrollView(2);
+        t.Feed("\x1b[3J");
+        CHECK(t.screen.HistorySize() == 0 && t.screen.ViewOffset() == 0 && t.At(0, 0).ch == U'l');
+        t.Feed("\x1b[?1000h\x1b[?1006h\x1b[?1h\x1b[?1007l");
+        CHECK(t.screen.MouseTracking() == 1000 && t.screen.MouseSgr() && t.screen.AppCursorKeys() &&
+              !t.screen.AlternateScroll());
+        t.Feed("\x1b[?1003h");
+        CHECK(t.screen.MouseTracking() == 1003);
+        t.Feed("\x1b[?1000l");                              // 別のモードを切っても、いまのモードは残る
+        CHECK(t.screen.MouseTracking() == 1003);
+        t.Feed("\x1b" "c");
+        CHECK(t.screen.MouseTracking() == 0 && !t.screen.MouseSgr() && !t.screen.AppCursorKeys() &&
+              t.screen.AlternateScroll() && t.At(0, 0).id == 0 && t.screen.CursorY() == 0);
+
+        // リサイズで行が減るとき、上から捨てる行はスクロールバッファへ
+        Term r;
+        for(int i = 0; i < 10; ++i) r.Feed("row" + std::to_string(i) + "\r\n");
+        r.screen.Resize(kColumns, 5);
+        CHECK(r.screen.HistorySize() == 6 && r.At(3, 0).ch == U'6');
+    }
+
+    Test("スクロールバッファ: さかのぼると、戻ってくる行は外から滑り込み、去る行は外へ流れる");
+    {
+        Term t;
+        VisualTerminal v;
+        for(int i = 0; i < kRows + 4; ++i) t.Feed("line" + std::to_string(i) + "\r\n");
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        GlyphId bottomRow = t.At(0, kRows - 2).id;          // 最後の行(line35)
+        t.screen.ScrollView(2);
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.scrollDelta == 2 && v.stats.written == 0 && v.stats.vanished == 0);
+        CHECK(v.stats.revealed == 2 * 5);                   // 戻ってきた2行(line3, line4)は再表示
+        const VisualGlyph* in = v.Find(t.At(0, 0).id);
+        CHECK(in && in->born == AnimKind::Reveal && in->clipped && in->Anim(AnimKind::Move).active &&
+              in->Anim(AnimKind::Move).fromY == -2 * kCellHeight);   // 上(範囲の外)から滑り込む
+        const VisualGlyph* out = v.Find(bottomRow);
+        CHECK(out && out->exiting);                         // 下へ流れ去る
+        CHECK(v.stats.fireworks == 0 && v.stats.vanishFireworks == 0);
+        // 流れ去る途中で戻しても、消えずに戻ってくる
+        t.screen.ScrollViewToBottom();
+        v.Tick(t.screen, 4);
+        out = v.Find(bottomRow);
+        CHECK(out && !out->exiting);
+        bool animating = true;
+        for(int i = 0; i < 600 && animating; ++i) animating = v.Tick(t.screen, 4);
+        CHECK(!animating && v.Find(bottomRow) != nullptr);
     }
 
     Test("スクロールの推定: 書き直しで送られたスクロール(emacs のページ送り)も、滑らせて流す");

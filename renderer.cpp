@@ -612,10 +612,23 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
+    // スクロールバッファをさかのぼって見ている間は、右端に細いつまみで、全体の中の見ている位置を出す
+    if(screen.ViewOffset() > 0) {
+        float total = (float)(screen.HistorySize() + screen.Rows());
+        float h = (float)height_;
+        float top = h * (screen.HistorySize() - screen.ViewOffset()) / total;
+        float bottom = top + std::max(8.0f, h * screen.Rows() / total);
+        brush_->SetColor(ToColor(RGB(150, 170, 220)));
+        brush_->SetOpacity(0.15f);
+        dc_->FillRectangle(D2D1::RectF((float)width_ - 5, 0, (float)width_, h), brush_);
+        brush_->SetOpacity(0.7f);
+        dc_->FillRectangle(D2D1::RectF((float)width_ - 5, top, (float)width_, std::min(h, bottom)), brush_);
+    }
+
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
     if(visual.GhostAlpha() > 0.0f) {
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
-        brush_->SetColor(ToColor(RGB(220, 220, 240)));
+        brush_->SetColor(ToColor(RGB(220, 220, 240), cursorIntensity));
         brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
         dc_->FillRectangle(D2D1::RectF(gx, gy + 2, gx + 2, gy + kCellHeight - 2), brush_);
     }
@@ -623,7 +636,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     // カーソル(ビーム)
     if(visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
-        brush_->SetColor(ToColor(RGB(220, 220, 240)));
+        brush_->SetColor(ToColor(RGB(220, 220, 240), cursorIntensity));
         brush_->SetOpacity(1.0f);
         dc_->FillRectangle(D2D1::RectF(cx, cy + 2, cx + 2, cy + kCellHeight - 2), brush_);
     }

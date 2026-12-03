@@ -336,6 +336,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     for(auto& kv : glyphs_) kv.second.seen = false;
     stats = TickStats{};
     ++tickCount_;
+    clock_ += dt;
     pageHintAge_ += dt;
     if(pageHintAge_ >= 120.0f) pageHint_ = 0;   // ページ送りの手がかりは 0.5秒で切れる
 
@@ -343,6 +344,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     // 初めて見るIDのうち、前回の Tick 以降に振られたものは「新しく書かれた」文字、
     // それより古いものは「前からあって、また見えた」文字(代替画面からの復帰など)
     std::vector<GlyphId> written;       // 新しく書かれた文字(種別は全部を数えてから決める)
+    std::vector<GlyphId> revealed;      // 前からあって、また見えた文字(スクロールバッファから戻った行など)
     int writtenRows = 0, lastRow = -1;
     for(int y = 0; y < screen.Rows(); ++y) {
         for(int x = 0; x < screen.Columns(); ++x) {
@@ -360,6 +362,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
                     g.born = AnimKind::Reveal;
                     g.bornTick = tickCount_;
                     ++stats.revealed;
+                    revealed.push_back(cell.id);
                 } else {
                     written.push_back(cell.id);
                     if(y != lastRow) { ++writtenRows; lastRow = y; }
@@ -373,6 +376,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
                 float fromY = g.y + now.offsetY - py;
                 g.x = px;
                 g.y = py;
+                g.exiting = false;   // 範囲の外へ流れ去る途中で、また見えた(スクロールバッファを行き来したとき)
                 StartAnim(g, AnimKind::Move, config, fromX, fromY);
                 ++stats.moved;
             }
@@ -829,12 +833,28 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             break;
         }
     }
+    // また見えた文字も、スクロールで空いた所なら外から滑り込ませる(スクロールバッファをさかのぼるとき、
+    // 戻ってくる行)。推定したスクロールの範囲の文字は、shiftInferredRows がもう滑らせている
+    for(GlyphId id : revealed) {
+        VisualGlyph& g = glyphs_[id];
+        int row = (int)std::lround(g.y / kCellHeight);
+        for(const ScrollRegion& r : scrollRegions) {
+            if(r.inferred || r.delta == 0 || !inEnteringBand(r, row)) continue;
+            if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)kCellHeight)) {
+                g.clipped = true;
+                g.clipTop = (float)(r.top * kCellHeight);
+                g.clipBottom = (float)((r.bottom + 1) * kCellHeight);
+                ++stats.scrolledIn;
+            }
+            break;
+        }
+    }
     stats.written = (int)written.size();
     stats.writtenRows = writtenRows;
     if(!written.empty()) stats.appear = appear;
 
     // 同じ文字の並びの中での挿入・削除を、カーソルの位置で起きたように見せる
-    if(config.runEditAtCursor) {
+    if(config.runEditAtCursor && screen.ViewOffset() == 0) {   // さかのぼって見ている間は、カーソルの行がずれている
         ShiftRunInsert(screen, written);
         ShiftRunDelete(screen);
     }
@@ -985,16 +1005,19 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
             }
         }
         vanishBurst_ = SpawnFirework(last.ch, last.cells, last.x, last.y);
-        ++stats.vanishFireworks;
+        if(vanishBurst_ != 0) ++stats.vanishFireworks;
         animating = true;
     }
 
-    // カーソル: 表示中の位置だけを見て、同じ位置に落ち着いたら目標にする
-    if(screen.CursorVisible()) {
+    // カーソル: 表示中の位置だけを見て、同じ位置に落ち着いたら目標にする。
+    // スクロールバッファをさかのぼって見ている間は、カーソルの行は下にずれて見え、窓の外なら見せない
+    int cursorRow = screen.CursorY() + screen.ViewOffset();
+    bool cursorShown = screen.CursorVisible() && cursorRow < screen.Rows();
+    if(cursorShown) {
         hidden_ = 0;
-        if(screen.CursorX() != candCol_ || screen.CursorY() != candRow_) {
+        if(screen.CursorX() != candCol_ || cursorRow != candRow_) {
             candCol_ = screen.CursorX();
-            candRow_ = screen.CursorY();
+            candRow_ = cursorRow;
             candAge_ = 0;
         } else {
             candAge_ += dt;
@@ -1012,7 +1035,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
         hidden_ += dt;   // 非表示の間は目標を動かさない
         if(hidden_ < config.cursorHideGraceTicks) animating = true;
     }
-    cursorDrawn_ = screen.CursorVisible() || hidden_ < config.cursorHideGraceTicks;
+    cursorDrawn_ = cursorShown || hidden_ < config.cursorHideGraceTicks;
 
     // カーソルも滑らかに追従(dt に依存しない指数減衰: 4tickあたり config.follow)
     float cx = (float)(targetCol_ * kCellWidth);
@@ -1056,7 +1079,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     // 矢印キーの押しっぱなしのように動き続けると、本物のカーソルは落ち着かず止まって見えるため。
     // ConPTY が更新の途中で一瞬だけ置く位置(1回の更新だけ)には出さない。
     // 2回以上続けて落ち着いた位置から離れていたら出し、落ち着いたら薄れて消える
-    bool away = screen.CursorVisible() && (candCol_ != targetCol_ || candRow_ != targetRow_);
+    bool away = cursorShown && (candCol_ != targetCol_ || candRow_ != targetRow_);
     awayUpdates_ = away ? awayUpdates_ + 1 : 0;
     const float ghostOpacity = 0.55f;
     if(awayUpdates_ >= 2) {
@@ -1109,10 +1132,29 @@ float VisualTerminal::Random() {
 }
 
 // 文字の中心から、火花を放射状に飛ばす。色は花火ごとに1つの色相を選び、少しずつばらつかせる
+// 同じ所で続けて発火すると、白い玉が重なってまぶしくなる(流れ続ける出力では、新しい行がいつも最下行の
+// 左端に書かれるので、複数行の出現の花火が毎回同じ所から出る。同じセルの打ち直しも同じ)。
+// そこで、前の花火から kFireworkCooldown tick 以内に、同じ所(kFireworkSpacing px 以内)で出る花火は出さない(0 を返す)
 uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y) {
+    const float kFireworkCooldown = 16.0f;                    // 1/15 秒
+    const float kFireworkSpacing = kCellWidth * 0.75f;        // 同じセル(隣のセルの文字は速く打っても出す)
     float cx = cells * kCellWidth * 0.5f, cy = kCellHeight * 0.5f;
     if(glyphCenter) glyphCenter(ch, cells, cx, cy);
     float x0 = x + cx, y0 = y + cy;
+    for(size_t i = 0; i < recentFires_.size();) {
+        if(clock_ - recentFires_[i].t >= kFireworkCooldown) {
+            recentFires_[i] = recentFires_.back();
+            recentFires_.pop_back();
+            continue;
+        }
+        float dx = recentFires_[i].x - x0, dy = recentFires_[i].y - y0;
+        if(dx * dx + dy * dy < kFireworkSpacing * kFireworkSpacing) {
+            ++stats.fireworksSuppressed;
+            return 0;
+        }
+        ++i;
+    }
+    recentFires_.push_back({x0, y0, clock_});
     uint32_t burst = nextBurst_++;
 
     const int count = 28;
@@ -1167,7 +1209,7 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。
 // 空気抵抗(速さが 1tick ごとに drag の割合で減る)と、少しの重力で落ちる。
 // はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
-static ParticleDraw ParticleAt(const Particle& p) {
+static ParticleDraw ParticleAt(const Particle& p, float flash) {
     const float drag = 0.035f;      // 1tick あたりの減速
     const float gravity = 0.004f;   // px/tick²
     float t = p.t;
@@ -1180,15 +1222,17 @@ static ParticleDraw ParticleAt(const Particle& p) {
     d.radius = p.size * (1.0f - 0.6f * life);
     d.alpha = std::pow(1.0f - life, 1.5f);
     float hot = std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);  // 最初の 12tick(50ms)は白から色へ
+    // HDR: 火花はふつう 1.8 倍の明るさで光る。生まれた直後の白く熱い玉は、明るさ 1.2 × flash から
+    // ふつうの明るさへ移っていく(flash は設定の倍率。設定の既定 100% で 0.3。0 なら暗い所から明るくなる)
     d.color = Lerp(p.color, RGB(255, 255, 255), hot);
-    d.intensity = p.glow * (1.8f + 3.0f * hot);   // HDR: 火花は明るく(白く熱い間はさらに)光る
+    d.intensity = p.glow * (1.8f + (1.2f * flash - 1.8f) * hot);
     return d;
 }
 
 void VisualTerminal::CollectParticles(std::vector<ParticleDraw>& out) const {
     out.clear();
     out.reserve(particles_.size());
-    for(const Particle& p : particles_) out.push_back(ParticleAt(p));
+    for(const Particle& p : particles_) out.push_back(ParticleAt(p, config.sparkFlash));
 }
 
 void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {

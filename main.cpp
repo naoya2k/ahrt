@@ -7,7 +7,11 @@
 #include "renderer.h"
 #include "screen.h"
 #include "selection.h"
+#include "settings.h"
+#include "settings_dialog.h"
 #include "vt_parser.h"
+
+constexpr UINT kSysCommandSettings = 0x0010;   // システムメニューの「設定」(下位4ビットは使えない)
 
 
 struct App {
@@ -18,7 +22,10 @@ struct App {
     VisualTerminal visual;
     Selection selection;
     Utf8Decoder utf8;
+    AppSettings settings;
+    float timeScale = 1.0f;      // アニメーションの時間の進み方(設定の速さ × ゆっくりにするキー。なめらかに変わる)
     wchar_t highSurrogate = 0;   // WM_CHARで届いたサロゲートペアの前半
+    int wheelRemainder = 0;      // ホイールの、まだ1段に満たない回転
     bool dirty = true;        // 画面内容が変わった(Tickが必要)
     bool animating = false;   // アニメーション継続中
     bool needsDraw = true;    // 描き直しが要る(WM_PAINT、選択の変化など)
@@ -56,12 +63,12 @@ void LogTick(float dt) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // draw / glyphs は直前に描いたフレームのもの(EndDraw の垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
         now.QuadPart * 1000.0 / g.frequency.QuadPart, dt, g.packetsSinceTick, g.bytesSinceTick,
         s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
         s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
         s.scrolledOut, s.scrolledIn,
-        s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.vanishFireworks,
+        s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,
         g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
     fflush(log);
 }
@@ -75,10 +82,16 @@ void Frame(bool waited) {
     QueryPerformanceCounter(&now);
     // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
     float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / g.frequency.QuadPart);
-    // アニメを意図的に10倍遅くしたいときはこっち
-    // float dt = (float)((now.QuadPart - g.lastTick.QuadPart) * kTicksPerSecond / 10 / g.frequency.QuadPart);
     g.lastTick = now;
     dt = std::clamp(dt, 0.0f, 12.0f);
+    // アニメーションの時間の進み方: 設定の速さに、ゆっくりにするキーを押している間はその速さを掛ける。
+    // キーを押した・離したときは、実時間で約 1/20 秒かけてなめらかに切り替える(急に止まって見えないように)。
+    // アニメーションが止まっているときは、すぐに目標の速さにする
+    float target = g.settings.animationSpeed / 100.0f;
+    if(g.settings.SlowKeyDown()) target *= g.settings.slowSpeed / 100.0f;
+    if(g.animating) g.timeScale += (target - g.timeScale) * (1.0f - std::exp(-dt / 12.0f));
+    else g.timeScale = target;
+    dt *= g.timeScale;
     if(g.dirty || g.animating) {
         g.animating = g.visual.Tick(g.screen, dt);
         LogTick(dt);
@@ -124,17 +137,41 @@ char32_t ReceiveChar(wchar_t unit) {
     return unit;
 }
 
+// スクロールバッファをさかのぼって見る位置を動かす(正 = 過去へ)
+void ScrollViewBy(HWND hwnd, int lines) {
+    if(g.screen.ScrollView(lines) == 0) return;
+    g.selection.Clear();   // 選択は見えているセルの座標なので、見る位置が動くと意味を失う
+    g.dirty = true;
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+// キー入力をシェルへ送る。さかのぼって見ていたら、いまの画面へ戻る
+void WriteToShell(const std::string& bytes) {
+    if(g.screen.ViewOffset() > 0) {
+        g.screen.ScrollViewToBottom();
+        g.selection.Clear();
+        g.dirty = true;
+    }
+    g.conpty.Write(bytes);
+}
+
+// 上下左右の矢印キー(dir は 'A' 'B' 'C' 'D')。アプリケーションモード(CSI ? 1 h)なら ESC O A の形
+std::string ArrowKey(char dir) {
+    return std::string(g.screen.AppCursorKeys() ? "\x1bO" : "\x1b[") + dir;
+}
+
 // 特殊キーをシェルへ送る。送ったら true
 bool SendSpecialKey(WPARAM key) {
+    std::string arrow;
     const char* bytes = nullptr;
     switch(key) {
     case VK_RETURN: bytes = "\r"; break;
     case VK_BACK: bytes = "\x7f"; break;
     case VK_TAB: bytes = "\t"; break;
-    case VK_UP: bytes = "\x1b[A"; break;
-    case VK_DOWN: bytes = "\x1b[B"; break;
-    case VK_RIGHT: bytes = "\x1b[C"; break;
-    case VK_LEFT: bytes = "\x1b[D"; break;
+    case VK_UP: arrow = ArrowKey('A'); bytes = arrow.c_str(); break;
+    case VK_DOWN: arrow = ArrowKey('B'); bytes = arrow.c_str(); break;
+    case VK_RIGHT: arrow = ArrowKey('C'); bytes = arrow.c_str(); break;
+    case VK_LEFT: arrow = ArrowKey('D'); bytes = arrow.c_str(); break;
     case VK_HOME: bytes = "\x1b[H"; break;
     case VK_END: bytes = "\x1b[F"; break;
     case VK_DELETE: bytes = "\x1b[3~"; break;
@@ -144,8 +181,44 @@ bool SendSpecialKey(WPARAM key) {
     case VK_INSERT: bytes = "\x1b[2~"; break;
     default: return false;
     }
-    g.conpty.Write(bytes);
+    WriteToShell(bytes);
     return true;
+}
+
+// マウスホイール。notches は回した段数(正 = 奥へ = 上へ)。3つのモードがある:
+//   1. アプリがマウスの報告を求めている(CSI ? 1000 h など): ホイールをボタン 64/65 として報告する
+//   2. 代替画面(less、vim など)で、ホイールを矢印キーにするモード(CSI ? 1007 h、既定で有効): 上下の矢印キーを送る
+//   3. それ以外: スクロールバッファをさかのぼって見る
+// Shift を押しながら回すと、いつでも 3 になる(アプリに渡さず、端末の側でさかのぼる)
+void HandleWheel(HWND hwnd, int notches, WPARAM wParam, LPARAM lParam) {
+    WORD keys = GET_KEYSTATE_WPARAM(wParam);
+    bool shift = (keys & MK_SHIFT) != 0;
+    if(!shift && g.screen.MouseTracking() != 0) {
+        POINT p{(short)LOWORD(lParam), (short)HIWORD(lParam)};   // ホイールは画面座標で届く
+        ScreenToClient(hwnd, &p);
+        int col = std::clamp((int)p.x / kCellWidth, 0, g.screen.Columns() - 1) + 1;
+        int row = std::clamp((int)p.y / kCellHeight, 0, g.screen.Rows() - 1) + 1;
+        int button = (notches > 0 ? 64 : 65) + ((keys & MK_CONTROL) ? 16 : 0);
+        for(int i = 0; i < std::abs(notches); ++i) {
+            char report[32];
+            if(g.screen.MouseSgr()) {
+                snprintf(report, sizeof(report), "\x1b[<%d;%d;%dM", button, col, row);
+            } else {
+                if(col > 223 || row > 223) return;   // 従来の形式では送れない位置
+                snprintf(report, sizeof(report), "\x1b[M%c%c%c", 32 + button, 32 + col, 32 + row);
+            }
+            WriteToShell(report);
+        }
+        return;
+    }
+    if(!shift && g.screen.AlternateScreen() && g.screen.AlternateScroll()) {
+        std::string key = ArrowKey(notches > 0 ? 'A' : 'B');
+        std::string bytes;
+        for(int i = 0; i < std::abs(notches) * 3; ++i) bytes += key;
+        WriteToShell(bytes);
+        return;
+    }
+    ScrollViewBy(hwnd, notches * 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +310,39 @@ void PasteFromClipboard(HWND hwnd) {
     CloseClipboard();
     if(text.empty()) return;
     ClearSelection(hwnd);
-    g.conpty.Write(PasteText(text, g.screen.BracketedPaste()));
+    WriteToShell(PasteText(text, g.screen.BracketedPaste()));
+}
+
+// ---------------------------------------------------------------------------
+// 設定
+// ---------------------------------------------------------------------------
+// 設定の値を、表示側と描画側へ渡す
+void ApplySettings() {
+    // 花火の白い玉は、設定の 100% が最初の版の 1/16。レンズフレアは 100% が最初の版と同じ強さ
+    g.visual.config.sparkFlash = g.settings.sparkFlash / 400.0f;
+    g.renderer.flareIntensity = 0.6f * g.settings.flareStrength / 100.0f;
+    g.renderer.cursorIntensity = g.settings.cursorBrightness / 100.0f;
+    g.needsDraw = true;
+}
+
+// 端末のリセット: 画面・スクロールバッファ・色・モードを初期状態に戻し、ConPTY に画面全体を送り直させる。
+// ConPTY は前に送った画面との差分しか送らないので、こちらで消しただけでは、変わらない所が空のままになる。
+// 大きさを一度変えて戻すと、ConPTY は画面全体を描き直して送ってくる(シェルにも大きさの変更が伝わる)
+void ResetTerminal(HWND hwnd) {
+    g.screen.Reset();
+    g.selection.Clear();
+    int cols = g.screen.Columns(), rows = g.screen.Rows();
+    g.conpty.Resize(cols - 1, rows);
+    g.conpty.Resize(cols, rows);
+    g.dirty = true;
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void ShowSettings(HWND hwnd) {
+    SettingsDialogHooks hooks;
+    hooks.changed = [] { ApplySettings(); };
+    hooks.resetTerminal = [hwnd] { ResetTerminal(hwnd); };
+    OpenSettingsDialog(hwnd, &g.settings, hooks);
 }
 
 // IMEの変換中文字列と候補窓を、カーソルの位置へ出す(指定しないと画面左上に出る)
@@ -287,7 +392,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 L"Terminal", MB_ICONERROR);
             return -1;
         }
+        ApplySettings();
+        // システムメニュー(タイトルバーの右クリック、Alt+Space)に「設定」を足す
+        if(HMENU menu = GetSystemMenu(hwnd, FALSE)) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"設定(&S)…");
+        }
         return 0;
+
+    case WM_SYSCOMMAND:
+        if((wParam & 0xFFF0) == kSysCommandSettings) {
+            ShowSettings(hwnd);
+            return 0;
+        }
+        break;
 
     case WM_TERMINAL_DATA: {
         auto* packet = reinterpret_cast<OutputPacket*>(lParam);
@@ -353,10 +471,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if(controlDown && wParam <= 0x1f) {
             char controlCode = (char)wParam;
             if(controlCode == 0x16) g.visual.HintPage(+1);   // C-v(emacs の次のページ)
-            g.conpty.Write(std::string(1, controlCode));
+            WriteToShell(std::string(1, controlCode));
         } else if(wParam >= 0x20) {
             char32_t cp = ReceiveChar((wchar_t)wParam);
-            if(cp) g.conpty.Write(ToUtf8(cp));
+            if(cp) WriteToShell(ToUtf8(cp));
         }
         return 0;
     }
@@ -372,7 +490,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             CopySelectionToClipboard(hwnd);
             return 0;
         }
+        // Shift+PageUp / PageDown: スクロールバッファを1ページずつさかのぼる・戻る(主画面だけ)
+        if((wParam == VK_PRIOR || wParam == VK_NEXT) && shiftDown && !controlDown &&
+           !g.screen.AlternateScreen()) {
+            int page = std::max(1, g.screen.Rows() - 1);
+            ScrollViewBy(hwnd, wParam == VK_PRIOR ? page : -page);
+            return 0;
+        }
         if(SendSpecialKey(wParam)) ClearSelection(hwnd);
+        return 0;
+    }
+
+    case WM_MOUSEWHEEL: {
+        g.wheelRemainder += GET_WHEEL_DELTA_WPARAM(wParam);
+        int notches = g.wheelRemainder / WHEEL_DELTA;   // 細かく回るホイールは、1段ぶん溜まってから
+        g.wheelRemainder -= notches * WHEEL_DELTA;
+        if(notches != 0) HandleWheel(hwnd, notches, wParam, lParam);
         return 0;
     }
 
@@ -433,34 +566,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_SYSKEYDOWN: {
-	switch(wParam) {
-	case VK_LEFT:
-	    g.conpty.Write("\x1b");
-	    g.conpty.Write("\x1b[D");
-	    return 0;
-	case VK_RIGHT:
-	    g.conpty.Write("\x1b");
-	    g.conpty.Write("\x1b[C");
-	    return 0;
-	case VK_UP:
-	    g.conpty.Write("\x1b");
-	    g.conpty.Write("\x1b[A");
-	    return 0;
-	case VK_DOWN:
-	    g.conpty.Write("\x1b");
-	    g.conpty.Write("\x1b[B");
-	    return 0;
-	}
-	break;
+        // Alt+矢印: ESC を前に付けて送る
+        switch(wParam) {
+        case VK_LEFT: WriteToShell("\x1b" + ArrowKey('D')); return 0;
+        case VK_RIGHT: WriteToShell("\x1b" + ArrowKey('C')); return 0;
+        case VK_UP: WriteToShell("\x1b" + ArrowKey('A')); return 0;
+        case VK_DOWN: WriteToShell("\x1b" + ArrowKey('B')); return 0;
+        }
+        break;
     }
     case WM_SYSCHAR: {
-	g.conpty.Write("\x1b");
-	if(wParam == L'v') g.visual.HintPage(-1);   // M-v(emacs の前のページ)
-
-	char32_t cp = ReceiveChar((wchar_t)wParam);
-	if(cp) g.conpty.Write(ToUtf8(cp));
-	
-	return 0;
+        if(wParam == L'v') g.visual.HintPage(-1);   // M-v(emacs の前のページ)
+        char32_t cp = ReceiveChar((wchar_t)wParam);
+        WriteToShell("\x1b" + (cp ? ToUtf8(cp) : std::string()));
+        return 0;
     }
     // IME: 既定の窓をそのまま使うが、位置だけカーソルに合わせる(break → DefWindowProc)
     case WM_IME_STARTCOMPOSITION:
@@ -483,6 +602,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+    g.settings.Load();
+
     WNDCLASSW windowClass{};
     windowClass.style = CS_DBLCLKS;   // ダブルクリックで語を選択
     windowClass.lpfnWndProc = WndProc;
@@ -521,6 +642,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         MSG message;
         while(PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if(message.message == WM_QUIT) return (int)message.wParam;
+            if(SettingsDialogMessage(&message)) continue;   // 設定画面のキー操作(Tab、Esc)
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }

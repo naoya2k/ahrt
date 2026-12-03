@@ -38,6 +38,9 @@ private:
             } else if(ch == L'8') {
                 screen_.RestoreCursor();    // DECRC
                 state_ = State::Ground;
+            } else if(ch == L'c') {
+                screen_.Reset();            // RIS
+                state_ = State::Ground;
             } else {
                 state_ = State::Ground;
             }
@@ -90,12 +93,17 @@ private:
     }
 
     // CSI ? Pm h / l (DECSET / DECRST)。画面の反転(5。ベルとして扱う)、カーソルの表示(25)、代替画面(47/1047/1049)、
-    // カーソルの保存(1048)、ブラケットペースト(2004)を解釈する
+    // カーソルの保存(1048)、ブラケットペースト(2004)、カーソルキーのモード(1)、
+    // マウスの報告(9 / 1000 / 1002 / 1003、SGR 形式 1006)、代替画面でのホイール(1007)を解釈する
     void ApplyPrivateMode(char32_t command) {
         if(command != U'h' && command != U'l') return;
         bool on = command == U'h';
         for(int mode : params_) {
-            if(mode == 25) screen_.SetCursorVisible(on);
+            if(mode == 1) screen_.SetAppCursorKeys(on);
+            else if(mode == 9 || mode == 1000 || mode == 1002 || mode == 1003) screen_.SetMouseTracking(mode, on);
+            else if(mode == 1006) screen_.SetMouseSgr(on);
+            else if(mode == 1007) screen_.SetAlternateScroll(on);
+            else if(mode == 25) screen_.SetCursorVisible(on);
             else if(mode == 5) screen_.SetScreenReverse(on);   // 画面を光らせる要求(ベルとして扱う)
             else if(mode == 47 || mode == 1047 || mode == 1049) screen_.SetAlternateScreen(mode, on);
             else if(mode == 1048) { if(on) screen_.SaveCursor(); else screen_.RestoreCursor(); }

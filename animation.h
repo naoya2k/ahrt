@@ -100,6 +100,9 @@ struct AnimationConfig {
     // カーソルが非表示(CSI ? 25 l)のまま、この時間が過ぎたら描画をやめる。
     // 更新中の一瞬の非表示では消えない
     float cursorHideGraceTicks = 60.0f;  // 250ms
+
+    // 花火の火花が生まれた瞬間の、白く熱い玉の明るさの倍率(設定画面で変える。0 で白く光らない)
+    float sparkFlash = 1.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -281,6 +284,7 @@ public:
         int vanished = 0;       // 消え始めた数
         int runShifts = 0;      // 同じ文字の並びの中の挿入・削除を、カーソルの位置へ寄せた回数
         int fireworks = 0;      // 花火を出した数(入力と消去の両方)
+        int fireworksSuppressed = 0;   // 同じ所で続けて出そうとして、出さなかった数
         int vanishFireworks = 0;// そのうち消去の花火(0 か 1)
         int trailSparks = 0;    // カーソルの軌跡に撒いた火花の数
         int bells = 0;          // この更新で鳴ったベルの数
@@ -336,7 +340,10 @@ private:
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;
     uint64_t tickCount_ = 0;
-    GlyphId seenNextId_ = 0;           // 前回の Tick の時点で、まだ振られていなかった最小のID
+    float clock_ = 0;                   // Tick に渡された時間の合計(tick)
+    struct RecentFire { float x, y, t; };
+    std::vector<RecentFire> recentFires_;   // 最近の花火の位置と時刻(同じ所での連発を抑える)
+    GlyphId seenNextId_ = 0;          // 前回の Tick の時点で、まだ振られていなかった最小のID
     float cursorX_ = 0, cursorY_ = 0;   // 描画中のカーソル位置(px)
     int targetCol_ = 0, targetRow_ = 0; // 落ち着いたカーソルのセル位置
     int candCol_ = 0, candRow_ = 0;     // 新しい位置の候補

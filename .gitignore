@@ -7,3 +7,4 @@ tmp/
 # 調査用の記録(VTTERM_ANIMLOG、VTTERM_TRACE の出力)
 *.log
 *.bin
+*.o

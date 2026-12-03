@@ -9,6 +9,7 @@
 # ヘッダはどれかが変われば全部作り直す(ヘッダだけで完結しているファイルが多いため)。
 
 CXX      := x86_64-w64-mingw32-g++
+WINDRES  := x86_64-w64-mingw32-windres
 CXXFLAGS := -std=c++20 -Wall -Wextra
 # -static: MinGW の DLL(libstdc++-6.dll など)が無くても動くようにする
 LDFLAGS  := -static
@@ -23,9 +24,15 @@ REPLAY   := tests/replay.exe
 
 all: $(APP)
 
-$(APP): main.cpp animation.cpp renderer.cpp $(HEADERS)
-	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows main.cpp animation.cpp renderer.cpp \
-	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -o $@
+APP_SRC  := main.cpp animation.cpp renderer.cpp settings_dialog.cpp
+
+$(APP): $(APP_SRC) vtterm.res.o $(HEADERS)
+	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows $(APP_SRC) vtterm.res.o \
+	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -lcomctl32 -o $@
+
+# マニフェスト(設定画面のコントロールを今の見た目にする)
+vtterm.res.o: vtterm.rc vtterm.manifest
+	$(WINDRES) vtterm.rc -O coff -o $@
 
 run: $(APP)
 	./$(APP)
@@ -42,4 +49,4 @@ $(REPLAY): tests/replay.cpp $(HEADERS)
 replay: $(REPLAY)
 
 clean:
-	rm -f $(APP) $(TEST) $(REPLAY)
+	rm -f $(APP) $(TEST) $(REPLAY) vtterm.res.o
