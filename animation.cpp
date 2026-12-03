@@ -1058,14 +1058,57 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
     }
 
     // ベル: 鳴った数が増えていたら、はじめから光らせる(続けて鳴ったら、そのたびに光り直す)。
-    // 輪の中心は、鳴ったときに見えているカーソルの位置
+    // 玉の位置は、鳴ったときに見えているカーソルから、画面の中央へ 3割寄った所
+    // (レンズフレアのゴーストは中心を挟んだ反対側に並ぶので、端に寄りすぎると画面の外へ出てしまう)
     if(screen.Bells() != seenBells_) {
         stats.bells = (int)(screen.Bells() - seenBells_);
         seenBells_ = screen.Bells();
         bellActive_ = true;
         bellT_ = 0;
-        bellX_ = cursorX_ + 1.0f;                 // 棒(幅2px)の真ん中
-        bellY_ = cursorY_ + kCellHeight * 0.5f;
+        const float kTowardCenter = 0.3f;
+        float curX = cursorX_ + 1.0f;                 // 棒(幅2px)の真ん中
+        float curY = cursorY_ + kCellHeight * 0.5f;
+        float w = screen.Columns() * (float)kCellWidth, h = screen.Rows() * (float)kCellHeight;
+        float midX = w * 0.5f, midY = h * 0.5f;
+        bellCursorX_ = curX;
+        bellCursorY_ = curY;
+        bellX_ = curX + (midX - curX) * kTowardCenter;
+        bellY_ = curY + (midY - curY) * kTowardCenter;
+
+        // 光漏れ: 毎回ちがう隅から、暖色の大きな光を2つにじませる。
+        //   1つ目: 選んだ隅の少し外に中心を置いた、大きな楕円。隅に沿って流れる
+        //   2つ目: その隅の隣の辺の、どこか外側に置いた、小さめの楕円。1つ目と逆へ流れる
+        static const COLORREF warm[] = {RGB(255, 120, 40), RGB(255, 70, 110), RGB(255, 180, 70), RGB(255, 80, 50),
+                                        RGB(230, 90, 200)};
+        const int warmCount = (int)(sizeof(warm) / sizeof(warm[0]));
+        int corner = std::min(3, (int)(Random() * 4));
+        float sx = (corner & 1) ? 1.0f : -1.0f;       // 隅の向き(右なら +1)
+        float sy = (corner & 2) ? 1.0f : -1.0f;       // (下なら +1)
+        float cornerX = (corner & 1) ? w : 0.0f, cornerY = (corner & 2) ? h : 0.0f;
+        LeakBlob& a = leakBlobs_[0];
+        a.x = cornerX + sx * w * 0.08f;
+        a.y = cornerY + sy * h * 0.05f;
+        a.rx = w * (0.5f + 0.2f * Random());
+        a.ry = h * (0.35f + 0.15f * Random());
+        a.angle = sx * sy * (20.0f + 25.0f * Random());   // 隅から斜めに差し込む
+        a.color = warm[std::min(warmCount - 1, (int)(Random() * warmCount))];
+        leakDrift_[0][0] = -sx * w * 0.12f;                // 隅から内側へ、辺に沿って流れる
+        leakDrift_[0][1] = 0;
+        LeakBlob& b = leakBlobs_[1];
+        bool sideVertical = Random() < 0.5f;               // 隣の辺: 縦の辺か横の辺か
+        if(sideVertical) {
+            b.x = cornerX + sx * w * 0.06f;
+            b.y = cornerY - sy * h * (0.35f + 0.3f * Random());
+        } else {
+            b.x = cornerX - sx * w * (0.35f + 0.3f * Random());
+            b.y = cornerY + sy * h * 0.08f;
+        }
+        b.rx = w * (0.25f + 0.15f * Random());
+        b.ry = h * (0.25f + 0.15f * Random());
+        b.angle = (Random() - 0.5f) * 60.0f;
+        b.color = warm[std::min(warmCount - 1, (int)(Random() * warmCount))];
+        leakDrift_[1][0] = sideVertical ? 0 : sx * w * 0.08f;
+        leakDrift_[1][1] = sideVertical ? sy * h * 0.1f : 0;
     } else if(bellActive_) {
         bellT_ += dt;
     }
@@ -1107,17 +1150,23 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt) {
 }
 
 // ---------------------------------------------------------------------------
-// ベル: 画面の縁が一瞬光り、カーソルから光の輪が広がる(72tick = 0.3秒)
+// ベル: 白い玉がレンズフレアを起こし、画面の縁が光り、隅から光が漏れる(96tick = 0.4秒)
 // ---------------------------------------------------------------------------
 bool BellAt(float t, BellDraw& out) {
     out = BellDraw{};
-    const float duration = 72.0f;
+    const float duration = 96.0f;
     if(t < 0.0f || t >= duration) return false;
+    out.progress = t / duration;
     // 縁: 4tick で立ち上がり、すぐ引く
     out.edge = t < 4.0f ? t / 4.0f : std::exp(-(t - 4.0f) / 14.0f);
-    // 輪: 半径 6px から約 146px へ、減速しながら広がり、薄れる
-    out.ringRadius = 6.0f + 140.0f * (1.0f - std::exp(-t / 18.0f));
-    out.ringAlpha = std::exp(-t / 22.0f);
+    // 光漏れ: 6tick でにじみ込み、ゆっくり引く(玉や縁より長く残る)
+    out.leak = t < 6.0f ? t / 6.0f : std::exp(-(t - 6.0f) / 30.0f);
+    const float peak = 12.0f;   // 明るさの山(花火の火花のふつうの明るさは 1.8)
+    // 2tick で立ち上がり、指数で引く(0.3秒ほどでほぼ消える)
+    float rise = std::min(1.0f, t / 2.0f);
+    out.intensity = peak * rise * std::exp(-std::max(0.0f, t - 2.0f) / 14.0f);
+    // 芯: ぱっと 9px に開き、引きながら少し縮む
+    out.radius = 9.0f * rise * (0.6f + 0.4f * std::exp(-t / 30.0f));
     return true;
 }
 

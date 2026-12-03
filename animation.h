@@ -195,16 +195,32 @@ struct ParticleDraw {
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
 };
 
-// ベル(BEL や emacs の visible-bell)の光り方。画面の縁が一瞬光り、カーソルから光の輪が広がる
+// ベル(BEL や emacs の visible-bell)の光り方。3つを重ねる:
+//   * 白い玉: カーソルの位置と、そこから画面の中央へ寄った所に、強烈に明るい白い玉が一瞬光る。
+//     玉そのものより、その明るさが起こすレンズフレア(色つきのゴーストとハロー)で光らせる
+//   * 画面の縁: 縁が青白く一瞬光る
+//   * 光漏れ(Light Leak): フィルムカメラの光漏れのように、画面の隅から暖色の大きな光がにじみ込み、
+//     少し流れながら引いていく
+struct LeakBlob {
+    float x = 0, y = 0;             // 中心(px。画面の外のこともある)
+    float rx = 0, ry = 0;           // 半径(px)
+    float angle = 0;                // 傾き(度)
+    COLORREF color = 0;
+};
 struct BellDraw {
     bool active = false;
+    float radius = 0;               // 玉の芯の半径(px)
+    float intensity = 0;            // 玉の明るさ(HDR の倍率。1 を大きく超えてブルームとレンズフレアを起こす)
+    float cx = 0, cy = 0;           // 中央へ寄った玉の中心(px)
+    float cursorX = 0, cursorY = 0; // カーソルの位置の玉の中心(px)
     float edge = 0;                 // 画面の縁の光の強さ(0〜1)
-    float ringRadius = 0;           // カーソルから広がる輪の半径(px)
-    float ringAlpha = 0;            // 輪の不透明度(0〜1)
-    float cx = 0, cy = 0;           // 輪の中心(鳴ったときのカーソルの位置、px)
+    float leak = 0;                 // 光漏れの強さ(0〜1)
+    float progress = 0;             // 始まりから終わりまでの進み(0〜1。光漏れが流れる量)
+    LeakBlob blobs[2];
 };
 
-// ベルが鳴ってからの時間 t(tick)での光り方。戻り値: まだ続いているか(他の効果と同じく時間の関数)
+// ベルが鳴ってからの時間 t(tick)での光り方(玉・縁・光漏れの強さと進み)。位置と色は Visual層が決める。
+// 戻り値: まだ続いているか(他の効果と同じく時間の関数)
 bool BellAt(float t, BellDraw& out);
 
 // 描画する1文字。Visual層が作り、描画(renderer.cpp)が描く
@@ -265,6 +281,14 @@ public:
             d.active = true;
             d.cx = bellX_;
             d.cy = bellY_;
+            d.cursorX = bellCursorX_;
+            d.cursorY = bellCursorY_;
+            // 光漏れは、鳴ったときに決めた位置から、決めた向きへ少しずつ流れる
+            for(int i = 0; i < 2; ++i) {
+                d.blobs[i] = leakBlobs_[i];
+                d.blobs[i].x += leakDrift_[i][0] * d.progress;
+                d.blobs[i].y += leakDrift_[i][1] * d.progress;
+            }
         }
         return d;
     }
@@ -332,7 +356,10 @@ private:
     uint32_t seenBells_ = 0;            // 前回の Tick までに見たベルの数
     bool bellActive_ = false;           // ベルの光が続いている
     float bellT_ = 0;                   // ベルが鳴ってからの時間(tick)
-    float bellX_ = 0, bellY_ = 0;       // 鳴ったときのカーソルの位置(輪の中心、px)
+    float bellX_ = 0, bellY_ = 0;       // 中央へ寄った玉の中心(px)
+    float bellCursorX_ = 0, bellCursorY_ = 0;   // 鳴ったときのカーソルの位置(px)
+    LeakBlob leakBlobs_[2];             // 光漏れの光(鳴ったときに決める)
+    float leakDrift_[2][2] = {};        // 光漏れが終わりまでに流れる量(px)
     int awayUpdates_ = 0;               // カーソルが落ち着いた位置から離れている更新の回数
     float ghostAlpha_ = 0;              // 影のカーソルの不透明度
     float ghostX_ = 0, ghostY_ = 0;     // 影のカーソルの描く位置(px)

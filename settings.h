@@ -13,6 +13,12 @@ struct AppSettings {
     int animationSpeed = 100;     // アニメーションの速さ(20〜300%)
     int slowSpeed = 20;           // ゆっくりにするキーを押している間の速さ(10〜100%)
     SlowKey slowKey = SlowKey::RightCtrl;
+    bool anyKeySlow = false;      // どのキーでも、押している間は kAnyKeySpeed の速さにする
+    bool enterSlow = false;       // Enter を押した直後の kEnterSlowSeconds 秒は kEnterSlowSpeed の速さにする
+
+    static constexpr float kAnyKeySpeed = 0.5f;
+    static constexpr float kEnterSlowSpeed = 0.1f;
+    static constexpr float kEnterSlowSeconds = 1.0f / 15.0f;
 
     static constexpr int kSparkFlashMin = 0, kSparkFlashMax = 400;
     static constexpr int kFlareMin = 0, kFlareMax = 400;
@@ -53,6 +59,8 @@ struct AppSettings {
         animationSpeed = read(L"animationSpeed", animationSpeed);
         slowSpeed = read(L"slowSpeed", slowSpeed);
         slowKey = (SlowKey)read(L"slowKey", (int)slowKey);
+        anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
+        enterSlow = read(L"enterSlow", enterSlow) != 0;
         Clamp();
     }
 
@@ -68,6 +76,20 @@ struct AppSettings {
         write(L"animationSpeed", animationSpeed);
         write(L"slowSpeed", slowSpeed);
         write(L"slowKey", (int)slowKey);
+        write(L"anyKeySlow", anyKeySlow ? 1 : 0);
+        write(L"enterSlow", enterSlow ? 1 : 0);
+    }
+
+    // どれかのキーがいま押されているか(マウスのボタンは数えない)
+    static bool AnyKeyDown() {
+        BYTE keys[256];
+        if(!GetKeyboardState(keys)) return false;
+        for(int vk = 0; vk < 256; ++vk) {
+            if(vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2)
+                continue;
+            if(keys[vk] & 0x80) return true;
+        }
+        return false;
     }
 
     // ゆっくりにするキーがいま押されているか(メッセージで届いたキーの状態で見る)

@@ -706,7 +706,12 @@ int main() {
         CHECK(v.stats.bells == 1 && v.Bell().active);
         v.Tick(t.screen, 4);
         BellDraw d = v.Bell();
-        CHECK(d.active && d.edge > 0 && d.ringAlpha > 0 && d.ringRadius > 6);
+        CHECK(d.active && d.intensity > 1 && d.radius > 0 && d.edge > 0 && d.leak > 0);
+        CHECK(d.blobs[0].rx > 0 && d.blobs[1].rx > 0);      // 光漏れの光が2つ
+        CHECK(d.cursorX < d.cx && d.cursorY < d.cy);         // カーソルの玉と、中央へ寄った玉
+        // 玉はカーソル(左上)から画面の中央へ寄った所
+        CHECK(d.cx > kCellWidth * 2 && d.cx < kColumns * kCellWidth * 0.5f &&
+              d.cy > kCellHeight && d.cy < kRows * kCellHeight * 0.5f);
         bool animating = true;
         for(int i = 0; i < 100 && animating; ++i) animating = v.Tick(t.screen, 4);
         CHECK(!animating && !v.Bell().active);   // 0.3秒ほどで終わり、アニメーションが止まる

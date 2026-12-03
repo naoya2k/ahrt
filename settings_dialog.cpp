@@ -10,6 +10,8 @@ enum : int {
     kIdSlowKey = 300,
     kIdReset = 301,
     kIdDefaults = 302,
+    kIdAnyKeySlow = 303,
+    kIdEnterSlow = 304,
 };
 
 // つまみの行
@@ -78,6 +80,8 @@ void SyncControls() {
     SendDlgItemMessageW(g_dialog.hwnd, kIdSlowKey, CB_SETCURSEL, (WPARAM)g_dialog.settings->slowKey, 0);
     bool slowOn = g_dialog.settings->slowKey != SlowKey::None;
     EnableWindow(GetDlgItem(g_dialog.hwnd, kIdFirstTrack + kSlowSpeedRow), slowOn);
+    CheckDlgButton(g_dialog.hwnd, kIdAnyKeySlow, g_dialog.settings->anyKeySlow ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
 }
 
 int CreateControls() {
@@ -107,7 +111,14 @@ int CreateControls() {
         }
         addTrackRow(i);
     }
-    y += 8;
+    const int checkW = kClientWidth - kMargin * 2;
+    Child(L"BUTTON", L"どのキーでも、押している間はゆっくり(1/2 の速さ)", WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdAnyKeySlow);
+    y += 28;
+    Child(L"BUTTON", L"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)", WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdEnterSlow);
+    y += 28;
+    y += 12;
     const int buttonW = 120, buttonH = 28;
     Child(L"BUTTON", L"端末のリセット…", WS_TABSTOP | BS_PUSHBUTTON, kMargin, y, buttonW, buttonH, kIdReset);
     Child(L"BUTTON", L"既定に戻す", WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - buttonW * 2 - 8, y,
@@ -145,6 +156,15 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                 int sel = (int)SendDlgItemMessageW(hwnd, kIdSlowKey, CB_GETCURSEL, 0, 0);
                 if(sel >= 0) g_dialog.settings->slowKey = (SlowKey)sel;
                 SyncControls();
+                Changed();
+            }
+            return 0;
+        case kIdAnyKeySlow:
+        case kIdEnterSlow:
+            if(HIWORD(wParam) == BN_CLICKED) {
+                bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
+                if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
+                else g_dialog.settings->enterSlow = on;
                 Changed();
             }
             return 0;

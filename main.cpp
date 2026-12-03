@@ -31,6 +31,7 @@ struct App {
     bool needsDraw = true;    // 描き直しが要る(WM_PAINT、選択の変化など)
     bool inSizeMove = false;  // 窓をドラッグで動かす・大きさを変えている最中
     LARGE_INTEGER lastTick{};
+    LARGE_INTEGER enterAt{};     // 最後に Enter を押した時刻(Enter の直後をゆっくりにする設定のため)
     LARGE_INTEGER frequency{};
     int packetsSinceTick = 0;   // 調査用: 前回の Tick から届いた ConPTY の出力の回数とバイト数
     size_t bytesSinceTick = 0;
@@ -87,11 +88,21 @@ void Frame(bool waited) {
     // アニメーションの時間の進み方: 設定の速さに、ゆっくりにするキーを押している間はその速さを掛ける。
     // キーを押した・離したときは、実時間で約 1/20 秒かけてなめらかに切り替える(急に止まって見えないように)。
     // アニメーションが止まっているときは、すぐに目標の速さにする
-    float target = g.settings.animationSpeed / 100.0f;
-    if(g.settings.SlowKeyDown()) target *= g.settings.slowSpeed / 100.0f;
+    // 「どのキーでも押している間は 1/2」(設定)と重なったら、遅いほうを使う(掛け合わせない)
+    float speed = g.settings.animationSpeed / 100.0f;
+    float hold = 1.0f;
+    if(g.settings.SlowKeyDown()) hold = std::min(hold, g.settings.slowSpeed / 100.0f);
+    if(g.settings.anyKeySlow && AppSettings::AnyKeyDown()) hold = std::min(hold, AppSettings::kAnyKeySpeed);
+    float target = speed * hold;
     if(g.animating) g.timeScale += (target - g.timeScale) * (1.0f - std::exp(-dt / 12.0f));
     else g.timeScale = target;
-    dt *= g.timeScale;
+    float scale = g.timeScale;
+    // Enter を押した直後(1/15 秒)は 1/10 の速さ(設定)。コマンドの出力の出だしをゆっくり見せる。
+    // 短いので、なめらかに切り替えずにすぐ効かせる
+    if(g.settings.enterSlow && g.enterAt.QuadPart != 0 &&
+       (now.QuadPart - g.enterAt.QuadPart) < (LONGLONG)(g.frequency.QuadPart * AppSettings::kEnterSlowSeconds))
+        scale = std::min(scale, speed * AppSettings::kEnterSlowSpeed);
+    dt *= scale;
     if(g.dirty || g.animating) {
         g.animating = g.visual.Tick(g.screen, dt);
         LogTick(dt);
@@ -480,6 +491,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_KEYDOWN: {
+        if(wParam == VK_RETURN) QueryPerformanceCounter(&g.enterAt);
         bool controlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if(wParam == VK_INSERT && shiftDown && !controlDown) {   // Shift+Insert: ペースト

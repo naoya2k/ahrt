@@ -582,17 +582,34 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
-    // ベル: 画面の縁を一瞬光らせ、カーソルから光の輪を広げる。HDR の明るさで描くので、ブルームで光る。
-    // 縁は、外側ほど濃い細い帯を重ねて、内側へなめらかに薄れる光にする(加算合成)
+    // ベル(すべて加算合成。HDR の明るさで描くので、ブルームで光る)
     BellDraw bell = visual.Bell();
     if(bell.active) {
-        const COLORREF bellColor = RGB(170, 200, 255);
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        float w = (float)width_, h = (float)height_;
+
+        // 光漏れ: 暖色の大きな楕円を、外側ほど大きく薄い層として重ね、中心へなめらかに濃くなる光にする
+        // (グラデーションのブラシを使わず、同心の楕円を足し合わせる)
+        if(bell.leak > 0.0f) {
+            const int layers = 16;
+            for(const LeakBlob& b : bell.blobs) {
+                if(b.rx <= 0.0f || b.ry <= 0.0f) continue;
+                dc_->SetTransform(D2D1::Matrix3x2F::Rotation(b.angle, D2D1::Point2F(b.x, b.y)));
+                brush_->SetColor(ToColor(b.color, 1.4f));
+                brush_->SetOpacity(std::clamp(bell.leak * 0.06f, 0.0f, 1.0f));
+                for(int i = 0; i < layers; ++i) {
+                    float s = 1.0f - (float)i / layers;   // 外側の層から
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(b.x, b.y), b.rx * s, b.ry * s), brush_);
+                }
+            }
+            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+        }
+
+        // 画面の縁: 外側ほど濃い細い帯を重ねて、内側へなめらかに薄れる光にする
         if(bell.edge > 0.0f) {
-            brush_->SetColor(ToColor(bellColor, 3.0f));
+            brush_->SetColor(ToColor(RGB(170, 200, 255), 3.0f));
             const int bands = 12;
             const float bandWidth = 2.0f;
-            float w = (float)width_, h = (float)height_;
             for(int i = 0; i < bands; ++i) {
                 float a = bell.edge * (1.0f - (float)i / bands) * (1.0f - (float)i / bands);
                 brush_->SetOpacity(std::clamp(a, 0.0f, 1.0f));
@@ -603,11 +620,20 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 dc_->FillRectangle(D2D1::RectF(w - o - bandWidth, o + bandWidth, w - o, h - o - bandWidth), brush_);  // 右
             }
         }
-        if(bell.ringAlpha > 0.0f) {
-            brush_->SetColor(ToColor(bellColor, 2.5f));
-            brush_->SetOpacity(std::clamp(bell.ringAlpha, 0.0f, 1.0f));
-            dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(bell.cx, bell.cy), bell.ringRadius, bell.ringRadius),
-                             brush_, 2.5f);
+
+        // 白い玉(カーソルの位置と、中央へ寄った所): 淡く大きな光と明るい芯を重ねる。
+        // 明るさが 1 を大きく超えるので、ブルームとレンズフレア(色つきのゴーストとハロー)が起きる
+        if(bell.radius > 0.0f && bell.intensity > 0.0f) {
+            brush_->SetColor(ToColor(RGB(255, 255, 255), bell.intensity));
+            D2D1_POINT_2F centers[] = {D2D1::Point2F(bell.cursorX, bell.cursorY), D2D1::Point2F(bell.cx, bell.cy)};
+            for(const D2D1_POINT_2F& c : centers) {
+                brush_->SetOpacity(0.12f);
+                dc_->FillEllipse(D2D1::Ellipse(c, bell.radius * 3.0f, bell.radius * 3.0f), brush_);
+                brush_->SetOpacity(0.35f);
+                dc_->FillEllipse(D2D1::Ellipse(c, bell.radius * 1.6f, bell.radius * 1.6f), brush_);
+                brush_->SetOpacity(1.0f);
+                dc_->FillEllipse(D2D1::Ellipse(c, bell.radius, bell.radius), brush_);
+            }
         }
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
