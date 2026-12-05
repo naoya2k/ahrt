@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// common.h — 全ファイル共通の定数と型
+// common.h — 全ファイル共通の定数と型。
+// 中核(端末・表示の状態・アニメーション)は OS に依らないので、ここでは windows.h を読まない。
+// Windows の API を使うファイル(win32/)は、win32/win32.h を読む
 #pragma once
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +16,15 @@
 // 画面: 起動時の桁数・行数(ウィンドウのリサイズで変わる。実際の大きさは TerminalScreen::Columns/Rows)
 constexpr int kColumns = 100;
 constexpr int kRows = 32;
+
+// 色(8ビットの RGB)。並びは 0x00BBGGRR(Win32 の COLORREF と同じ。そのまま渡せる)
+using Color = uint32_t;
+constexpr Color Rgb(int r, int g, int b) {
+    return (Color)((r & 255) | ((g & 255) << 8) | ((b & 255) << 16));
+}
+constexpr int RedOf(Color c) { return (int)(c & 255); }
+constexpr int GreenOf(Color c) { return (int)((c >> 8) & 255); }
+constexpr int BlueOf(Color c) { return (int)((c >> 16) & 255); }
 
 // セルの大きさとフォント。起動中に変えられる値として持ち回る(Renderer と VisualTerminal と main が同じものを持つ)。
 // 既定値は最初の版の 8×22(Consolas 18px)。効果の大きさは、この既定のセルを基準にした倍率 Scale() で合わせる
@@ -34,17 +43,13 @@ struct CellMetrics {
     bool operator==(const CellMetrics&) const = default;
 };
 
-// ConPTYの読み取りスレッドからウィンドウへの通知
-constexpr UINT WM_TERMINAL_DATA = WM_APP + 1;   // lParam: OutputPacket*
-constexpr UINT WM_TERMINAL_EXIT = WM_APP + 2;   // 子プロセス(bash)が終了した
-
 // 既定の色
-constexpr COLORREF kDefaultFg = RGB(238, 238, 238);
-constexpr COLORREF kDefaultBg = RGB(10, 10, 14);
-constexpr COLORREF kSelectionBg = RGB(38, 79, 120);   // 範囲選択の背景
-constexpr COLORREF kCompositionBg = RGB(24, 40, 64);        // IME の変換中の文字列の背景(薄い青)
-constexpr COLORREF kCompositionTargetBg = RGB(60, 116, 172); // そのうち変換中の文節の背景(範囲選択より明るい青)
-constexpr COLORREF kImeCursorColor = RGB(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル
+constexpr Color kDefaultFg = Rgb(238, 238, 238);
+constexpr Color kDefaultBg = Rgb(10, 10, 14);
+constexpr Color kSelectionBg = Rgb(38, 79, 120);   // 範囲選択の背景
+constexpr Color kCompositionBg = Rgb(24, 40, 64);        // IME の変換中の文字列の背景(薄い青)
+constexpr Color kCompositionTargetBg = Rgb(60, 116, 172); // そのうち変換中の文節の背景(範囲選択より明るい青)
+constexpr Color kImeCursorColor = Rgb(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル
 
 // 文字1つ1つに振られる識別子。0 = グリフなし(空白)
 using GlyphId = uint64_t;

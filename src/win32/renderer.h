@@ -22,11 +22,8 @@
 //   * 描画先が浮動小数なので、文字のアンチエイリアスは ClearType ではなくグレースケール。
 //   * 座標は px(Direct2D の DPI を 96 に固定し、DIP = px にしている)。
 #pragma once
-#include "common.h"
-#include "animation.h"
-#include "ime.h"
-#include "screen.h"
-#include "selection.h"
+#include "win32.h"
+#include "../display.h"
 #include <d2d1.h>
 #include <d2d1_1.h>
 #include <d2d1helper.h>
@@ -36,13 +33,13 @@
 #include <unordered_map>
 #include <vector>
 
-class Renderer {
+class Renderer : public Display {
 public:
     // デバイス、スワップチェーン、シェーダー、フォントを用意する。フォントとセルの大きさは cell のもの
     bool Init(HWND hwnd, const CellMetrics& cell);
     const CellMetrics& Cell() const { return cell_; }
     // セルの大きさ・フォントを変える(フォントの書式と、文字の形の覚えを作り直す)
-    bool SetCellMetrics(const CellMetrics& cell);
+    bool SetCellMetrics(const CellMetrics& cell) override;
     // フォントの名前・文字の高さ・行間から、セルの大きさを測る(窓を作る前にも使えるよう、単独で測る)。
     // 入っていないフォントは既定のフォントにする。セルの幅は半角フォントの送り幅、高さは文字の高さ + 行間
     static CellMetrics MeasureCell(const std::wstring& narrowFont, const std::wstring& wideFont,
@@ -52,7 +49,7 @@ public:
     static void ListFonts(std::vector<std::wstring>& mono, std::vector<std::wstring>& japanese);
     void Resize(int width, int height);
     // 1フレーム描いて画面に出す(垂直同期に合わせて出す)
-    void Draw(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection);
+    void Draw(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection) override;
     void Release();
     ~Renderer() { Release(); }
 
@@ -63,15 +60,15 @@ public:
     // 合図を待つ(メッセージループ以外から描くとき用。ドラッグ中の WM_PAINT など)。
     // 待たずに描いて画面に出すと、合図の数がずれて増えていき、その後のフレームが画面の更新を
     // 待たずに先へ溜まって、入力から表示までが遅れたままになる
-    void WaitForFrame() {
+    void WaitForFrame() override {
         if(frameWait_) WaitForSingleObjectEx(frameWait_, 100, TRUE);
     }
 
     // 文字のインクの中心(セルの左上から)。Visual層が花火を文字の中心から出すのに使う
-    void InkCenter(char32_t ch, int cells, float& cx, float& cy);
+    void InkCenter(char32_t ch, int cells, float& cx, float& cy) override;
     // カラーの絵文字の主な色(最大 max 個)。ふつうの文字なら 0。Visual層が花火の色に使う。
     // 描いている途中(Draw の中)では呼ばない(絵文字の絵を作るのに、自分で描き始めるため)
-    int Palette(char32_t ch, COLORREF* colors, int max);
+    int Palette(char32_t ch, Color* colors, int max) override;
 
     // ブルームの調整(後処理のシェーダーへ渡す)
     float bloomThreshold = 1.0f;    // これより明るい所が光る(HDR の明るさ。ふつうの白は約 0.93)
@@ -99,11 +96,11 @@ public:
     float BrightnessMeasured() const { return measuredLuma_; }
     float BrightnessAroundCursor() const { return measuredAround_; }
     // 露出が動いている(または、測りの読み出しが追いつくのを待っている)間は描き続ける
-    bool ExposureAdapting() const {
+    bool ExposureAdapting() const override {
         return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0;
     }
     // 画面の中身が変わるフレームを描く前に呼ぶ。測りは数フレーム遅れて読めるので、そのぶん描き続けさせる
-    void ExpectChange() { settleFrames_ = kReadbackCount + 1; }
+    void ExpectChange() override { settleFrames_ = kReadbackCount + 1; }
 
     // カーソルの明るさ(HDR の倍率。1 を超えるとブルームで光る。設定画面で変える)
     float cursorIntensity = 1.0f;
@@ -113,7 +110,30 @@ public:
     CompositionView composition;
     // 変換中の動き(後ろの文字の押しのけ、下線の伸び、変換中の文節の移り、光の走り)が続いているか。
     // 続いている間は、端末の内容が変わらなくても描き続ける
-    bool CompositionAnimating() const { return compAnimating_; }
+    bool CompositionAnimating() const override { return compAnimating_; }
+
+    // Display の残り(中核から値を受け取る)
+    void SetTimeScale(float scale) override { exposureTimeScale = scale; }
+    void SetComposition(const CompositionView& c) override { composition = c; }
+    void SetImeOn(bool on) override { imeOn = on; }
+    bool ImeOn() const override { return imeOn; }
+    void SetLook(const DisplayLook& look) override {
+        flareIntensity = look.flareIntensity;
+        cursorIntensity = look.cursorIntensity;
+        exposureStrength = look.exposureStrength;
+        brightenStrength = look.brightenStrength;
+    }
+    DisplayStats Stats() const override {
+        DisplayStats s;
+        s.drawMs = lastDrawMs;
+        s.endDrawMs = lastEndDrawMs;
+        s.glyphs = lastGlyphs;
+        s.exposure = Exposure();
+        s.bright = measured_;
+        s.luma = measuredLuma_;
+        s.around = measuredAround_;
+        return s;
+    }
 
     // 直前の Draw の集計。調査用(AHRT_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
@@ -130,7 +150,7 @@ private:
         ID2D1Bitmap1* bitmap = nullptr;
         float margin = 0;           // 絵の、セルの外側の余白(px。インクのはみ出しのため)
         int colorCount = 0;         // 主な色(花火の色)
-        COLORREF colors[4] = {};
+        Color colors[4] = {};
         float shares[4] = {};       // それぞれの色が絵文字の中で占める割合
     };
     static constexpr float kEmojiSupersample = 2.0f;

@@ -26,7 +26,7 @@ enum : int {
 
 // シェルの候補(一覧から選ぶか、自由に書く)
 const wchar_t* const kShellPresets[] = {
-    AppSettings::kDefaultShell,
+    AppSettings::DefaultShell(),
     L"pwsh.exe -NoLogo",
     L"powershell.exe -NoLogo",
     L"cmd.exe",

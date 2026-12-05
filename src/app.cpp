@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: Apache-2.0
+// app.cpp — アプリの中核(app.h)。OS に依らない入力・出力・フレームの進め方
+#include "app.h"
+#include <cstdlib>
+
+FILE* App::AnimLog() {
+    static FILE* log = [] {
+        const char* path = std::getenv("AHRT_ANIMLOG");
+        return (path && *path) ? fopen(path, "a") : (FILE*)nullptr;
+    }();
+    return log;
+}
+
+double App::MillisecondsSince(Clock::time_point start) const {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+void App::Start() {
+    lastTick_ = Clock::now();
+    visual.SetCellMetrics(cell);
+    // 花火を文字のインクの中心から出すため、中心の求め方を Visual層へ渡す
+    visual.glyphCenter = [this](char32_t ch, int cells, float& cx, float& cy) {
+        display->InkCenter(ch, cells, cx, cy);
+    };
+    // カラーの絵文字の花火を、その絵文字の色にするため、主な色の求め方を渡す
+    visual.glyphPalette = [this](char32_t ch, Color* colors, int max) {
+        return display->Palette(ch, colors, max);
+    };
+}
+
+void App::LogTick(float dt) {
+    FILE* log = AnimLog();
+    if(!log) return;
+    static const char* names[] = {"typed", "burst", "bulk", "reveal", "move", "vanish", "-"};
+    const auto& s = visual.stats;
+    if(packetsSinceTick_ == 0 && s.written == 0 && s.moved == 0 && s.vanished == 0 && s.revealed == 0 &&
+       s.scrolledOut == 0)
+        return;
+    double nowMs = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
+    DisplayStats d = display->Stats();
+    // draw / glyphs は直前に描いたフレームのもの(垂直同期の待ちを含む)
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f\n",
+        nowMs, dt, packetsSinceTick_, bytesSinceTick_,
+        s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
+        s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
+        s.scrolledOut, s.scrolledIn,
+        s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,
+        d.drawMs, d.endDrawMs, d.glyphs, d.exposure, d.bright, d.luma, d.around);
+    fflush(log);
+}
+
+// 1フレーム: 画面の内容が変わったか、アニメーション中なら表示の状態を進め、描いて画面に出す。
+// 「次のフレームを描いてよい」の合図を呼ぶ側が待っていなければ、ここで待つ
+// (待たずに出すと合図の数がずれ、その後ずっと表示が遅れる)
+void App::Frame(bool waited) {
+    if(!waited) display->WaitForFrame();
+    // 露出のためだけに描くフレームでなければ、画面の中身が変わりうる(露出の測りが追いつくまで描き続けさせる)
+    if(dirty_ || animating_ || needsDraw_) display->ExpectChange();
+    Clock::time_point now = Clock::now();
+    // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
+    float dt = (float)(std::chrono::duration<double>(now - lastTick_).count() * kTicksPerSecond);
+    lastTick_ = now;
+    dt = std::clamp(dt, 0.0f, 12.0f);
+    float realDt = dt;   // 速さの設定やスローで変わらない時間(カーソルの明滅)
+    // 確定した文字列が送り返されてこない(アプリが表示しない)ときは、0.2秒で描くのをやめる
+    if(committed.active && now - committedAt_ > std::chrono::milliseconds(200)) {
+        committed.Clear();
+        if(!ime.active) display->SetComposition(CompositionView{});
+    }
+    // アニメーションの時間の進み方: 設定の速さに、ゆっくりにするキーを押している間はその速さを掛ける。
+    // 「どのキーでも押している間は 1/2」(設定)と重なったら、遅いほうを使う(掛け合わせない)
+    float speed = settings.animationSpeed / 100.0f;
+    float hold = 1.0f;
+    if(slowKeyHeld && slowKeyHeld(settings.slowKey)) hold = std::min(hold, settings.slowSpeed / 100.0f);
+    if(settings.anyKeySlow && anyKeyHeld && anyKeyHeld()) hold = std::min(hold, AppSettings::kAnyKeySpeed);
+    // 押した瞬間にいきなり遅くし、離した瞬間にいきなり戻す(ゲームのスローモーションと同じ。
+    // なめらかに切り替えると、押した手応えがぼやける)
+    float scale = speed * hold;
+    // Enter を押した直後(1/15 秒)は 1/10 の速さ(設定)。コマンドの出力の出だしをゆっくり見せる
+    if(settings.enterSlow && enterPressed_ &&
+       std::chrono::duration<double>(now - enterAt_).count() < AppSettings::kEnterSlowSeconds)
+        scale = std::min(scale, speed * AppSettings::kEnterSlowSpeed);
+    dt *= scale;
+    display->SetTimeScale(scale);
+    if(dirty_ || animating_) {
+        animating_ = visual.Tick(screen, dt, realDt);
+        LogTick(dt);
+        packetsSinceTick_ = 0;
+        bytesSinceTick_ = 0;
+        dirty_ = false;
+    }
+    display->Draw(screen, visual, selection);
+    // 変換中の文字列の動き(押しのけ、下線、走る光)が続いている間は描き続ける
+    needsDraw_ = display->CompositionAnimating();
+    exposureDraw_ = display->ExposureAdapting();
+}
+
+void App::FeedUtf8(const std::string& bytes) {
+    // デバッグ用: 環境変数 AHRT_TRACE にファイル名を入れると、受信した生バイトを追記する
+    static FILE* trace = [] {
+        const char* path = std::getenv("AHRT_TRACE");
+        return (path && *path) ? fopen(path, "ab") : (FILE*)nullptr;
+    }();
+    if(trace) {
+        fwrite(bytes.data(), 1, bytes.size(), trace);
+        fflush(trace);
+    }
+    std::vector<char32_t> text;
+    utf8_.Feed(bytes, text);
+    parser.Feed(text);
+}
+
+void App::OnOutput(const std::string& bytes) {
+    FeedUtf8(bytes);
+    ++packetsSinceTick_;
+    bytesSinceTick_ += bytes.size();
+    dirty_ = true;   // 描画は次のフレームでまとめて反映する
+    // 確定した文字列は、シェルが送り返してきたら描くのをやめる(本物の文字が出現する)
+    if(committed.active) {
+        committed.Clear();
+        if(!ime.active) display->SetComposition(CompositionView{});
+    }
+}
+
+void App::ScrollViewBy(int lines) {
+    if(screen.ScrollView(lines) == 0) return;
+    selection.Clear();   // 選択は見えているセルの座標なので、見る位置が動くと意味を失う
+    dirty_ = true;
+    if(invalidate) invalidate();
+}
+
+void App::WriteToShell(const std::string& bytes) {
+    if(screen.ViewOffset() > 0) {
+        screen.ScrollViewToBottom();
+        selection.Clear();
+        dirty_ = true;
+    }
+    visual.RestartCursorBlink();   // 打っている間はカーソルを大きな矩形のままにし、明滅をやり直す
+    dirty_ = true;
+    if(pty) pty->Write(bytes);
+}
+
+// 上下左右の矢印キー(dir は 'A' 'B' 'C' 'D')。アプリケーションモード(CSI ? 1 h)なら ESC O A の形
+std::string App::ArrowKey(char dir) const {
+    return std::string(screen.AppCursorKeys() ? "\x1bO" : "\x1b[") + dir;
+}
+
+bool App::KeyDown(Key key, KeyModifiers mods) {
+    if(key == Key::Enter && !mods.alt) {   // Enter の直後をゆっくりにする設定のため
+        enterAt_ = Clock::now();
+        enterPressed_ = true;
+    }
+    // Shift+PageUp / PageDown: スクロールバッファを1ページずつさかのぼる・戻る(主画面だけ)
+    if((key == Key::PageUp || key == Key::PageDown) && mods.shift && !mods.control && !mods.alt &&
+       !screen.AlternateScreen()) {
+        int page = std::max(1, screen.Rows() - 1);
+        ScrollViewBy(key == Key::PageUp ? page : -page);
+        return true;
+    }
+    // Alt だけの矢印: ESC を前に付けて送る(従来どおり。emacs の M-←など)
+    if(mods.alt && !mods.shift && !mods.control) {
+        switch(key) {
+        case Key::Left: WriteToShell("\x1b" + ArrowKey('D')); return true;
+        case Key::Right: WriteToShell("\x1b" + ArrowKey('C')); return true;
+        case Key::Up: WriteToShell("\x1b" + ArrowKey('A')); return true;
+        case Key::Down: WriteToShell("\x1b" + ArrowKey('B')); return true;
+        default: break;
+        }
+    }
+    // 特殊キーをシェルへ送る(修飾キーつきも xterm と同じ形で。keys.h)
+    std::string bytes = SpecialKeySequence(key, mods, screen.AppCursorKeys());
+    if(bytes.empty()) return false;
+    if(mods.Code() == 1) {   // ページ送りの手がかり
+        if(key == Key::PageUp) visual.HintPage(-1);
+        else if(key == Key::PageDown) visual.HintPage(+1);
+    }
+    WriteToShell(bytes);
+    ClearSelection();   // 入力したら選択は解除する
+    return true;
+}
+
+void App::TypeChar(char32_t ch, bool control) {
+    ClearSelection();   // 入力したら選択は解除する
+    if(control && ch == U' ') {
+        WriteToShell(std::string(1, '\0'));   // Ctrl+Space: NUL(emacs の set-mark など)
+    } else if(control && ch <= 0x1f) {
+        char controlCode = (char)ch;
+        if(controlCode == 0x16) visual.HintPage(+1);   // C-v(emacs の次のページ)
+        WriteToShell(std::string(1, controlCode));
+    } else if(ch >= 0x20) {
+        WriteToShell(ToUtf8(ch));
+    }
+}
+
+void App::TypeAltChar(char32_t ch) {
+    if(ch == U'v') visual.HintPage(-1);   // M-v(emacs の前のページ)
+    WriteToShell("\x1b" + (ch ? ToUtf8(ch) : std::string()));
+}
+
+// マウスホイール。3つのモードがある:
+//   1. アプリがマウスの報告を求めている(CSI ? 1000 h など): ホイールをボタン 64/65 として報告する
+//   2. 代替画面(less、vim など)で、ホイールを矢印キーにするモード(CSI ? 1007 h、既定で有効): 上下の矢印キーを送る
+//   3. それ以外: スクロールバッファをさかのぼって見る
+// Shift を押しながら回すと、いつでも 3 になる(アプリに渡さず、端末の側でさかのぼる)
+void App::Wheel(int notches, int col, int row, bool shift, bool control) {
+    if(!shift && screen.MouseTracking() != 0) {
+        int c = col + 1, r = row + 1;   // 報告は 1 から数える
+        int button = (notches > 0 ? 64 : 65) + (control ? 16 : 0);
+        for(int i = 0; i < std::abs(notches); ++i) {
+            char report[32];
+            if(screen.MouseSgr()) {
+                snprintf(report, sizeof(report), "\x1b[<%d;%d;%dM", button, c, r);
+            } else {
+                if(c > 223 || r > 223) return;   // 従来の形式では送れない位置
+                snprintf(report, sizeof(report), "\x1b[M%c%c%c", 32 + button, 32 + c, 32 + r);
+            }
+            WriteToShell(report);
+        }
+        return;
+    }
+    if(!shift && screen.AlternateScreen() && screen.AlternateScroll()) {
+        std::string key = ArrowKey(notches > 0 ? 'A' : 'B');
+        std::string bytes;
+        for(int i = 0; i < std::abs(notches) * 3; ++i) bytes += key;
+        WriteToShell(bytes);
+        return;
+    }
+    ScrollViewBy(notches * 3);
+}
+
+void App::CellAt(int x, int y, int& col, int& row) const {
+    col = std::clamp(x / cell.width, 0, screen.Columns() - 1);
+    row = std::clamp(y / cell.height, 0, screen.Rows() - 1);
+}
+
+void App::ClearSelection() {
+    if(!selection.active && !selection.dragging) return;
+    selection.Clear();
+    if(invalidate) invalidate();
+}
+
+std::wstring App::SelectedText() const {
+    return SelectionText(screen, selection);
+}
+
+void App::Paste(const std::wstring& text) {
+    if(text.empty()) return;
+    ClearSelection();
+    WriteToShell(PasteText(text, screen.BracketedPaste()));
+}
+
+void App::ResizeToClient(int width, int height) {
+    int cols = std::max(kMinColumns, width / cell.width);
+    int rows = std::max(kMinRows, height / cell.height);
+    if(cols == screen.Columns() && rows == screen.Rows()) return;
+    screen.Resize(cols, rows);
+    Clock::time_point start = Clock::now();
+    if(pty) pty->Resize(cols, rows);
+    if(FILE* log = AnimLog()) {   // 調査用: シェルの大きさの変更にかかった時間
+        fprintf(log, "resize %dx%d: conpty=%.2fms\n", cols, rows, MillisecondsSince(start));
+        fflush(log);
+    }
+    selection.Clear();   // セル座標の選択は、大きさが変わると意味を失う
+    dirty_ = true;
+    if(invalidate) invalidate();
+}
+
+void App::ApplySettings() {
+    // 花火の白い玉は、設定の 100% が最初の版の 1/16。レンズフレアは 100% が最初の版と同じ強さ
+    visual.config.sparkFlash = settings.sparkFlash / 400.0f;
+    DisplayLook look;
+    look.flareIntensity = 0.6f * settings.flareStrength / 100.0f;
+    look.cursorIntensity = settings.cursorBrightness / 100.0f;
+    // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)
+    look.exposureStrength = 2.6f * settings.exposureStrength / 100.0f;
+    // 全体が暗いときに明るくする: 100% で、真っ暗に近い画面を最大 1.3 倍に
+    look.brightenStrength = 0.3f * settings.brightenStrength / 100.0f;
+    display->SetLook(look);
+    needsDraw_ = true;
+}
+
+bool App::SetCell(const CellMetrics& next) {
+    if(next == cell) return false;
+    cell = next;
+    display->SetCellMetrics(cell);
+    visual.SetCellMetrics(cell);
+    dirty_ = true;
+    needsDraw_ = true;
+    return true;
+}
+
+// シェル(ConPTY)は前に送った画面との差分しか送らないので、こちらで消しただけでは、変わらない所が空のままになる。
+// 大きさを一度変えて戻すと、画面全体を描き直して送ってくる(シェルにも大きさの変更が伝わる)
+void App::ResetTerminal() {
+    screen.Reset();
+    selection.Clear();
+    int cols = screen.Columns(), rows = screen.Rows();
+    if(pty) {
+        pty->Resize(cols - 1, rows);
+        pty->Resize(cols, rows);
+    }
+    dirty_ = true;
+    if(invalidate) invalidate();
+}
+
+// 変換中の文字列の並べ始め(いまのカーソルのセル)
+void App::CompositionOrigin(int& col, int& row) const {
+    col = screen.CursorX();
+    row = screen.CursorY() + screen.ViewOffset();
+}
+
+void App::CompositionAnchor(int& col, int& row) const {
+    int c0, r0;
+    CompositionOrigin(c0, r0);
+    std::vector<CompositionCell> cells;
+    LayoutComposition(ime, c0, r0, screen.Columns(), cells);
+    size_t at = (size_t)std::clamp(ime.caret, 0, (int)ime.text.size());
+    for(size_t i = 0; i < ime.target.size(); ++i) {
+        if(ime.target[i]) { at = i; break; }
+    }
+    col = cells[at].col;
+    row = cells[at].row;
+}
+
+void App::StartComposition() {
+    if(screen.ViewOffset() > 0) {   // さかのぼって見ていたら、いまの画面へ戻る(入力の場所を見せる)
+        screen.ScrollViewToBottom();
+        selection.Clear();
+        dirty_ = true;
+    }
+    ime.Clear();
+}
+
+void App::UpdateComposition(const std::u32string* committedText, const CompositionView* composing) {
+    if(committedText) {
+        std::string bytes;
+        for(char32_t cp : *committedText) bytes += ToUtf8(cp);
+        // 確定: シェルへ送る。送り返されてきた文字が、ふつうの出現として(波と花火つきで)現れる。
+        // 送り返されてくるまでの一瞬に何も見えなくならないよう、確定した文字列をしばらく描き続ける
+        if(!bytes.empty()) {
+            WriteToShell(bytes);
+            committed = ime;
+            committed.text = *committedText;
+            committed.target.assign(committedText->size(), 0);
+            committed.clauseStart.assign(committedText->size(), 0);
+            committed.caret = (int)committedText->size();
+            committed.active = true;
+            committedAt_ = Clock::now();
+        }
+    }
+    if(composing) {
+        const CompositionView& next = *composing;
+        // 打った文字(文字列が伸び、カーソルの左に新しい文字が来た)から、入力と同じ火花を出す。
+        // 変換(Space)で文字列が入れ替わるときは出さない
+        if(next.text.size() > ime.text.size() && next.caret > 0 && next.caret <= (int)next.text.size() &&
+           next.text.compare(0, ime.text.size(), ime.text) == 0) {
+            int c0, r0;
+            CompositionOrigin(c0, r0);
+            std::vector<CompositionCell> cells;
+            LayoutComposition(next, c0, r0, screen.Columns(), cells);
+            const CompositionCell& c = cells[next.caret - 1];
+            visual.Spark(next.text[next.caret - 1], c.cells, (float)(c.col * cell.width),
+                         (float)(c.row * cell.height));
+        }
+        ime = next;
+    } else if(committedText) {
+        ime.Clear();   // 確定だけで、変換中の文字列が残っていない
+    }
+    display->SetComposition(ime.active ? ime : committed);
+    visual.RestartCursorBlink();
+    dirty_ = true;
+    if(invalidate) invalidate();
+}
+
+void App::EndComposition() {
+    ime.Clear();
+    display->SetComposition(committed);   // 確定した文字列は、送り返されてくるまで描き続ける
+    dirty_ = true;
+    if(invalidate) invalidate();
+}
+
+void App::SetImeOn(bool on) {
+    if(on == display->ImeOn()) return;
+    display->SetImeOn(on);
+    needsDraw_ = true;
+    if(invalidate) invalidate();
+}

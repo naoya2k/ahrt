@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// win32.h — Windows の層(src/win32/)の共通の読み込み。
+// 中核(src/)は OS に依らず、windows.h を読まない。Windows の API を使うのは、この層のファイルだけ
+#pragma once
+#define _WIN32_WINNT 0x0A00   // windows.h の前に決める(ConPTY などの Windows 10 の API)
+#include <windows.h>
+#include "../common.h"
+
+// ConPTY の読み取りスレッドからウィンドウへの通知
+constexpr UINT WM_TERMINAL_DATA = WM_APP + 1;   // lParam: OutputPacket*
+constexpr UINT WM_TERMINAL_EXIT = WM_APP + 2;   // 子プロセス(bash)が終了した

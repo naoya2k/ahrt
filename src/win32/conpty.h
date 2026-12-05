@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // conpty.h — ConPTYとシェル(既定は Cygwin bash)の起動・入出力・終了待ち
 #pragma once
-#include "common.h"
+#include "win32.h"
+#include "../pty.h"
 
 struct OutputPacket { std::string bytes; };
 
-class PseudoConsole {
+class PseudoConsole : public Pty {
 public:
     // commandLine: 起動するシェル(例 "C:\cygwin64\bin\bash.exe --login -i"、"pwsh.exe")。
     // 実行ファイルは PATH からも探す。作業フォルダは利用者のホーム(%USERPROFILE%)
@@ -70,14 +71,14 @@ public:
         return readerThread_ != nullptr;
     }
 
-    void Write(const std::string& bytes) {
+    void Write(const std::string& bytes) override {
         if(!inputWrite_ || bytes.empty()) return;
         DWORD written = 0;
         WriteFile(inputWrite_, bytes.data(), (DWORD)bytes.size(), &written, nullptr);
     }
 
     // 端末の大きさを ConPTY に伝える。ConPTY は bash へ SIGWINCH を送り、画面を描き直して送ってくる
-    void Resize(int columns, int rows) {
+    void Resize(int columns, int rows) override {
         if(!pseudoConsole_) return;
         COORD size{(SHORT)columns, (SHORT)rows};
         ResizePseudoConsole(pseudoConsole_, size);

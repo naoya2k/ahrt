@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // settings_dialog.h — 設定画面(モードレスのダイアログ。開いたまま端末を使って、効果を確かめられる)
 #pragma once
-#include "settings.h"   // common.h(windows.h の前に _WIN32_WINNT を決める)を先に
+#include "win32.h"   // windows.h の前に _WIN32_WINNT を決める
+#include "../settings.h"
 #include <functional>
 
 struct SettingsDialogHooks {

@@ -4,6 +4,14 @@
 #include "common.h"
 #include <string>
 
+// 特殊キー(OS に依らない名前。OS のキーの番号からの読み替えは、それぞれの層で行う)
+enum class Key {
+    None,
+    Up, Down, Right, Left, Home, End, Insert, Delete, PageUp, PageDown,
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    Tab, Backspace, Enter, Escape,
+};
+
 // 押されている修飾キー
 struct KeyModifiers {
     bool shift = false;
@@ -21,8 +29,8 @@ struct KeyModifiers {
 //   * Tab: TAB。Shift+Tab は ESC [ Z
 //   * Backspace: DEL(0x7f)。Ctrl+Backspace は BS(0x08。単語の削除に割り当てるシェルが多い)
 //   * Enter: CR。Escape: ESC
-// Alt だけの Enter / Backspace / Tab / Escape は、ここでは扱わない(WM_SYSCHAR が ESC を前につけて送る)
-inline std::string SpecialKeySequence(unsigned key, KeyModifiers mods, bool appCursorKeys) {
+// Alt だけの Enter / Backspace / Tab / Escape は、ここでは扱わない(文字の入力の側が ESC を前につけて送る)
+inline std::string SpecialKeySequence(Key key, KeyModifiers mods, bool appCursorKeys) {
     const int m = mods.Code();
     auto csi = [&](const char* body, char final) {        // ESC [ body ; m final(修飾なしなら body final)
         std::string s = "\x1b[";
@@ -35,32 +43,32 @@ inline std::string SpecialKeySequence(unsigned key, KeyModifiers mods, bool appC
         return "\x1b[1;" + std::to_string(m) + final;
     };
     switch(key) {
-    case VK_UP: return letter('A', appCursorKeys);
-    case VK_DOWN: return letter('B', appCursorKeys);
-    case VK_RIGHT: return letter('C', appCursorKeys);
-    case VK_LEFT: return letter('D', appCursorKeys);
-    case VK_HOME: return letter('H', false);
-    case VK_END: return letter('F', false);
-    case VK_INSERT: return csi("2", '~');
-    case VK_DELETE: return csi("3", '~');
-    case VK_PRIOR: return csi("5", '~');
-    case VK_NEXT: return csi("6", '~');
-    case VK_F1: return letter('P', true);
-    case VK_F2: return letter('Q', true);
-    case VK_F3: return letter('R', true);
-    case VK_F4: return letter('S', true);
-    case VK_F5: return csi("15", '~');
-    case VK_F6: return csi("17", '~');
-    case VK_F7: return csi("18", '~');
-    case VK_F8: return csi("19", '~');
-    case VK_F9: return csi("20", '~');
-    case VK_F10: return csi("21", '~');
-    case VK_F11: return csi("23", '~');
-    case VK_F12: return csi("24", '~');
-    case VK_TAB: return mods.alt ? "" : mods.shift ? "\x1b[Z" : "\t";
-    case VK_BACK: return mods.alt ? "" : mods.control ? "\x08" : "\x7f";
-    case VK_RETURN: return mods.alt ? "" : "\r";
-    case VK_ESCAPE: return mods.alt ? "" : "\x1b";
+    case Key::Up: return letter('A', appCursorKeys);
+    case Key::Down: return letter('B', appCursorKeys);
+    case Key::Right: return letter('C', appCursorKeys);
+    case Key::Left: return letter('D', appCursorKeys);
+    case Key::Home: return letter('H', false);
+    case Key::End: return letter('F', false);
+    case Key::Insert: return csi("2", '~');
+    case Key::Delete: return csi("3", '~');
+    case Key::PageUp: return csi("5", '~');
+    case Key::PageDown: return csi("6", '~');
+    case Key::F1: return letter('P', true);
+    case Key::F2: return letter('Q', true);
+    case Key::F3: return letter('R', true);
+    case Key::F4: return letter('S', true);
+    case Key::F5: return csi("15", '~');
+    case Key::F6: return csi("17", '~');
+    case Key::F7: return csi("18", '~');
+    case Key::F8: return csi("19", '~');
+    case Key::F9: return csi("20", '~');
+    case Key::F10: return csi("21", '~');
+    case Key::F11: return csi("23", '~');
+    case Key::F12: return csi("24", '~');
+    case Key::Tab: return mods.alt ? "" : mods.shift ? "\x1b[Z" : "\t";
+    case Key::Backspace: return mods.alt ? "" : mods.control ? "\x08" : "\x7f";
+    case Key::Enter: return mods.alt ? "" : "\r";
+    case Key::Escape: return mods.alt ? "" : "\x1b";
     default: return "";
     }
 }

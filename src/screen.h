@@ -15,8 +15,8 @@ struct ScrollEvent {
 
 struct TerminalCell {
     char32_t ch = U' ';
-    COLORREF fg = kDefaultFg;
-    COLORREF bg = kDefaultBg;
+    Color fg = kDefaultFg;
+    Color bg = kDefaultBg;
     GlyphId id = 0;       // 0 = 空白(グリフなし)。全角の後続セルも 0
     uint8_t width = 1;    // 1=通常  2=全角の先頭  0=全角の後続(先頭の右隣)
 };
@@ -347,12 +347,12 @@ public:
             else if(p >= 90 && p <= 97) fg_ = BasicColor(p - 90, true);
             else if(p >= 100 && p <= 107) bg_ = BasicColor(p - 100, true);
             else if(p == 38 || p == 48) {
-                COLORREF& target = (p == 38) ? fg_ : bg_;
+                Color& target = (p == 38) ? fg_ : bg_;
                 if(i + 2 < params.size() && params[i + 1] == 5) {
                     target = Color256(params[i + 2]);
                     i += 2;
                 } else if(i + 4 < params.size() && params[i + 1] == 2) {
-                    target = RGB(params[i + 2] & 255, params[i + 3] & 255, params[i + 4] & 255);
+                    target = Rgb(params[i + 2] & 255, params[i + 3] & 255, params[i + 4] & 255);
                     i += 4;
                 }
             }
@@ -541,8 +541,8 @@ private:
     // 同じ文字・同じ色の再描画では ID を維持し、再発光させない
     // width=2 のときは (x,y) に先頭、(x+1,y) に後続を置く
     void WriteCell(int x, int y, char32_t ch, int width) {
-        COLORREF fg = reverse_ ? bg_ : fg_;
-        COLORREF bg = reverse_ ? fg_ : bg_;
+        Color fg = reverse_ ? bg_ : fg_;
+        Color bg = reverse_ ? fg_ : bg_;
         TerminalCell& cell = Cell(x, y);
 
         // ConPTYは、変更範囲を全角の右半分(後続セル)から描き始め、空白を1つ書くことがある
@@ -601,17 +601,17 @@ private:
         return blank;
     }
 
-    static COLORREF Color256(int n) {
+    static Color Color256(int n) {
         n = std::clamp(n, 0, 255);
         if(n < 8) return BasicColor(n, false);
         if(n < 16) return BasicColor(n - 8, true);
         if(n < 232) {
             n -= 16;
             auto level = [](int v) { return v == 0 ? 0 : 55 + v * 40; };
-            return RGB(level(n / 36), level((n / 6) % 6), level(n % 6));
+            return Rgb(level(n / 36), level((n / 6) % 6), level(n % 6));
         }
         int g = 8 + (n - 232) * 10;
-        return RGB(g, g, g);
+        return Rgb(g, g, g);
     }
 
     // 範囲を空白にする。範囲の端が全角を切るときは、その全角も一緒に消す
@@ -638,14 +638,14 @@ private:
         ClearCells(row, 0, cols_ - 1);
     }
 
-    static COLORREF BasicColor(int index, bool bright) {
-        static const COLORREF normal[] = {
-            RGB(0,0,0), RGB(205,49,49), RGB(13,188,121), RGB(229,229,16),
-            RGB(36,114,200), RGB(188,63,188), RGB(17,168,205), RGB(229,229,229)
+    static Color BasicColor(int index, bool bright) {
+        static const Color normal[] = {
+            Rgb(0,0,0), Rgb(205,49,49), Rgb(13,188,121), Rgb(229,229,16),
+            Rgb(36,114,200), Rgb(188,63,188), Rgb(17,168,205), Rgb(229,229,229)
         };
-        static const COLORREF high[] = {
-            RGB(102,102,102), RGB(241,76,76), RGB(35,209,139), RGB(245,245,67),
-            RGB(59,142,234), RGB(214,112,214), RGB(41,184,219), RGB(255,255,255)
+        static const Color high[] = {
+            Rgb(102,102,102), Rgb(241,76,76), Rgb(35,209,139), Rgb(245,245,67),
+            Rgb(59,142,234), Rgb(214,112,214), Rgb(41,184,219), Rgb(255,255,255)
         };
         return bright ? high[index] : normal[index];
     }
@@ -694,8 +694,8 @@ private:
 
     struct SavedCursor {
         int x = 0, y = 0;
-        COLORREF fg = kDefaultFg;
-        COLORREF bg = kDefaultBg;
+        Color fg = kDefaultFg;
+        Color bg = kDefaultBg;
         bool reverse = false;
         bool wrapPending = false;
     };
@@ -731,8 +731,8 @@ private:
     std::vector<ScrollEvent> scrolls_;  // スクロールの記録(古いものは捨てる)
     uint64_t scrollBase_ = 0;           // scrolls_[0] の通し番号
     bool screenReverseSeen_ = false;   // CSI ? 5 h が届いて、まだ l が届いていない
-    COLORREF fg_ = kDefaultFg;
-    COLORREF bg_ = kDefaultBg;
+    Color fg_ = kDefaultFg;
+    Color bg_ = kDefaultBg;
     bool reverse_ = false;
     GlyphId nextId_ = 1;
 };

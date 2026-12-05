@@ -172,13 +172,13 @@ make clean    # 作ったもの(bin/)を消す
 bash ─(ConPTY)→ ReaderProc(別スレッド)
                     │ PostMessage(WM_TERMINAL_DATA)
                     ▼
-        FeedUtf8 → VtParser → TerminalScreen(真実)
+        App::OnOutput → VtParser → TerminalScreen(真実)
                                    │
    メッセージループ(スワップチェーンの「次のフレームを描いてよい」の合図を待つ。約16msごと)
                                    │
-                              Frame → VisualTerminal::Tick  (表示状態の更新)
+                              App::Frame → VisualTerminal::Tick  (表示状態の更新)
                                    │
-                              Renderer::Draw: Direct2D で HDR(FP16)に描く
+                              Display::Draw(Renderer): Direct2D で HDR(FP16)に描く
                                    → Direct3D 11 でブルーム・トーンマッピング → 画面
 ```
 
@@ -186,11 +186,12 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 - 溜めるフレームは1枚(`SetMaximumFrameLatency(1)`)なので、入力から画面までの遅れは増えません。以前のタイマー(実際には約32msごと)より、更新の間隔は短くなりました。
 - 窓をドラッグで動かす・大きさを変えている間は Windows 自身のループが回るので、`WM_PAINT` で直接描きます。そのときも、描く前に必ずスワップチェーンの合図を待ちます。待たずに画面に出すと合図の数がずれて増え、その後ずっと、フレームが画面の更新を待たずに先へ溜まって、入力から表示までが遅れます(リサイズを繰り返すと重くなった不具合)。`AHRT_ANIMLOG` の記録で `dt` が 1tick 未満のフレームが続いていたら、この状態です。
 
-- **`PseudoConsole`:** ConPTYとbashの起動・入出力・終了待ちを担当します。出力の読み取りスレッドと、bash終了を待つスレッドを持ちます。
+- **`App`:** 中核です(`app.h` / `app.cpp`)。端末・表示の状態・選択・設定を持ち、Windows の層(`win32/main.cpp`)から渡されるキー・ホイール・IME・シェルの出力を処理し、`Frame` でフレームを進めて `Display` に描かせます。`windows.h` は読みません。
+- **`PseudoConsole`:** `Pty` の実装です。ConPTYとbashの起動・入出力・終了待ちを担当します。出力の読み取りスレッドと、bash終了を待つスレッドを持ちます。
 - **`VtParser`:** 状態機械で、エスケープシーケンスを解釈して `TerminalScreen` を操作します。状態は Ground、Escape、Csi、Osc、OscEscape です。
 - **`TerminalScreen`:** 端末の真実です。セルの格子(主画面と代替画面の2枚)、カーソル、スクロール領域、現在の色、桁数・行数を持ちます。アニメーションの状態は持ちません。
 - **`VisualTerminal`:** 表示上の状態だけを持ちます。グリフごとの座標と、付与されたアニメーション種別とその経過時間です。
-- **`Renderer`:** Direct2D と DirectWrite で HDR に描き、Direct3D 11 でブルームをかけて表示します(`renderer.h` / `renderer.cpp`)。`VisualTerminal::CollectGlyphs` が並べた「描く文字の一覧」と、真実のセルの背景・選択・カーソルを描きます。アニメーションの計算はしません。
+- **`Renderer`:** Direct2D と DirectWrite で HDR に描き、Direct3D 11 でブルームをかけて表示します(`Display` の実装。`win32/renderer.h` / `win32/renderer.cpp`)。`VisualTerminal::CollectGlyphs` が並べた「描く文字の一覧」と、真実のセルの背景・選択・カーソルを描きます。アニメーションの計算はしません。
   - **HDR:** Direct2D は浮動小数(FP16)のテクスチャに描くので、色は 1.0 を超えてよいです。文字や火花の明るさの倍率(`GlyphLook::intensity`、`ParticleDraw::intensity`)で 1.0 を超える明るさを出します。加算合成の火花は、重なるほど 1.0 を超えて明るくなります。
   - **ブルーム:** 明るい部分(`bloomThreshold` = 1.0 前後から上。`bloomKnee` の幅でなめらかに)だけを取り出して 1/2 に縮小し、さらに 1/64 まで6段縮小を重ね、テント状のフィルタで拡大しながら1段ずつ足し戻して、元の絵に `bloomIntensity` 倍で足します。シェーダーは HLSL をソースに埋め込み、起動時に `D3DCompile` でコンパイルします。
   - **レンズフレア:** 明るい部分を、画面の中心を挟んだ反対側に5つの「ゴースト」として映し(ゴーストごとに色味を変える)、中心を囲む「ハロー」の輪と、RGB を少しずつずらした色収差(虹色のふち)をつけて足します。元の絵は、1/2 の明るい部分から 4×4 画素のいちばん明るい値を取って 1/8 にしたものです(平均で縮小すると、1〜2px の火花は薄まって消えるため)。ゴーストは、映る場所が画面の端に近いほど弱くなります。調整は `flareIntensity`(0 で無効)、`flareGhostDispersal`、`flareHaloWidth`、`flareChroma` です。
@@ -245,7 +246,7 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 
 - **数値を変える:** `animation.h` の `AnimationConfig` の既定値を書き換えます(時間は tick)。
 - **ON/OFFする:** 出現と再表示は、種別ごとの設定(`typed`、`burst`、`bulk`、`reveal`)の時間を 0 にします。出現・再表示の4つの種別は、関数も設定の構造体(`TypedConfig` など)も別々で、共通の形を持ちません。種別ごとにまったく違う動きにしてかまいません。そのほかは `fadeEnabled`、`slideEnabled`、`cursorSmooth` を `false` にします。
-- **起動時にコードから変える:** `g.visual.config.typed.glowTicks = 120;` のように、`VisualTerminal::config` を書き換えます。
+- **起動時にコードから変える:** `g.app.visual.config.typed.glowTicks = 120;`(`win32/main.cpp`) のように、`VisualTerminal::config` を書き換えます。
 - **動きを変える:** `animation.cpp` の種別ごとの関数(`AnimateTyped`、`AnimateMove`、`AnimateVanish` など)を書き換えます。入力は、その効果が始まってからの時間 `t` と、効果をかける前の見た目です。出力は見た目(`GlyphLook`)と、戻り値の「時刻 `t` でまだ続いているか」です。終わりの判断も、この関数の中で行います。
 - **種別を足す:** `AnimKind` に1つ足し、`animation.cpp` で関数(`AnimateXxx`)を1つ書いて、`kAnimations` の表に1行足します。グリフに付与するのは `StartAnim(g, AnimKind::Xxx, config)` です。関数が false を返すと、`Tick` がその種別を外します(消去なら文字を捨てます)。`t = 0` で false を返す種別は始めません。
 
@@ -265,34 +266,48 @@ README.ja.md   この文書
 LICENSE        Apache License 2.0
 NOTICE         著作権表示
 Makefile       ビルド
-src/           ソース(C++)とリソース
+src/           ソース(C++)。OS に依らない中核
+src/win32/     Windows の層(窓、描画、ConPTY、設定の保存と設定画面)とリソース
 tests/         ウィンドウ無しの検証
 doc/           設計メモ・計画
 third_party/   exe に静的に入るランタイムの著作権表示
 bin/           ビルドで作られるもの(make が作る。git には入れない)
 ```
 
-ソースは役割ごとに分けていますが、細かくは割っていません。`screen.h`、`vt_parser.h`、`conpty.h` はヘッダだけで完結しています(`.cpp` はありません)。
+ソースは2つの層に分けています。`src/` の中核は `windows.h` を読まず、OS の機能は `Display`(描く)と `Pty`(シェルとの入出力)の2つのインターフェースを通してだけ使います。`src/win32/` は Windows の層で、窓・キー・マウス・IME・クリップボードの出来事を `App` の関数の呼び出しに読み替え、`Display` と `Pty` を Direct2D と ConPTY で実装します。ほかの OS に移すときは、`src/win32/` に当たる層を書けば済むようにしています。`make test` は、中核が `windows.h` を読んでいないことも確かめます(`make check-core`)。
 
-**`src/`**
+`screen.h`、`vt_parser.h`、`conpty.h` はヘッダだけで完結しています(`.cpp` はありません)。
+
+**`src/`(中核)**
 
 | ファイル | 役割 |
 |---|---|
-| `common.h` | 全ファイル共通の定数(画面サイズ、色)と型(`GlyphId`、セルの大きさとフォントの `CellMetrics`) |
+| `common.h` | 全ファイル共通の定数(画面サイズ、色)と型(`GlyphId`、色の `Color`、セルの大きさとフォントの `CellMetrics`) |
+| `app.h` / `app.cpp` | `App`: アプリの中核。端末・表示の状態・選択・設定を持ち、キー・ホイール・IME・シェルの出力を受けて、フレームを進めて描かせる |
+| `display.h` | `Display`: 描画のインターフェース(OS の層が実装する) |
+| `pty.h` | `Pty`: シェルとの入出力のインターフェース(OS の層が実装する) |
+| `keys.h` | 特殊キー(`Key`)と、シェルへ送るエスケープシーケンス(`SpecialKeySequence`) |
 | `selection.h` | 範囲選択(`Selection`)と、コピー・貼り付け用のテキスト変換(`SelectionText`、`PasteText`)。クリップボードには触れない |
 | `unicode.h` | UTF-8デコード、UTF-16/UTF-8変換、文字幅の判定(`CharWidth`) |
 | `screen.h` | `TerminalScreen`: 端末の真実(セルの格子、カーソル、スクロール領域、色、代替画面、大きさの変更) |
 | `vt_parser.h` | `VtParser`: エスケープシーケンスを解釈して画面を操作する |
-| `conpty.h` | `PseudoConsole`: ConPTYとbashの起動・入出力・終了待ち |
 | `animation.h` / `animation.cpp` | Visual層: アニメーションの設定、効果、描く文字の一覧(描画の方法は知らない) |
-| `renderer.h` / `renderer.cpp` | 描画: Direct2D と DirectWrite。文字の形とインクの中心のキャッシュ |
-| `main.cpp` | ウィンドウ、キー入力、マウスホイール、IME のメッセージ、全体の組み立て |
 | `ime.h` | IME の変換中の文字列(`CompositionView`)と、その並べ方(`LayoutComposition`) |
 | `emoji.h` | カラーで描く絵文字の判定(`IsColorEmoji`)と、光る絵文字の表(`EmojiLightOf`)と光り方(`EmojiGlow`) |
-| `settings.h` | 設定の値(`AppSettings`)と保存・読み込み(`%APPDATA%\ahrt\settings.ini`) |
+| `settings.h` | 設定の値(`AppSettings`)。保存・読み込みは OS の層 |
+| `version.h` | バージョン番号(ここだけを書き換えると、exe のバージョン情報に入る) |
+
+**`src/win32/`(Windows の層)**
+
+| ファイル | 役割 |
+|---|---|
+| `win32.h` | `windows.h` を読む所。Windows の層だけのメッセージ番号(`WM_TERMINAL_DATA` など) |
+| `main.cpp` | ウィンドウ、キー・マウス・IME のメッセージを `App` へ渡す、クリップボード、窓の大きさ、メッセージループ |
+| `renderer.h` / `renderer.cpp` | `Renderer`(`Display` の実装): Direct2D と DirectWrite と Direct3D 11。文字の形とインクの中心のキャッシュ |
+| `conpty.h` | `PseudoConsole`(`Pty` の実装): ConPTYとbashの起動・入出力・終了待ち |
+| `settings_store.cpp` | 設定の保存・読み込み(`%APPDATA%\ahrt\settings.ini`)と既定のシェル |
 | `settings_dialog.h` / `settings_dialog.cpp` | 設定画面(モードレス。リソースを使わずコントロールをコードで並べる) |
 | `ahrt.rc` / `ahrt.manifest` / `ahrt.ico` | アイコン、マニフェスト(設定画面のコントロールを今の見た目にする)、バージョン情報の埋め込み |
-| `version.h` | バージョン番号(ここだけを書き換えると、exe のバージョン情報に入る) |
 
 **`tests/`**
 
@@ -308,7 +323,7 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 | `INVENTIONS.md` | 発明メモ(非公開)。特許になりうる工夫を、日付・問題・解き方・先行技術の候補とともに記録する |
 | `images/` | README のスクリーンショットと動画(GIF) |
 
-**その他:** `Makefile` はビルド(`make`)、起動(`make run`)、テスト(`make test`)、再生ツール(`make replay`)。作ったものはすべて `bin/` に置きます。どれも静的リンクなので、MinGW の DLL が無くても動きます。
+**その他:** `Makefile` はビルド(`make`)、起動(`make run`)、テスト(`make test`。中核が `windows.h` を読んでいないことの確認 `make check-core` も行う)、再生ツール(`make replay`)。作ったものはすべて `bin/` に置きます。どれも静的リンクなので、MinGW の DLL が無くても動きます。
 
 ## 不具合の調べ方(記録と再生)
 

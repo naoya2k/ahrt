@@ -216,7 +216,7 @@ int main() {
     {
         AnimationConfig c;
         GlyphLook base;
-        base.color = RGB(200, 200, 200);
+        base.color = Rgb(200, 200, 200);
         auto sameLook = [](const GlyphLook& a, const GlyphLook& b) {
             return a.scale == b.scale && a.offsetX == b.offsetX && a.offsetY == b.offsetY &&
                    a.color == b.color;
@@ -560,7 +560,7 @@ int main() {
 
         // t がマイナスのあいだは効果なし(元の見た目のまま)で、続いている扱い
         GlyphLook base, out;
-        base.color = RGB(10, 20, 30);
+        base.color = Rgb(10, 20, 30);
         AnimState s;
         CHECK(AnimateGlyph(AnimKind::Burst, -5, s, v.config, base, out));
         CHECK(out.color == base.color && out.scale == base.scale && out.alpha == base.alpha);
@@ -798,29 +798,29 @@ int main() {
 
     Test("特殊キー: 修飾キーつきも xterm と同じ形で送る");
     {
-        auto key = [](unsigned vk, bool shift = false, bool alt = false, bool control = false, bool app = false) {
+        auto key = [](Key vk, bool shift = false, bool alt = false, bool control = false, bool app = false) {
             KeyModifiers m;
             m.shift = shift;
             m.alt = alt;
             m.control = control;
             return SpecialKeySequence(vk, m, app);
         };
-        CHECK(key(VK_LEFT) == "\x1b[D");
-        CHECK(key(VK_LEFT, false, false, false, true) == "\x1bOD");   // アプリケーションモード
-        CHECK(key(VK_LEFT, false, false, true) == "\x1b[1;5D");       // Ctrl+←
-        CHECK(key(VK_RIGHT, false, false, true, true) == "\x1b[1;5C"); // 修飾つきはモードによらない
-        CHECK(key(VK_UP, true) == "\x1b[1;2A");                       // Shift+↑
-        CHECK(key(VK_HOME) == "\x1b[H" && key(VK_END, false, false, true) == "\x1b[1;5F");
-        CHECK(key(VK_DELETE) == "\x1b[3~" && key(VK_DELETE, false, false, true) == "\x1b[3;5~");
-        CHECK(key(VK_PRIOR) == "\x1b[5~" && key(VK_NEXT, true, true, true) == "\x1b[6;8~");
-        CHECK(key(VK_F1) == "\x1bOP" && key(VK_F4) == "\x1bOS" && key(VK_F1, true) == "\x1b[1;2P");
-        CHECK(key(VK_F5) == "\x1b[15~" && key(VK_F10) == "\x1b[21~" && key(VK_F12) == "\x1b[24~");
-        CHECK(key(VK_F12, false, true) == "\x1b[24;3~");
-        CHECK(key(VK_TAB) == "\t" && key(VK_TAB, true) == "\x1b[Z");
-        CHECK(key(VK_BACK) == "\x7f" && key(VK_BACK, false, false, true) == "\x08");
-        CHECK(key(VK_RETURN) == "\r" && key(VK_ESCAPE) == "\x1b");
-        CHECK(key(VK_RETURN, false, true).empty());   // Alt+Enter などは WM_SYSCHAR に任せる
-        CHECK(key('A').empty());                      // 特殊キーではない
+        CHECK(key(Key::Left) == "\x1b[D");
+        CHECK(key(Key::Left, false, false, false, true) == "\x1bOD");   // アプリケーションモード
+        CHECK(key(Key::Left, false, false, true) == "\x1b[1;5D");       // Ctrl+←
+        CHECK(key(Key::Right, false, false, true, true) == "\x1b[1;5C"); // 修飾つきはモードによらない
+        CHECK(key(Key::Up, true) == "\x1b[1;2A");                       // Shift+↑
+        CHECK(key(Key::Home) == "\x1b[H" && key(Key::End, false, false, true) == "\x1b[1;5F");
+        CHECK(key(Key::Delete) == "\x1b[3~" && key(Key::Delete, false, false, true) == "\x1b[3;5~");
+        CHECK(key(Key::PageUp) == "\x1b[5~" && key(Key::PageDown, true, true, true) == "\x1b[6;8~");
+        CHECK(key(Key::F1) == "\x1bOP" && key(Key::F4) == "\x1bOS" && key(Key::F1, true) == "\x1b[1;2P");
+        CHECK(key(Key::F5) == "\x1b[15~" && key(Key::F10) == "\x1b[21~" && key(Key::F12) == "\x1b[24~");
+        CHECK(key(Key::F12, false, true) == "\x1b[24;3~");
+        CHECK(key(Key::Tab) == "\t" && key(Key::Tab, true) == "\x1b[Z");
+        CHECK(key(Key::Backspace) == "\x7f" && key(Key::Backspace, false, false, true) == "\x08");
+        CHECK(key(Key::Enter) == "\r" && key(Key::Escape) == "\x1b");
+        CHECK(key(Key::Enter, false, true).empty());   // Alt+Enter などは文字の入力の側に任せる
+        CHECK(key(Key::None).empty());                // 特殊キーではない
     }
 
     Test("絵文字: カラーで描く文字と、光る絵文字の光り方の約束");

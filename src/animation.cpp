@@ -6,15 +6,15 @@
 // ---------------------------------------------------------------------------
 // 色の補助
 // ---------------------------------------------------------------------------
-static COLORREF Lerp(COLORREF a, COLORREF b, float t) {
+static Color Lerp(Color a, Color b, float t) {
     float m = std::clamp(1 - t, 0.0f, 1.0f);
     t = std::clamp(t, 0.0f, 1.0f);
     auto mix = [t](int x, int y) { return (int)(x + (y - x) * t); };
-    return RGB(mix(GetRValue(a), GetRValue(b)), mix(GetGValue(a), GetGValue(b)),
-               mix(GetBValue(a), GetBValue(b)));
+    return Rgb(mix(RedOf(a), RedOf(b)), mix(GreenOf(a), GreenOf(b)),
+               mix(BlueOf(a), BlueOf(b)));
 }
 
-static COLORREF Rainbow(float degrees, float brightness) {
+static Color Rainbow(float degrees, float brightness) {
     float h = std::fmod(degrees + 360*12, 360.0f) / 60.0f;
     float f = h - std::floor(h);
     float q = 1.0f - f;
@@ -27,7 +27,7 @@ static COLORREF Rainbow(float degrees, float brightness) {
     case 4: r = f; g = 0; b = 1; break;
     default: r = 1; g = 0; b = q; break;
     }
-    return RGB((int)((80 + r * 175) * brightness), (int)((80 + g * 175) * brightness), (int)((80 + b * 175) * brightness));
+    return Rgb((int)((80 + r * 175) * brightness), (int)((80 + g * 175) * brightness), (int)((80 + b * 175) * brightness));
 }
 
 // ---------------------------------------------------------------------------
@@ -74,14 +74,14 @@ static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
     out = base;
     // if (t >= 120) return false;
 	// if (t <= 40) {
-	// 	out.color = RGB(255,255,255);
+	// 	out.color = Rgb(255,255,255);
 	// 	out.scale = 1.0f + (40 - t) / 80;
 	// } else {
-   // 	out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+   // 	out.color = Lerp(out.color, Rgb(255,255,255), 1.0f - (t - 40) / 80.0f);
 	// }
     if (t >= 200) return false;
 	//	if (t <= 40) {
-	//		out.color = RGB(255,255,255);
+	//		out.color = Rgb(255,255,255);
 	//		out.intensity = 1.0f + 4.0f * (1.0f - t / 40.0f);   // HDR: 出た瞬間は 5倍で光り、1倍へ
 	//	} else if (t <= 120) {
 	//	} else {
@@ -99,10 +99,10 @@ static bool AnimateBulk(float t, const AnimState&, const AnimationConfig& c,
     out = base;
     if (t >= 120) return false;
 	if (t <= 40) {
-		out.color = RGB(255,255,255);
+		out.color = Rgb(255,255,255);
 		out.intensity = 1.0f + 2.0f * (1.0f - t / 40.0f);   // HDR: 数文字より控えめに光る(最大3倍)
 	} else {
-		out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+		out.color = Lerp(out.color, Rgb(255,255,255), 1.0f - (t - 40) / 80.0f);
 	}
     return true;
 }
@@ -1179,8 +1179,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         // 光漏れ: 毎回ちがう隅から、暖色の大きな光を2つにじませる。
         //   1つ目: 選んだ隅の少し外に中心を置いた、大きな楕円。隅に沿って流れる
         //   2つ目: その隅の隣の辺の、どこか外側に置いた、小さめの楕円。1つ目と逆へ流れる
-        static const COLORREF warm[] = {RGB(255, 120, 40), RGB(255, 70, 110), RGB(255, 180, 70), RGB(255, 80, 50),
-                                        RGB(230, 90, 200)};
+        static const Color warm[] = {Rgb(255, 120, 40), Rgb(255, 70, 110), Rgb(255, 180, 70), Rgb(255, 80, 50),
+                                        Rgb(230, 90, 200)};
         const int warmCount = (int)(sizeof(warm) / sizeof(warm[0]));
         int corner = std::min(3, (int)(Random() * 4));
         float sx = (corner & 1) ? 1.0f : -1.0f;       // 隅の向き(右なら +1)
@@ -1337,7 +1337,7 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
     float hue = Random() * 360.0f;
     // カラーの絵文字なら、その絵文字の色の火花にする(🍓 なら赤と緑、🌊 なら青と白)。
     // 色は絵文字の中での割合で並んでいる(多い色ほど多くの枠を占める)ので、枠から無作為に選ぶ
-    COLORREF palette[8];
+    Color palette[8];
     int paletteCount = glyphPalette ? std::clamp(glyphPalette(ch, palette, 8), 0, 8) : 0;
     for(int i = 0; i < count; ++i) {
         Particle p;
@@ -1395,7 +1395,7 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
         p.life = 24.0f + Random() * 36.0f;                  // 24〜60tick(0.1〜0.25秒)
         p.size = (0.5f + Random() * 0.6f) * s;
         p.gravity *= s;
-        p.color = Lerp(RGB(150, 190, 255), RGB(235, 240, 255), Random());
+        p.color = Lerp(Rgb(150, 190, 255), Rgb(235, 240, 255), Random());
         // 軌跡は控えめに光らせる(出力のたびに行頭へ戻るカーソルでも撒くので、花火ほど明るいと
         // HDR で重なって白く飽和する)
         p.glow = 0.4f;
@@ -1426,7 +1426,7 @@ static ParticleDraw ParticleAt(const Particle& p, float flash) {
     // ふつうの明るさへ移っていく。花火の peak は 1.2 × flash(flash は設定の倍率。既定 100% で 0.3。
     // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま
     float peak = p.burst != 0 ? 1.2f * flash : 4.8f;
-    d.color = Lerp(p.color, RGB(255, 255, 255), hot);
+    d.color = Lerp(p.color, Rgb(255, 255, 255), hot);
     d.intensity = p.glow * (1.8f + (peak - 1.8f) * hot);
     return d;
 }

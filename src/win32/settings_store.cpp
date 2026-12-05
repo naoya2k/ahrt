@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+// settings_store.cpp — 設定の保存と読み込み(%APPDATA%\ahrt\settings.ini)と、Windows での既定のシェル
+#include "win32.h"
+#include "../settings.h"
+
+const wchar_t* AppSettings::DefaultShell() {
+    return LR"(C:\cygwin64\bin\bash.exe --login -i)";
+}
+
+// 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)
+static std::wstring FilePath(bool create) {
+    wchar_t base[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", base, MAX_PATH);
+    if(n == 0 || n >= MAX_PATH) return L"";
+    std::wstring dir = std::wstring(base) + L"\\ahrt";
+    std::wstring path = dir + L"\\settings.ini";
+    // 旧名(vtterm)の設定があり、新しい場所にまだ無ければ写して引き継ぐ(古いほうは残す)
+    std::wstring old = std::wstring(base) + L"\\vtterm\\settings.ini";
+    if(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+       GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(dir.c_str(), nullptr);
+        CopyFileW(old.c_str(), path.c_str(), TRUE);
+    }
+    if(create) CreateDirectoryW(dir.c_str(), nullptr);
+    return path;
+}
+
+void AppSettings::Load() {
+    std::wstring path = FilePath(false);
+    if(path.empty()) return;
+    auto read = [&](const wchar_t* key, int fallback) {
+        return (int)GetPrivateProfileIntW(L"settings", key, fallback, path.c_str());
+    };
+    sparkFlash = read(L"sparkFlash", sparkFlash);
+    flareStrength = read(L"flareStrength", flareStrength);
+    cursorBrightness = read(L"cursorBrightness", cursorBrightness);
+    exposureStrength = read(L"exposureStrength", exposureStrength);
+    brightenStrength = read(L"brightenStrength", brightenStrength);
+    animationSpeed = read(L"animationSpeed", animationSpeed);
+    slowSpeed = read(L"slowSpeed", slowSpeed);
+    slowKey = (SlowKey)read(L"slowKey", (int)slowKey);
+    anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
+    enterSlow = read(L"enterSlow", enterSlow) != 0;
+    wchar_t text[1024];
+    GetPrivateProfileStringW(L"settings", L"shell", shell.c_str(), text, (DWORD)std::size(text), path.c_str());
+    shell = text;
+    fontSize = read(L"fontSize", fontSize);
+    lineGap = read(L"lineGap", lineGap);
+    GetPrivateProfileStringW(L"settings", L"fontName", fontName.c_str(), text, (DWORD)std::size(text), path.c_str());
+    fontName = text;
+    GetPrivateProfileStringW(L"settings", L"wideFontName", wideFontName.c_str(), text, (DWORD)std::size(text),
+                             path.c_str());
+    wideFontName = text;
+    columns = read(L"columns", columns);
+    rows = read(L"rows", rows);
+    Clamp();
+}
+
+void AppSettings::Save() const {
+    std::wstring path = FilePath(true);
+    if(path.empty()) return;
+    auto write = [&](const wchar_t* key, int value) {
+        WritePrivateProfileStringW(L"settings", key, std::to_wstring(value).c_str(), path.c_str());
+    };
+    write(L"sparkFlash", sparkFlash);
+    write(L"flareStrength", flareStrength);
+    write(L"cursorBrightness", cursorBrightness);
+    write(L"exposureStrength", exposureStrength);
+    write(L"brightenStrength", brightenStrength);
+    write(L"animationSpeed", animationSpeed);
+    write(L"slowSpeed", slowSpeed);
+    write(L"slowKey", (int)slowKey);
+    write(L"anyKeySlow", anyKeySlow ? 1 : 0);
+    write(L"enterSlow", enterSlow ? 1 : 0);
+    WritePrivateProfileStringW(L"settings", L"shell", shell.c_str(), path.c_str());
+    write(L"fontSize", fontSize);
+    write(L"lineGap", lineGap);
+    WritePrivateProfileStringW(L"settings", L"fontName", fontName.c_str(), path.c_str());
+    WritePrivateProfileStringW(L"settings", L"wideFontName", wideFontName.c_str(), path.c_str());
+    write(L"columns", columns);
+    write(L"rows", rows);
+}

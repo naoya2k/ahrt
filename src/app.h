@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+// app.h — アプリの中核: 端末・表示の状態・選択・設定を持ち、入力と出力とフレームの進め方を決める。
+//
+// OS に依らない。OS の層(Windows: win32/main.cpp)は、窓・キー・マウス・IME・クリップボードの
+// 出来事を、ここの関数の呼び出しに読み替える。描画は Display、シェルとの入出力は Pty を通して行う。
+//
+//   OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ──▶ Pty(シェルへ送る)
+//                                                  └─▶ Display(描く)
+#pragma once
+#include "animation.h"
+#include "display.h"
+#include "ime.h"
+#include "keys.h"
+#include "pty.h"
+#include "screen.h"
+#include "selection.h"
+#include "settings.h"
+#include "unicode.h"
+#include "vt_parser.h"
+#include <chrono>
+#include <functional>
+
+class App {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    TerminalScreen screen;
+    VtParser parser{screen};
+    VisualTerminal visual;
+    Selection selection;
+    AppSettings settings;
+    CellMetrics cell;            // セルの大きさとフォント(Display と VisualTerminal にも同じものを渡す)
+    CompositionView ime;         // IME の変換中の文字列
+    CompositionView committed;   // 確定してシェルへ送った文字列(送り返されてくるまで描き続ける)
+    int wheelRemainder = 0;      // ホイールの、まだ1段に満たない回転(単位は OS の層が決める)
+
+    // OS の層がつなぐもの
+    Pty* pty = nullptr;
+    Display* display = nullptr;
+    std::function<void()> invalidate;              // 窓の描き直しを頼む(窓のドラッグ中は、そこで描かれる)
+    std::function<bool(SlowKey key)> slowKeyHeld;  // ゆっくりにするキーがいま押されているか
+    std::function<bool()> anyKeyHeld;              // どれかのキーがいま押されているか
+
+    // display と cell を決めた後、最初に1回呼ぶ
+    void Start();
+
+    // 描くものがあるか(画面の内容が変わった、アニメーション中、描き直しが要る、露出が動いている)
+    bool WantsFrame() const { return dirty_ || animating_ || needsDraw_ || exposureDraw_; }
+    // 1フレーム進めて描く。waited: 「次のフレームを描いてよい」の合図を、呼ぶ側がもう待ったか
+    void Frame(bool waited);
+    // 窓が描き直しを求めている(OS の再描画の要求)
+    void NeedsDraw() { needsDraw_ = true; }
+
+    // シェルの出力が届いた
+    void OnOutput(const std::string& bytes);
+    // キー入力などをシェルへ送る。さかのぼって見ていたら、いまの画面へ戻る
+    void WriteToShell(const std::string& bytes);
+
+    // 特殊キー(矢印・F キーなど)が押された。シェルへ送るか、端末の側で使ったら true
+    bool KeyDown(Key key, KeyModifiers mods);
+    // 文字が打たれた(control: Ctrl を押しながら。0x00〜0x1f の制御文字も届く)
+    void TypeChar(char32_t ch, bool control);
+    // Alt を押しながら文字が打たれた(ESC を前につけて送る。ch = 0 なら ESC だけ)
+    void TypeAltChar(char32_t ch);
+    // マウスホイール。notches は回した段数(正 = 奥へ = 上へ)。col / row はマウスのあるセル
+    void Wheel(int notches, int col, int row, bool shift, bool control);
+    // スクロールバッファをさかのぼって見る位置を動かす(正 = 過去へ)
+    void ScrollViewBy(int lines);
+
+    // 窓の中の位置(px)を、画面のセル座標にする
+    void CellAt(int x, int y, int& col, int& row) const;
+    void ClearSelection();
+    std::wstring SelectedText() const;      // コピーする文字列(選択が無ければ空)
+    void Paste(const std::wstring& text);   // 貼り付ける(ブラケットペーストの要求に従う)
+
+    // 窓の中の大きさ(px)から桁数・行数を決め、変わったら画面とシェルの大きさを変える
+    void ResizeToClient(int width, int height);
+    static constexpr int kMinColumns = 20;
+    static constexpr int kMinRows = 5;
+    // 設定の値を、表示側と描画側へ渡す
+    void ApplySettings();
+    // セルの大きさ・フォントを変える(変わったら true)。窓の大きさは OS の層が合わせる
+    bool SetCell(const CellMetrics& cell);
+    // 端末のリセット: 画面・スクロールバッファ・色・モードを初期状態に戻し、シェルに画面全体を送り直させる
+    void ResetTerminal();
+
+    // IME(on-the-spot): 変換中の文字列は、IME の窓ではなく端末の画面の中(カーソルの位置)に描く
+    void StartComposition();
+    // committedText: 確定した文字列(無ければ nullptr)。composing: 新しい変換中の文字列(変わらなければ nullptr)
+    void UpdateComposition(const std::u32string* committedText, const CompositionView* composing);
+    void EndComposition();
+    // 変換中の文字列の中で、候補の窓を出す位置(変換中の文節の先頭。無ければカーソル)のセル
+    void CompositionAnchor(int& col, int& row) const;
+    // IME で文字を作るモード(ひらがななど)か
+    void SetImeOn(bool on);
+
+    // 調査用: 環境変数 AHRT_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類などを追記する
+    static FILE* AnimLog();
+
+private:
+    void FeedUtf8(const std::string& bytes);
+    std::string ArrowKey(char dir) const;
+    void CompositionOrigin(int& col, int& row) const;
+    void LogTick(float dt);
+    double MillisecondsSince(Clock::time_point start) const;
+
+    Utf8Decoder utf8_;
+    bool dirty_ = true;          // 画面内容が変わった(Tick が必要)
+    bool animating_ = false;     // アニメーション継続中
+    bool needsDraw_ = true;      // 描き直しが要る(窓の再描画、選択の変化など)
+    bool exposureDraw_ = false;  // 露出(目の慣れ)が動いている間だけ描き続ける(画面の中身は変わらない)
+    Clock::time_point lastTick_{};
+    Clock::time_point committedAt_{};
+    Clock::time_point enterAt_{};
+    bool enterPressed_ = false;  // Enter を押したことがあるか(enterAt_ が意味を持つか)
+    int packetsSinceTick_ = 0;   // 調査用: 前回の Tick から届いたシェルの出力の回数とバイト数
+    size_t bytesSinceTick_ = 0;
+};

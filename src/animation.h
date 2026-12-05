@@ -135,10 +135,10 @@ struct AnimState {
 struct GlyphLook {
     float scale = 1.0f;             // 拡大率(1 = 等倍)。文字のインクの中心を支点に拡大する
     float offsetX = 0, offsetY = 0; // セル位置からのずれ(px)
-    COLORREF color = kDefaultFg;
+    Color color = kDefaultFg;
     float alpha = 1.0f;             // 不透明度(1 = 不透明、0 = 見えない)。下の文字や背景と重なる
     // 明るさの倍率(1 = 色のまま)。色にかけて描く。1 を超えると HDR の明るさ(1.0 超え)になり、
-    // ブルームで光のにじみが出る(白 RGB(255,255,255) なら、倍率 1 を少し超えたあたりから光る)
+    // ブルームで光のにじみが出る(白 Rgb(255,255,255) なら、倍率 1 を少し超えたあたりから光る)
     float intensity = 1.0f;
     // 自分の色がどれだけ残っているか(1 = そのまま、0 = 背景に溶けきった)。消去のフェードで下がる。
     // ふつうの文字は color を背景へ寄せて溶かすが、カラーの絵文字は色を自分で持っているので、これで薄める
@@ -151,7 +151,7 @@ struct GlyphLook {
 struct VisualGlyph {
     char32_t ch = U' ';
     int cells = 1;                  // 占めるセル数(全角は2)
-    COLORREF fg = kDefaultFg;
+    Color fg = kDefaultFg;
     float x = 0, y = 0;             // 基準位置(px)。通常はセルの位置、消去中は消え始めた位置
     AnimState anims[kAnimKindCount];
     bool seen = false;
@@ -194,7 +194,7 @@ struct Particle {
     float life = 60;                // 寿命(tick)
     float size = 1.5f;              // 芯の半径(px)
     float gravity = 0.004f;         // 落ちる加速度(px/tick²)。セルの倍率をかけて生まれる
-    COLORREF color = RGB(255, 255, 255);
+    Color color = Rgb(255, 255, 255);
     uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号。0 は花火ではない: カーソルの軌跡)
     float glow = 1.0f;              // 明るさ(HDR の倍率にかける。カーソルの軌跡は控えめにする)
     // 色を見せる火花(カラーの絵文字の花火)。白く熱い段階を飛ばし、色のまま生まれる。
@@ -207,7 +207,7 @@ struct Particle {
 struct ParticleDraw {
     float x = 0, y = 0;             // 中心(px)
     float radius = 1;               // 芯の半径(px)。まわりに淡い光を足して描く
-    COLORREF color = RGB(255, 255, 255);
+    Color color = Rgb(255, 255, 255);
     float alpha = 1;
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
     float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
@@ -223,7 +223,7 @@ struct LeakBlob {
     float x = 0, y = 0;             // 中心(px。画面の外のこともある)
     float rx = 0, ry = 0;           // 半径(px)
     float angle = 0;                // 傾き(度)
-    COLORREF color = 0;
+    Color color = 0;
 };
 struct BellDraw {
     bool active = false;
@@ -304,7 +304,7 @@ public:
 
     // 文字の主な色(最大 max 個)を colors に入れて、その数を返す関数。描画側(Renderer)が設定する。
     // カラーの絵文字なら、その絵文字の色。0 を返したら(ふつうの文字)、花火は虹色からひとつ選ぶ
-    std::function<int(char32_t ch, COLORREF* colors, int max)> glyphPalette;
+    std::function<int(char32_t ch, Color* colors, int max)> glyphPalette;
 
     // カーソル(ブロック)を描くか、描く位置(セルの左上、px)
     bool CursorDrawn() const { return cursorDrawn_; }

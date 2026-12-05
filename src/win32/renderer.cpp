@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "renderer.h"
-#include "emoji.h"
-#include "unicode.h"
+#include "../emoji.h"
+#include "../unicode.h"
 #include <d3dcompiler.h>
 #include <dwrite_1.h>
 
@@ -15,10 +15,10 @@ template<class T> static void SafeRelease(T*& p) {
 static const CLSID kClsidColorMatrix = {0x921F03D6, 0x641C, 0x47DF, {0x85, 0x2D, 0xB4, 0xBB, 0x61, 0x53, 0xAE, 0x11}};
 constexpr UINT32 kColorMatrixPropMatrix = 0;   // D2D1_COLORMATRIX_PROP_COLOR_MATRIX
 
-// COLORREF に明るさの倍率をかけた色。倍率が 1 を超えると HDR の明るさ(1.0 超え)になる
-static D2D1_COLOR_F ToColor(COLORREF c, float intensity = 1.0f) {
-    return D2D1::ColorF(GetRValue(c) / 255.0f * intensity, GetGValue(c) / 255.0f * intensity,
-                        GetBValue(c) / 255.0f * intensity, 1.0f);
+// Color に明るさの倍率をかけた色。倍率が 1 を超えると HDR の明るさ(1.0 超え)になる
+static D2D1_COLOR_F ToColor(Color c, float intensity = 1.0f) {
+    return D2D1::ColorF(RedOf(c) / 255.0f * intensity, GreenOf(c) / 255.0f * intensity,
+                        BlueOf(c) / 255.0f * intensity, 1.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -699,7 +699,7 @@ void Renderer::InkCenter(char32_t ch, int cells, float& cx, float& cy) {
 // 絵文字の絵(BGRA、乗算済みアルファ)から、主な色を最大 max 個選ぶ。
 // 色相を12に分けて「鮮やかさ × 明るさ」で重みを足し、重い順に取る(全体の 8% に満たない色は取らない)。
 // 白っぽい・灰色の部分が多ければ白も入れる。火花として光るよう、いちばん強い成分が 255 になるまで明るくする
-static int DominantColors(const BYTE* pixels, UINT32 pitch, int width, int height, COLORREF* out,
+static int DominantColors(const BYTE* pixels, UINT32 pitch, int width, int height, Color* out,
                           float* shares, int max) {
     const int kBins = 12;
     double weight[kBins] = {}, sumR[kBins] = {}, sumG[kBins] = {}, sumB[kBins] = {};
@@ -734,7 +734,7 @@ static int DominantColors(const BYTE* pixels, UINT32 pitch, int width, int heigh
     if(total <= 0) return 0;
     auto bright = [](double r, double g, double b) {
         double hi = std::max({r, g, b, 1e-6});
-        return RGB((int)(r / hi * 255), (int)(g / hi * 255), (int)(b / hi * 255));
+        return Rgb((int)(r / hi * 255), (int)(g / hi * 255), (int)(b / hi * 255));
     };
     int count = 0;
     bool used[kBins] = {};
@@ -749,7 +749,7 @@ static int DominantColors(const BYTE* pixels, UINT32 pitch, int width, int heigh
     }
     if(count < max && (count == 0 || neutral > total * 0.3)) {
         shares[count] = (float)(neutral / total);
-        out[count++] = RGB(255, 255, 255);
+        out[count++] = Rgb(255, 255, 255);
     }
     return count;
 }
@@ -807,7 +807,7 @@ Renderer::EmojiSprite* Renderer::Sprite(char32_t ch, int cells) {
     return &sprite;
 }
 
-int Renderer::Palette(char32_t ch, COLORREF* colors, int max) {
+int Renderer::Palette(char32_t ch, Color* colors, int max) {
     if(!IsColorEmoji(ch)) return 0;
     EmojiSprite* sprite = Sprite(ch, 2);
     if(!sprite) return 0;
@@ -1032,7 +1032,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
 
         // 画面の縁: 外側ほど濃い細い帯を重ねて、内側へなめらかに薄れる光にする
         if(bell.edge > 0.0f) {
-            brush_->SetColor(ToColor(RGB(170, 200, 255), 3.0f));
+            brush_->SetColor(ToColor(Rgb(170, 200, 255), 3.0f));
             const int bands = 12;
             const float bandWidth = 2.0f;
             for(int i = 0; i < bands; ++i) {
@@ -1049,7 +1049,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         // 白い玉(カーソルの位置と、中央へ寄った所): 淡く大きな光と明るい芯を重ねる。
         // 明るさが 1 を大きく超えるので、ブルームとレンズフレア(色つきのゴーストとハロー)が起きる
         if(bell.radius > 0.0f && bell.intensity > 0.0f) {
-            brush_->SetColor(ToColor(RGB(255, 255, 255), bell.intensity));
+            brush_->SetColor(ToColor(Rgb(255, 255, 255), bell.intensity));
             D2D1_POINT_2F centers[] = {D2D1::Point2F(bell.cursorX, bell.cursorY), D2D1::Point2F(bell.cx, bell.cy)};
             for(const D2D1_POINT_2F& c : centers) {
                 brush_->SetOpacity(0.12f);
@@ -1069,7 +1069,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         float h = (float)height_;
         float top = h * (screen.HistorySize() - screen.ViewOffset()) / total;
         float bottom = top + std::max(8.0f, h * screen.Rows() / total);
-        brush_->SetColor(ToColor(RGB(150, 170, 220)));
+        brush_->SetColor(ToColor(Rgb(150, 170, 220)));
         brush_->SetOpacity(0.15f);
         dc_->FillRectangle(D2D1::RectF((float)width_ - 5, 0, (float)width_, h), brush_);
         brush_->SetOpacity(0.7f);
@@ -1087,7 +1087,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     const float cursorH = cell_.height - cursorBottomCut;
     // 明滅の小さな矩形: 大きな矩形より左右 1px、上下 3px 内側(既定のセルで)
     const float smallInsetX = Px(1.0f), smallInsetY = Px(3.0f);
-    const COLORREF cursorColor = imeOn ? kImeCursorColor : kSelectionBg;
+    const Color cursorColor = imeOn ? kImeCursorColor : kSelectionBg;
 
     // IME の変換中の文字列(on-the-spot): カーソルの位置から重ねる(後ろの端末の文字は押しのけてある)。
     // 変換中の文字列の全体に薄い青の背景を敷き、文節ごとに細い下線を引く(文節の境目は下線を 1px 空ける)。
@@ -1246,9 +1246,9 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.chroma = flareChroma;
     p.aspect = (float)width_ / (float)height_;
     p.exposure = exposure_ * gain_;
-    p.bgR = GetRValue(kDefaultBg) / 255.0f;
-    p.bgG = GetGValue(kDefaultBg) / 255.0f;
-    p.bgB = GetBValue(kDefaultBg) / 255.0f;
+    p.bgR = RedOf(kDefaultBg) / 255.0f;
+    p.bgG = GreenOf(kDefaultBg) / 255.0f;
+    p.bgB = BlueOf(kDefaultBg) / 255.0f;
     p.bgLuma = 0.2126f * p.bgR + 0.7152f * p.bgG + 0.0722f * p.bgB;
     if(around_) {
         p.aroundX = aroundX_ / width_;
