@@ -75,7 +75,7 @@ static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
 	// 	out.color = RGB(255,255,255);
 	// 	out.scale = 1.0f + (40 - t) / 80;
 	// } else {
-	// 	out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
+   // 	out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
 	// }
     if (t >= 200) return false;
 	//	if (t <= 40) {
@@ -83,8 +83,8 @@ static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
 	//		out.intensity = 1.0f + 4.0f * (1.0f - t / 40.0f);   // HDR: 出た瞬間は 5倍で光り、1倍へ
 	//	} else if (t <= 120) {
 	//	} else {
-	float k = (t < 120) ? 0 : (1.0f - (t - 120) / 80.0f);
-	out.color = Lerp(out.color, Rainbow(t * 0.3, 1.0f), k);
+	float k = (t < 120) ? 1.0f : (1.0f - (t - 120) / 80.0f);
+	out.color = Lerp(out.color, Rainbow(t * 3.0f, 1.0f), k);
 	out.intensity = 1.0f + 1.0f * k;   // HDR: 虹色の間も少し光る
 	//	}
     return true;
