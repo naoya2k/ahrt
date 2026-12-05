@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // screen.h — 端末の真実: セルの格子・カーソル・スクロール領域・色
 // アニメーション状態は持たない(それは animation.h)。
 #pragma once

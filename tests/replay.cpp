@@ -1,11 +1,12 @@
-// replay.cpp — VTTERM_TRACE で記録した生バイトを、ウィンドウ無しで画面に流し込んで確認する
+// SPDX-License-Identifier: Apache-2.0
+// replay.cpp — AHRT_TRACE で記録した生バイトを、ウィンドウ無しで画面に流し込んで確認する
 //
 //   使い方: replay <trace> [止める位置の文字列] [表示する行数]
 //     止める位置の文字列: そこまで流して画面を表示する(例: $'\x1b[?1049l')。省略時は最後まで
 //   表示: 通常文字はそのまま、非ASCIIは # (全角の先頭は W)、後続セルは省略
 //         各行の下に、fg==bg で見えないセルを ^ で示す
-#include "../screen.h"
-#include "../vt_parser.h"
+#include "../src/screen.h"
+#include "../src/vt_parser.h"
 #include <cstdio>
 #include <fstream>
 #include <iterator>

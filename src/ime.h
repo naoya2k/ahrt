@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // ime.h — IME の変換中の文字列(on-the-spot で端末の画面の中に描く)
 //
 // 変換中の文字列は、まだシェルへ送っていないので、端末の真実(TerminalScreen)には入れない。

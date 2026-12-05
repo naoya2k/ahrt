@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "animation.h"
 
 // ---------------------------------------------------------------------------
@@ -77,15 +78,15 @@ static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
 	// 	out.color = Lerp(out.color, RGB(255,255,255), 1.0f - (t - 40) / 80.0f);
 	// }
     if (t >= 200) return false;
-	if (t <= 40) {
-		out.color = RGB(255,255,255);
-		out.intensity = 1.0f + 4.0f * (1.0f - t / 40.0f);   // HDR: 出た瞬間は 5倍で光り、1倍へ
-	} else if (t <= 120) {
-	} else {
-        float k = 1.0f - (t - 120) / 80.0f;
-        out.color = Lerp(out.color, Rainbow(t * 0.3, 1.0f), k);
-        out.intensity = 1.0f + 1.0f * k;   // HDR: 虹色の間も少し光る
-	}
+	//	if (t <= 40) {
+	//		out.color = RGB(255,255,255);
+	//		out.intensity = 1.0f + 4.0f * (1.0f - t / 40.0f);   // HDR: 出た瞬間は 5倍で光り、1倍へ
+	//	} else if (t <= 120) {
+	//	} else {
+	float k = (t < 120) ? 0 : (1.0f - (t - 120) / 80.0f);
+	out.color = Lerp(out.color, Rainbow(t * 0.3, 1.0f), k);
+	out.intensity = 1.0f + 1.0f * k;   // HDR: 虹色の間も少し光る
+	//	}
     return true;
 }
 
@@ -216,8 +217,8 @@ GlyphLook VisualTerminal::LookOf(const VisualGlyph& g) const {
 }
 
 // a が b より読む順で後ろにあるか(下の行ほど後ろ、同じ行なら右ほど後ろ)
-static bool ReadsAfter(const VisualGlyph& a, const VisualGlyph& b) {
-    int ay = (int)std::lround(a.y / kCellHeight), by = (int)std::lround(b.y / kCellHeight);
+static bool ReadsAfter(const VisualGlyph& a, const VisualGlyph& b, int cellHeight) {
+    int ay = (int)std::lround(a.y / cellHeight), by = (int)std::lround(b.y / cellHeight);
     return ay != by ? ay > by : a.x > b.x;
 }
 
@@ -253,7 +254,7 @@ void VisualTerminal::ShiftRunInsert(const TerminalScreen& screen, const std::vec
     std::vector<int> xs;   // カーソルの行で新しく書かれた文字のセル位置
     for(GlyphId id : written) {
         const VisualGlyph& g = glyphs_[id];
-        if((int)(g.y / kCellHeight) == cy) xs.push_back((int)(g.x / kCellWidth));
+        if((int)(g.y / cell_.height) == cy) xs.push_back((int)(g.x / cell_.width));
     }
     if(xs.empty()) return;
     std::sort(xs.begin(), xs.end());
@@ -275,15 +276,15 @@ void VisualTerminal::ShiftRunInsert(const TerminalScreen& screen, const std::vec
     std::vector<VisualGlyph> states;
     for(int x = p; x <= e; ++x) states.push_back(glyphs_[screen.CellAt(x, cy).id]);
     int oldCount = s - p;
-    float py = (float)(cy * kCellHeight);
+    float py = (float)(cy * cell_.height);
     for(int i = 0; i < n; ++i) {
         // 新しい文字は、その場(カーソルの左)で出現する。滑らせない
         VisualGlyph fresh = states[oldCount + i];
-        fresh.x = (float)((p + i) * kCellWidth);
+        fresh.x = (float)((p + i) * cell_.width);
         AssignState(screen.CellAt(p + i, cy).id, fresh, fresh.x, py);
     }
     for(int i = 0; i < oldCount; ++i)
-        AssignState(screen.CellAt(p + n + i, cy).id, states[i], (float)((p + n + i) * kCellWidth), py);
+        AssignState(screen.CellAt(p + n + i, cy).id, states[i], (float)((p + n + i) * cell_.width), py);
     ++stats.runShifts;
 }
 
@@ -307,7 +308,7 @@ void VisualTerminal::ShiftRunDelete(const TerminalScreen& screen) {
         for(auto& kv : glyphs_) {
             const VisualGlyph& g = kv.second;
             if(g.seen || g.Dying() || g.cells != 1 || g.ch != at.ch || g.fg != at.fg) continue;
-            if((int)(g.y / kCellHeight) == cy && (int)(g.x / kCellWidth) == x) { found = kv.first; break; }
+            if((int)(g.y / cell_.height) == cy && (int)(g.x / cell_.width) == x) { found = kv.first; break; }
         }
         if(!found) break;
         gone.push_back(found);
@@ -320,9 +321,9 @@ void VisualTerminal::ShiftRunDelete(const TerminalScreen& screen) {
     std::vector<VisualGlyph> states;
     for(int x = cx; x <= e; ++x) states.push_back(glyphs_[screen.CellAt(x, cy).id]);
     for(GlyphId id : gone) states.push_back(glyphs_[id]);
-    float py = (float)(cy * kCellHeight);
+    float py = (float)(cy * cell_.height);
     for(int x = cx; x <= e; ++x)
-        AssignState(screen.CellAt(x, cy).id, states[x - cx + n], (float)(x * kCellWidth), py);
+        AssignState(screen.CellAt(x, cy).id, states[x - cx + n], (float)(x * cell_.width), py);
     for(int i = 0; i < n; ++i) {
         // 消える文字は、もとの位置で消える(滑らせない)
         VisualGlyph& g = glyphs_[gone[i]];
@@ -351,8 +352,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         for(int x = 0; x < screen.Columns(); ++x) {
             const TerminalCell& cell = screen.CellAt(x, y);
             if(cell.id == 0) continue;
-            float px = (float)(x * kCellWidth);
-            float py = (float)(y * kCellHeight);
+            float px = (float)(x * cell_.width);
+            float py = (float)(y * cell_.height);
             auto it = glyphs_.find(cell.id);
             if(it == glyphs_.end()) {
                 VisualGlyph g;
@@ -464,11 +465,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 if(entering && isWritten) continue;
                 VisualGlyph& g = glyphs_[id];
                 g.Anim(AnimKind::Move) = AnimState{};
-                if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)kCellHeight)) {
+                if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)cell_.height)) {
                     if(entering) {
                         g.clipped = true;
-                        g.clipTop = (float)(r.top * kCellHeight);
-                        g.clipBottom = (float)((r.bottom + 1) * kCellHeight);
+                        g.clipTop = (float)(r.top * cell_.height);
+                        g.clipBottom = (float)((r.bottom + 1) * cell_.height);
                     }
                     ++stats.moved;
                 }
@@ -658,7 +659,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         for(GlyphId id : written) {
             if(shiftedWritten.count(id)) continue;
             remaining.push_back(id);
-            rowsLeft.insert((int)std::lround(glyphs_[id].y / kCellHeight));
+            rowsLeft.insert((int)std::lround(glyphs_[id].y / cell_.height));
         }
         written.swap(remaining);
         writtenRows = (int)rowsLeft.size();
@@ -673,7 +674,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //   * 1つの行では、挿入・削除と同じく「全部が同じだけずれた」ものだけを対応づける。
     //     いちばん多くの文字が当てはまるずれを選び、それに合う文字だけを移動にする
     if(config.rewriteAsMove && !written.empty() && writtenRows <= config.rewriteMaxRows) {
-        auto rowOf = [](const VisualGlyph& g) { return (int)(g.y / kCellHeight); };
+        auto rowOf = [this](const VisualGlyph& g) { return (int)(g.y / cell_.height); };
         auto same = [](const VisualGlyph& a, const VisualGlyph& b) {
             return a.ch == b.ch && a.fg == b.fg && a.cells == b.cells;
         };
@@ -684,6 +685,16 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             if(!g.seen && !g.Dying()) vanishedByRow[rowOf(g)].push_back(kv.first);
         }
         if(!vanishedByRow.empty()) {
+            // 書き直されずに残った文字の場所(行, 列)。同じ文字の並びのずれを、たどるのに使う
+            std::unordered_set<GlyphId> writtenSet(written.begin(), written.end());
+            auto cellKey = [](int row, int col) { return ((uint64_t)(uint32_t)row << 32) | (uint32_t)col; };
+            std::unordered_map<uint64_t, GlyphId> kept;
+            for(auto& kv : glyphs_) {
+                const VisualGlyph& g = kv.second;
+                if(!g.seen || g.Dying() || writtenSet.count(kv.first)) continue;
+                kept[cellKey(rowOf(g), (int)std::lround(g.x / cell_.width))] = kv.first;
+            }
+            std::unordered_set<GlyphId> keptUsed;
             std::vector<GlyphId> remaining;
             writtenRows = 0;
             // written は行の順に並んでいるので、行ごとに区切って扱う
@@ -725,6 +736,49 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                                 }
                             }
                         }
+                        // 同じ文字の並びの端: 「AAAAAB」の前に空白を入れると、A の並びの中のセルは同じ A のまま
+                        // 書き直されず(ID も変わらず)、新しく書かれるのは並びの右端の A だけになる。その A の
+                        // ずれた先には消えた A が無いので、そのままでは新しく打った文字として光ってしまう。
+                        // そこで、ずれた先に残った同じ文字が続いていれば、それをたどり、並びの向こう端で
+                        // 消えた同じ文字が見つかれば、並び全体がずれたとみなして、表示の状態を順に受け渡す
+                        int step = (int)std::lround((float)shift / cell_.width);
+                        for(size_t k = i; k < end && step != 0; ++k) {
+                            if(matched[k - i] != 0) continue;
+                            GlyphId nid = written[k];
+                            const VisualGlyph& g = glyphs_[nid];
+                            int col = (int)std::lround(g.x / cell_.width);
+                            std::vector<GlyphId> chain{nid};      // 新しい文字と、ずれた先に残った同じ文字
+                            int c = col + step;
+                            for(;;) {
+                                auto kt = kept.find(cellKey(row, c));
+                                if(kt == kept.end() || keptUsed.count(kt->second) || !same(glyphs_[kt->second], g)) break;
+                                chain.push_back(kt->second);
+                                c += step;
+                            }
+                            if(chain.size() < 2) continue;
+                            GlyphId* source = nullptr;            // 並びの向こう端で消えた同じ文字
+                            for(GlyphId& o : olds) {
+                                if(o == 0) continue;
+                                const VisualGlyph& og = glyphs_[o];
+                                if(same(og, g) && (int)std::lround(og.x / cell_.width) == c) { source = &o; break; }
+                            }
+                            if(!source) continue;
+                            // chain[j] は chain[j+1] の状態を、最後のものは消えた文字の状態を受け取る(1つずつずれる)
+                            std::vector<VisualGlyph> states;
+                            for(size_t j = 1; j < chain.size(); ++j) states.push_back(glyphs_[chain[j]]);
+                            states.push_back(glyphs_[*source]);
+                            float py = (float)(row * cell_.height);
+                            for(size_t j = 0; j < chain.size(); ++j) {
+                                float px = glyphs_[chain[j]].x;
+                                AssignState(chain[j], states[j], px, py);
+                                if(j > 0) keptUsed.insert(chain[j]);
+                            }
+                            glyphs_[nid].seen = true;
+                            glyphs_.erase(*source);
+                            *source = 0;
+                            matched[k - i] = nid;                 // 自分自身: 片づけ済みの印
+                            ++stats.rewrittenMoves;
+                        }
                     }
                 }
 
@@ -737,6 +791,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                         rowHasNew = true;
                         continue;
                     }
+                    if(match == id) continue;   // 同じ文字の並びとして、もう状態を受け渡した
                     // 元の文字の状態(出現の効果の続きなど)を引き継ぎ、今見えている位置から滑らせる
                     VisualGlyph old = glyphs_[match];
                     glyphs_.erase(match);
@@ -768,7 +823,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         std::unordered_set<int> rows;
         int top = INT_MAX, bottom = INT_MIN;
         for(GlyphId id : written) {
-            int r = (int)std::lround(glyphs_[id].y / kCellHeight);
+            int r = (int)std::lround(glyphs_[id].y / cell_.height);
             rows.insert(r);
             top = std::min(top, r);
             bottom = std::max(bottom, r);
@@ -789,7 +844,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         std::vector<std::pair<std::pair<int, float>, GlyphId>> order;   // ((行, x), id)
         for(GlyphId id : written) {
             const VisualGlyph& g = glyphs_[id];
-            order.push_back({{(int)std::lround(g.y / kCellHeight), g.x}, id});
+            order.push_back({{(int)std::lround(g.y / cell_.height), g.x}, id});
         }
         std::sort(order.begin(), order.end());
         const float kSweepPerSqrt = 12.0f;      // T = 12√n
@@ -802,13 +857,13 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             float nextFire = 1.0f + (float)(int)(Random() * 12.0f);   // 2発目: 1〜12tick
             for(int k = 0; k < n; ++k) {
                 GlyphId id = order[begin + k].second;
-                float delay = sweep * k / n;
-                delays[id] = delay;
+                float along = sweep * k / n;           // 波の中での時刻
+                delays[id] = config.burst.startDelayTicks + along;   // ひと呼吸おいてから始める
                 if(k == 0 || k == n - 1) {
                     burstFire.insert(id);              // 左端と右端
-                } else if(delay >= nextFire) {
+                } else if(along >= nextFire) {
                     burstFire.insert(id);              // 次の発火の時刻を過ぎて最初に始まる文字
-                    while(nextFire <= delay) nextFire += kFireInterval;
+                    while(nextFire <= along) nextFire += kFireInterval;
                 }
             }
             begin = end;
@@ -822,13 +877,13 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         g.bornTick = tickCount_;
         // スクロールで空いた所に書かれた文字は、範囲の外(押し出された側の反対)から滑り込ませる。
         // 範囲で切り抜いて描くので、範囲の縁から現れるように見える
-        int row = (int)std::lround(g.y / kCellHeight);
+        int row = (int)std::lround(g.y / cell_.height);
         for(const ScrollRegion& r : scrollRegions) {
             if(r.delta == 0 || !inEnteringBand(r, row)) continue;
-            if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)kCellHeight)) {
+            if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)cell_.height)) {
                 g.clipped = true;
-                g.clipTop = (float)(r.top * kCellHeight);
-                g.clipBottom = (float)((r.bottom + 1) * kCellHeight);
+                g.clipTop = (float)(r.top * cell_.height);
+                g.clipBottom = (float)((r.bottom + 1) * cell_.height);
                 ++stats.scrolledIn;
             }
             break;
@@ -838,13 +893,13 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 戻ってくる行)。推定したスクロールの範囲の文字は、shiftInferredRows がもう滑らせている
     for(GlyphId id : revealed) {
         VisualGlyph& g = glyphs_[id];
-        int row = (int)std::lround(g.y / kCellHeight);
+        int row = (int)std::lround(g.y / cell_.height);
         for(const ScrollRegion& r : scrollRegions) {
             if(r.inferred || r.delta == 0 || !inEnteringBand(r, row)) continue;
-            if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)kCellHeight)) {
+            if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)cell_.height)) {
                 g.clipped = true;
-                g.clipTop = (float)(r.top * kCellHeight);
-                g.clipBottom = (float)((r.bottom + 1) * kCellHeight);
+                g.clipTop = (float)(r.top * cell_.height);
+                g.clipBottom = (float)((r.bottom + 1) * cell_.height);
                 ++stats.scrolledIn;
             }
             break;
@@ -868,7 +923,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //     (コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る)
     VisualGlyph* left = nullptr;
     VisualGlyph* right = nullptr;
-    auto rowOf = [](const VisualGlyph& g) { return (int)std::lround(g.y / kCellHeight); };
+    auto rowOf = [this](const VisualGlyph& g) { return (int)std::lround(g.y / cell_.height); };
     auto fire = [&](VisualGlyph& g) {
         const AnimState& s = g.Anim(g.born);
         if(s.active && s.t < 0.0f) g.fireAtStart = true;   // 効果が始まるときに出す
@@ -916,7 +971,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         if(!g.seen && !g.Dying()) {
             // スクロールで押し出された行の文字は、フェードせず、範囲の外へ流れ去らせる
             // (今見えている位置から、ずれた行数ぶん動かし、範囲で切り抜く。動き終えたら捨てる)
-            int row = (int)std::lround(g.y / kCellHeight);
+            int row = (int)std::lround(g.y / cell_.height);
             const ScrollRegion* leaving = nullptr;
             for(const ScrollRegion& r : scrollRegions)
                 if(r.delta != 0 && inLeavingBand(r, row)) { leaving = &r; break; }
@@ -925,12 +980,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             for(AnimState& s : g.anims) s = AnimState{};
             if(leaving) {
                 g.x = shownX;
-                g.y += leaving->delta * (float)kCellHeight;   // 範囲の外の行へ
+                g.y += leaving->delta * (float)cell_.height;   // 範囲の外の行へ
                 if(StartAnim(g, AnimKind::Move, config, 0, shownY - g.y)) {
                     g.exiting = true;
                     g.clipped = true;
-                    g.clipTop = (float)(leaving->top * kCellHeight);
-                    g.clipBottom = (float)((leaving->bottom + 1) * kCellHeight);
+                    g.clipTop = (float)(leaving->top * cell_.height);
+                    g.clipBottom = (float)((leaving->bottom + 1) * cell_.height);
                     ++stats.scrolledOut;
                     ++it;
                     animating = true;
@@ -952,7 +1007,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             g.x = shownX;
             g.y = shownY;
             ++stats.vanished;
-            if(!lastFound || ReadsAfter(g, last)) {
+            if(!lastFound || ReadsAfter(g, last, cell_.height)) {
                 last = g;
                 lastFound = true;
             }
@@ -1052,8 +1107,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     }
 
     // カーソルも滑らかに追従(dt に依存しない指数減衰: 4tickあたり config.follow)
-    float cx = (float)(targetCol_ * kCellWidth);
-    float cy = (float)(targetRow_ * kCellHeight);
+    float cx = (float)(targetCol_ * cell_.width);
+    float cy = (float)(targetRow_ * cell_.height);
     float cursorFollow = (config.cursorSmooth && config.slideEnabled)
         ? 1.0f - std::pow(1.0f - config.follow, dt / kTicksPerFrame60)
         : 1.0f;
@@ -1080,9 +1135,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         bellActive_ = true;
         bellT_ = 0;
         const float kTowardCenter = 0.3f;
-        float curX = cursorX_ + cursorCells_ * kCellWidth * 0.5f;   // ブロックの真ん中
-        float curY = cursorY_ + kCellHeight * 0.5f;
-        float w = screen.Columns() * (float)kCellWidth, h = screen.Rows() * (float)kCellHeight;
+        float curX = cursorX_ + cursorCells_ * cell_.width * 0.5f;   // ブロックの真ん中
+        float curY = cursorY_ + cell_.height * 0.5f;
+        float w = screen.Columns() * (float)cell_.width, h = screen.Rows() * (float)cell_.height;
         float midX = w * 0.5f, midY = h * 0.5f;
         bellCursorX_ = curX;
         bellCursorY_ = curY;
@@ -1150,8 +1205,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     }
     if(ghostAlpha_ > 0.0f) {
         // 動き続ける候補に遅れないよう、本物より速く追う(4tick あたり 7割)
-        float gx = (float)((away ? candCol_ : targetCol_) * kCellWidth);
-        float gy = (float)((away ? candRow_ : targetRow_) * kCellHeight);
+        float gx = (float)((away ? candCol_ : targetCol_) * cell_.width);
+        float gy = (float)((away ? candRow_ : targetRow_) * cell_.height);
         float ghostFollow = 1.0f - std::pow(0.3f, dt / kTicksPerFrame60);
         ghostX_ += (gx - ghostX_) * ghostFollow;
         ghostY_ += (gy - ghostY_) * ghostFollow;
@@ -1185,6 +1240,39 @@ bool BellAt(float t, BellDraw& out) {
 }
 
 // ---------------------------------------------------------------------------
+// セルの大きさの変更
+// ---------------------------------------------------------------------------
+void VisualTerminal::SetCellMetrics(const CellMetrics& cell) {
+    float sx = (float)cell.width / cell_.width, sy = (float)cell.height / cell_.height;
+    cell_ = cell;
+    if(sx == 1.0f && sy == 1.0f) return;
+    // 止まっている位置はセルの整数倍の px なので、丸めて新しいセルの位置にぴったり合わせる
+    // (少しでもずれると、次の Tick で位置の変化とみなされ、移動の効果が始まってしまう)
+    auto X = [sx](float x) { return std::round(x * sx); };
+    auto Y = [sy](float y) { return std::round(y * sy); };
+    for(auto& kv : glyphs_) {
+        VisualGlyph& g = kv.second;
+        g.x = X(g.x);
+        g.y = Y(g.y);
+        g.clipTop = Y(g.clipTop);
+        g.clipBottom = Y(g.clipBottom);
+        for(AnimState& a : g.anims) {
+            a.fromX *= sx;
+            a.fromY *= sy;
+        }
+    }
+    cursorX_ = X(cursorX_);
+    cursorY_ = Y(cursorY_);
+    ghostX_ = X(ghostX_);
+    ghostY_ = Y(ghostY_);
+    cursorTrail_ = false;
+    particles_.clear();
+    vanishBurst_ = 0;
+    recentFires_.clear();
+    bellActive_ = false;
+}
+
+// ---------------------------------------------------------------------------
 // パーティクル(花火)
 // ---------------------------------------------------------------------------
 float VisualTerminal::Random() {
@@ -1200,8 +1288,8 @@ float VisualTerminal::Random() {
 // そこで、前の花火から kFireworkCooldown tick 以内に、同じ所(kFireworkSpacing px 以内)で出る花火は出さない(0 を返す)
 uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y) {
     const float kFireworkCooldown = 16.0f;                    // 1/15 秒
-    const float kFireworkSpacing = kCellWidth * 0.75f;        // 同じセル(隣のセルの文字は速く打っても出す)
-    float cx = cells * kCellWidth * 0.5f, cy = kCellHeight * 0.5f;
+    const float kFireworkSpacing = cell_.width * 0.75f;        // 同じセル(隣のセルの文字は速く打っても出す)
+    float cx = cells * cell_.width * 0.5f, cy = cell_.height * 0.5f;
     if(glyphCenter) glyphCenter(ch, cells, cx, cy);
     float x0 = x + cx, y0 = y + cy;
     for(size_t i = 0; i < recentFires_.size();) {
@@ -1220,6 +1308,8 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
     recentFires_.push_back({x0, y0, clock_});
     uint32_t burst = nextBurst_++;
 
+    // 大きさ・速さ・重力は既定のセル(8×22)で決めた値に、セルの倍率をかける(飛ぶ範囲が文字に比例する)
+    const float s = cell_.Scale();
     const int count = 28;
     float hue = Random() * 360.0f;
     for(int i = 0; i < count; ++i) {
@@ -1227,11 +1317,12 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
         p.x0 = x0;
         p.y0 = y0;
         float angle = (i + Random() * 0.8f) * (6.2831853f / count);
-        float speed = 0.6f + Random() * 1.2f;          // px/tick。空気抵抗で 17〜51px ほど進んで止まる
+        float speed = (0.6f + Random() * 1.2f) * s;    // px/tick。空気抵抗で 17〜51px ほど進んで止まる(倍率 1)
         p.vx = std::cos(angle) * speed;
         p.vy = std::sin(angle) * speed;
         p.life = 50.0f + Random() * 40.0f;              // 50〜90tick(約0.2〜0.4秒)
-        p.size = 0.9f + Random() * 0.9f;
+        p.size = (0.9f + Random() * 0.9f) * s;
+        p.gravity *= s;
         p.color = Rainbow(hue + (Random() - 0.5f) * 60.0f, 1.0f);
         p.burst = burst;
         particles_.push_back(p);
@@ -1247,19 +1338,22 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
     float dx = x1 - x0, dy = y1 - y0;
     float length = std::sqrt(dx * dx + dy * dy);
     if(length < 0.5f) return;
-    int count = std::min(40, (int)(length / 3.0f) + 1);   // 3px に1粒
+    // 粒の間隔・余白・速さ・大きさは既定のセルで決めた値に、セルの倍率をかける
+    const float s = cell_.Scale();
+    int count = std::min(40, (int)(length / (3.0f * s)) + 1);   // 3px に1粒(倍率 1)
     float ux = dx / length, uy = dy / length;
     for(int i = 0; i < count; ++i) {
         float k = (i + Random()) / count;
         Particle p;
-        p.x0 = x0 + dx * k + Random() * kCellWidth;         // ブロックの幅のどこか
-        p.y0 = y0 + dy * k + 3.0f + Random() * (kCellHeight - 6.0f);
-        float back = 0.15f + Random() * 0.35f;              // 進む向きの逆へ
-        float side = (Random() - 0.5f) * 0.5f;              // 横へのばらつき
+        p.x0 = x0 + dx * k + Random() * cell_.width;         // ブロックの幅のどこか
+        p.y0 = y0 + dy * k + 3.0f * s + Random() * (cell_.height - 6.0f * s);
+        float back = (0.15f + Random() * 0.35f) * s;        // 進む向きの逆へ
+        float side = (Random() - 0.5f) * 0.5f * s;          // 横へのばらつき
         p.vx = -ux * back - uy * side;
         p.vy = -uy * back + ux * side;
         p.life = 24.0f + Random() * 36.0f;                  // 24〜60tick(0.1〜0.25秒)
-        p.size = 0.5f + Random() * 0.6f;
+        p.size = (0.5f + Random() * 0.6f) * s;
+        p.gravity *= s;
         p.color = Lerp(RGB(150, 190, 255), RGB(235, 240, 255), Random());
         // 軌跡は控えめに光らせる(出力のたびに行頭へ戻るカーソルでも撒くので、花火ほど明るいと
         // HDR で重なって白く飽和する)
@@ -1274,7 +1368,7 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
 // はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
 static ParticleDraw ParticleAt(const Particle& p, float flash) {
     const float drag = 0.035f;      // 1tick あたりの減速
-    const float gravity = 0.004f;   // px/tick²
+    const float gravity = p.gravity;   // px/tick²
     float t = p.t;
     float travel = (1.0f - std::exp(-drag * t)) / drag;   // 速さ 1 で進む距離
     float life = std::clamp(t / p.life, 0.0f, 1.0f);

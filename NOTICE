@@ -1,0 +1,9 @@
+AHRT — Animated HDR Terminal
+Copyright 2026 chika
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Binary distributions of ahrt.exe are statically linked against the
+MinGW-w64 runtime, winpthreads, and the GCC runtime libraries (libgcc,
+libstdc++). Their copyright and license notices are in the third_party/
+directory; see third_party/README.md.

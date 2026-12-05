@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // renderer.h — Direct2D / DirectWrite で HDR に描き、Direct3D 11 でブルームをかけて表示する
 //
 // Visual層(animation.h)が並べた「描く文字の一覧」と、端末の真実(セルの背景、選択、カーソル)を描く。
@@ -37,8 +38,18 @@
 
 class Renderer {
 public:
-    // デバイス、スワップチェーン、シェーダー、フォントを用意する
-    bool Init(HWND hwnd);
+    // デバイス、スワップチェーン、シェーダー、フォントを用意する。フォントとセルの大きさは cell のもの
+    bool Init(HWND hwnd, const CellMetrics& cell);
+    const CellMetrics& Cell() const { return cell_; }
+    // セルの大きさ・フォントを変える(フォントの書式と、文字の形の覚えを作り直す)
+    bool SetCellMetrics(const CellMetrics& cell);
+    // フォントの名前・文字の高さ・行間から、セルの大きさを測る(窓を作る前にも使えるよう、単独で測る)。
+    // 入っていないフォントは既定のフォントにする。セルの幅は半角フォントの送り幅、高さは文字の高さ + 行間
+    static CellMetrics MeasureCell(const std::wstring& narrowFont, const std::wstring& wideFont,
+                                   int fontHeight, int lineGap);
+    // 入っているフォントのファミリー名(英語の名前。無ければ最初の名前)を、名前の順に並べる。
+    // mono: 等幅のフォント。japanese: 「あ」と「漢」を持つフォント(縦書き用の @ で始まる名前は除く)
+    static void ListFonts(std::vector<std::wstring>& mono, std::vector<std::wstring>& japanese);
     void Resize(int width, int height);
     // 1フレーム描いて画面に出す(垂直同期に合わせて出す)
     void Draw(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection);
@@ -70,6 +81,25 @@ public:
     float flareGhostDispersal = 0.35f;  // ゴーストの間隔(中心へ向かうベクトルの何倍ずつ)
     float flareHaloWidth = 0.45f;   // ハローの輪の半径(UV)
     float flareChroma = 1.5f;       // 色収差(RGB をずらす量。1/8 に縮小した絵の画素数)
+    // セルの倍率 s のとき、強さを s^-flareAreaExponent 倍にする。2 で光の量が文字の大きさに関わらず同じ。
+    // 大きな文字でゴーストがぼやけて見えるなら、1〜2 の間に下げる
+    float flareAreaExponent = 2.0f;
+
+    // 露出(目の慣れ)。明るい効果(花火・ベルなど、しきい値を超えて光る所)の量に応じて全体を暗くする。
+    // 強さ 0 で無効。露出 = 1 / (1 + 強さ × √明るい部分の平均)、ただし kMinExposure より下げない
+    float exposureStrength = 2.6f;
+    // 全体が暗いときに明るくする強さ(画面が真っ暗に近いとき、1 + これ 倍)。0 で無効
+    float brightenStrength = 0.3f;
+    float exposureTimeScale = 1.0f;     // 目の慣れの時間の進み方(アニメーションの速さ・スローに合わせる)
+    float Exposure() const { return exposure_ * gain_; }
+    float ExposureMeasured() const { return measured_; }
+    float BrightnessMeasured() const { return measuredLuma_; }
+    // 露出が動いている(または、測りの読み出しが追いつくのを待っている)間は描き続ける
+    bool ExposureAdapting() const {
+        return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0;
+    }
+    // 画面の中身が変わるフレームを描く前に呼ぶ。測りは数フレーム遅れて読めるので、そのぶん描き続けさせる
+    void ExpectChange() { settleFrames_ = kReadbackCount + 1; }
 
     // カーソルの明るさ(HDR の倍率。1 を超えるとブルームで光る。設定画面で変える)
     float cursorIntensity = 1.0f;
@@ -81,7 +111,7 @@ public:
     // 続いている間は、端末の内容が変わらなくても描き続ける
     bool CompositionAnimating() const { return compAnimating_; }
 
-    // 直前の Draw の集計。調査用(VTTERM_ANIMLOG で記録できる)
+    // 直前の Draw の集計。調査用(AHRT_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
     double lastEndDrawMs = 0;       // そのうち Direct2D の EndDraw から Present まで(GPU への送り出し)
     int lastGlyphs = 0;
@@ -122,10 +152,13 @@ private:
 
     const GlyphShape& Shape(char32_t ch, int cells);
     static FontKind KindOf(char32_t ch, int cells);
-    float EmSizeForHeight(const wchar_t* family, float height);
+    static float EmSizeForHeight(IDWriteFactory* dwrite, const wchar_t* family, float height);
+    bool CreateFonts();
+    void ReleaseFonts();
 
     HWND hwnd_ = nullptr;
     int width_ = 1, height_ = 1;
+    CellMetrics cell_;              // セルの大きさとフォント
 
     // Direct3D 11 と表示
     ID3D11Device* device_ = nullptr;
@@ -144,7 +177,27 @@ private:
     ID3D11PixelShader* upsamplePs_ = nullptr;   // テントで拡大(足し戻し)
     ID3D11PixelShader* maxDownPs_ = nullptr;    // 明るさの山を残して縮小(レンズフレアの元)
     ID3D11PixelShader* flarePs_ = nullptr;      // レンズフレア(ゴースト・ハロー・色収差)
-    ID3D11PixelShader* compositePs_ = nullptr;  // 元の絵 + 光 → トーンマッピング
+    ID3D11PixelShader* compositePs_ = nullptr;  // 元の絵 + 光 → 露出 → トーンマッピング
+    ID3D11PixelShader* measurePs_ = nullptr;    // 露出の測り(明るい部分の平均を 1×1 に)
+    RenderTexture measure_;                     // 露出の測り(1×1)
+    static constexpr int kReadbackCount = 3;
+    ID3D11Texture2D* readback_[kReadbackCount] = {};   // 測りを CPU で読むための写し(順に使い回す)
+    bool readbackFilled_[kReadbackCount] = {};
+    int readbackNext_ = 0;
+    static constexpr float kMinExposure = 0.2f;      // これより暗くしない
+    // 暗くなるのは一瞬(その場で目標まで下げる)。戻るのは時定数 kRecoverSeconds で、その3倍(0.2秒)でほぼ戻る
+    static constexpr float kRecoverSeconds = 0.067f;
+    // 画面全体の明るさの平均(背景より明るい分)がこれ以上なら明るくしない。
+    // 8×22 のセルで、ふつうの白い文字が画面の半分くらいを埋めたときの見込みの値
+    static constexpr float kBrightenReference = 0.04f;
+    static constexpr float kGainSeconds = 1.0f;      // 明るくする・戻す速さ(時定数)
+    float measured_ = 0;            // 明るい部分の平均(読めた最新の値)
+    float measuredLuma_ = 0;        // 画面全体の明るさの平均(読めた最新の値)
+    float gain_ = 1.0f, gainTarget_ = 1.0f;   // 全体が暗いときに明るくする倍率
+    float exposure_ = 1.0f, exposureTarget_ = 1.0f;
+    int settleFrames_ = 0;          // 測りの読み出しが追いつくまで描き続けるフレーム数
+    LARGE_INTEGER lastExposure_{};
+    void MeasureExposure();
     ID3D11SamplerState* linear_ = nullptr;
     ID3D11BlendState* additiveBlend_ = nullptr;
     ID3D11Buffer* params_ = nullptr;
@@ -168,9 +221,7 @@ private:
     float compShift_ = 0;           // 後ろの文字を押しのけている量
     float underlineEnd_ = 0;        // 細い下線の右端(文字列の先頭から)
     float targetStart_ = 0, targetEnd_ = 0;   // 変換中の文節の背景と太い下線の範囲
-    float glint_ = 0;               // 太い下線を走る光の位相(0〜1)
-    float fuseKick_ = 0;            // 読みの下線の先端の、文字を打った直後の明るさ(1 から減っていく)
-    float fusePulse_ = 0;           // 読みの下線の先端の、ゆっくりした明滅の位相(秒)
-    float lastTotalCells_ = 0;
+    float glint_ = 0;               // 読みの下線(変換前)を走る光の位相(0〜1)
+    float pulse_ = 0;               // 変換中の文節の太い下線の明滅の時刻(秒)
     LARGE_INTEGER frequency_{};
 };

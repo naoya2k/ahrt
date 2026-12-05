@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // unicode.h — UTF-8デコード・UTF-16変換・文字幅の判定
 #pragma once
 #include <cstddef>

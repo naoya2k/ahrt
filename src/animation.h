@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // animation.h — 表示上のアニメーション(Visual層)
 //
 // 端末の真実(TerminalScreen)にはアニメーション状態を持たせず、ここで GlyphId ごとに保持する。
@@ -47,6 +48,9 @@ struct TypedConfig {
 struct BurstConfig {
     float popTicks = 48.0f;         // 等倍へ戻るまで(200ms)
     float popScale = 0.25f;         // 最大の拡大(0.25 = 1.25倍)
+    // 書かれてから効果(拡大と花火)が始まるまでの間(125ms)。その間はふつうの文字のまま見え、
+    // ひと呼吸おいてから左の文字から順に弾ける
+    float startDelayTicks = 30.0f;
 };
 
 // 2行以上の出現(コマンドの出力など): 拡大も発光もせず、暗い所から浮かび上がる
@@ -181,6 +185,7 @@ struct Particle {
     float t = 0;                    // 生まれてからの時間(tick)
     float life = 60;                // 寿命(tick)
     float size = 1.5f;              // 芯の半径(px)
+    float gravity = 0.004f;         // 落ちる加速度(px/tick²)。セルの倍率をかけて生まれる
     COLORREF color = RGB(255, 255, 255);
     uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号。0 は花火ではない: カーソルの軌跡)
     float glow = 1.0f;              // 明るさ(HDR の倍率にかける。カーソルの軌跡は控えめにする)
@@ -240,6 +245,12 @@ class VisualTerminal {
 public:
     AnimationConfig config;
 
+    // セルの大きさ。グリフ・カーソル・花火の位置(px)はこれで決まる。
+    // 途中で変えると、表示中のグリフ・カーソルの位置(移動の途中のずれも)を新しいセルに合わせて伸び縮みさせる。
+    // 火花・ベルの光は消す(古い大きさのまま飛んでいるため)
+    void SetCellMetrics(const CellMetrics& cell);
+    const CellMetrics& Cell() const { return cell_; }
+
     // 真実を走査してグリフの状態を更新する。dt は前回からの経過時間(tick)。
     // 戻り値: まだアニメーション中か
     // realDt: 実時間の経過(tick)。アニメーションの速さの設定やスローで変わらない時間(カーソルの明滅に使う)。
@@ -255,8 +266,8 @@ public:
 
     // 落ち着いたカーソル位置(クライアント座標のpx)。IMEの窓の位置合わせ用
     void CursorPixel(int& x, int& y) const {
-        x = targetCol_ * kCellWidth;
-        y = targetRow_ * kCellHeight;
+        x = targetCol_ * cell_.width;
+        y = targetRow_ * cell_.height;
     }
 
     // 描く文字を、描く順に並べる。消えていく文字が先、残っている文字・出現する文字が後
@@ -299,6 +310,9 @@ public:
         BellDraw d;
         if(bellActive_ && BellAt(bellT_, d)) {
             d.active = true;
+            // 白い玉はカーソルの所に出るので、文字の大きさに合わせる(既定のセルで芯の半径 9px)。
+            // 画面の縁の光と光漏れは、ウィンドウの大きさに合わせたまま
+            d.radius *= cell_.Scale();
             d.cx = bellX_;
             d.cy = bellY_;
             d.cursorX = bellCursorX_;
@@ -318,7 +332,7 @@ public:
     float GhostDrawX() const { return ghostX_; }
     float GhostDrawY() const { return ghostY_; }
 
-    // 直前の Tick で起きたことの集計。調査用(VTTERM_ANIMLOG で記録できる)
+    // 直前の Tick で起きたことの集計。調査用(AHRT_ANIMLOG で記録できる)
     struct TickStats {
         int written = 0;        // 新しく書かれた文字(移動とみなしたものを除く)
         int writtenRows = 0;    // その行数
@@ -362,8 +376,9 @@ private:
     void SpawnCursorTrail(float x0, float y0, float x1, float y1);
     float Random();                     // 0 以上 1 未満
 
+    CellMetrics cell_;                  // セルの大きさ
     std::vector<Particle> particles_;
-    uint32_t nextBurst_ = 1;            // 次の花火の番号
+    uint32_t nextBurst_ = 1;           // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
     int pageHint_ = 0;                  // 直前に送ったページ送りのキーの向き(0 = 無し)

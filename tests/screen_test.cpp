@@ -1,13 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
 // screen_test.cpp — 画面の論理(全角・UTF-8)をウィンドウ無しで検証する
 //   ビルドと実行:  make test(プロジェクトの直下で)
-#include "../screen.h"
-#include "../vt_parser.h"
-#include "../animation.h"
-#include "../ime.h"
+#include "../src/screen.h"
+#include "../src/vt_parser.h"
+#include "../src/animation.h"
+#include "../src/ime.h"
+#include "../src/keys.h"
 #include <cstdio>
 #include <set>
 
 static int failures = 0;
+
+// テストの VisualTerminal は既定のセル(8×22)のまま使う
+static const int kCellWidth = CellMetrics{}.width;
+static const int kCellHeight = CellMetrics{}.height;
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
@@ -178,6 +184,28 @@ int main() {
         CHECK(x == 9 * kCellWidth && y == 9 * kCellHeight);
     }
 
+    Test("セルの大きさ: 設定したセルで位置が決まる");
+    {
+        Term t;
+        VisualTerminal v;
+        CellMetrics cell;
+        cell.width = 11;
+        cell.height = 27;
+        v.SetCellMetrics(cell);
+        v.config.cursorSettleTicks = 0;
+        t.Feed("AB\x1b[3;7H");
+        v.Tick(t.screen, 4);
+        int x, y;
+        v.CursorPixel(x, y);
+        CHECK(x == 6 * 11 && y == 2 * 27);
+        std::vector<GlyphDraw> glyphs;
+        v.CollectGlyphs(glyphs);
+        bool placed = false;
+        for(const GlyphDraw& d : glyphs)
+            if(d.ch == U'B' && std::fabs(d.x - 11) < 1e-3f && std::fabs(d.y) < 1e-3f) placed = true;
+        CHECK(placed);
+    }
+
     // アニメーションのテストは、見た目の値(何倍に拡大するか、何色か、何 tick か)を確かめない。
     // 見た目は手で調整していくので、値を確かめるテストは調整のたびに壊れる。代わりに、
     //   * 種別ごとの関数の「約束」(終わったら base のまま、いつか終わる、終わったら戻らない など)
@@ -319,14 +347,16 @@ int main() {
                    std::fabs(p.y - (row + 0.5f) * kCellHeight) < 1) ++n;
             return n;
         };
-        // 1行の数文字の出現: 波は T = 12√n tick で流れ切る。3文字なら T ≈ 20.8 で、
-        // c, d, e はそれぞれ t = 0, -6.9, -13.9 から始まる。花火は左端(c)と右端(e)からは必ず出て、
-        // 真ん中(d)から出るかは 2発目の時刻(ランダム)しだい。前の花火は消えずに並行して残る
+        // 1行の数文字の出現: ひと呼吸(startDelayTicks)おいてから、波が T = 12√n tick で流れ切る。
+        // 3文字なら T ≈ 20.8 で、c, d, e はそれぞれ呼吸の後の 0, 6.9, 13.9 tick に始まる。花火は左端(c)と
+        // 右端(e)からは必ず出て、真ん中(d)から出るかは 2発目の時刻(ランダム)しだい。前の花火は消えずに並行して残る
         for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 前の花火を消し終える
         CHECK(v.ParticleCount() == 0);
         t.Feed("cde");   // 2〜4列目
         v.Tick(t.screen, 0);
-        CHECK(v.stats.fireworks == 1 && v.stats.appear == AnimKind::Burst);
+        CHECK(v.stats.fireworks == 0 && v.stats.appear == AnimKind::Burst);   // 呼吸の間は出ない
+        v.Tick(t.screen, v.config.burst.startDelayTicks);
+        CHECK(v.stats.fireworks == 1);
         CHECK(sparksAt(2, 0) > 0 && sparksAt(3, 0) == 0 && sparksAt(4, 0) == 0);   // まず c だけ
         int total = 1;
         v.Tick(t.screen, 13);   // e はまだ始まらない(d は始まっている)
@@ -479,20 +509,22 @@ int main() {
     {
         Term t;
         VisualTerminal v;
-        t.Feed("abcd");   // 1行の数文字 → Burst。T = 12√4 = 24、1文字 6tick ずつ
+        const float D = v.config.burst.startDelayTicks;   // 始まるまでのひと呼吸
+        t.Feed("abcd");   // 1行の数文字 → Burst。T = 12√4 = 24、1文字 6tick ずつ(ひと呼吸の後)
         v.Tick(t.screen, 0);
         CHECK(v.stats.appear == AnimKind::Burst);
         auto tOf = [&](AnimKind k, int x, int y) { return v.Find(t.At(x, y).id)->Anim(k).t; };
-        CHECK(tOf(AnimKind::Burst, 0, 0) == 0 && std::fabs(tOf(AnimKind::Burst, 1, 0) + 6) < 1e-3f &&
-              std::fabs(tOf(AnimKind::Burst, 3, 0) + 18) < 1e-3f);
+        CHECK(std::fabs(tOf(AnimKind::Burst, 0, 0) + D) < 1e-3f &&
+              std::fabs(tOf(AnimKind::Burst, 1, 0) + D + 6) < 1e-3f &&
+              std::fabs(tOf(AnimKind::Burst, 3, 0) + D + 18) < 1e-3f);
 
-        // 長い行ほど1文字あたりは短く、全体は √n に比例: 100文字なら右端は約119tick(0.5秒)後
+        // 長い行ほど1文字あたりは短く、全体は √n に比例: 100文字なら右端は呼吸の後の約119tick(0.5秒)後
         Term l;
         VisualTerminal vl;
         l.Feed(std::string(100, 'x'));
         vl.Tick(l.screen, 0);
         float lastT = vl.Find(l.At(99, 0).id)->Anim(AnimKind::Burst).t;
-        CHECK(std::fabs(lastT + 12.0f * 10.0f * 99 / 100) < 1e-2f);
+        CHECK(std::fabs(lastT + D + 12.0f * 10.0f * 99 / 100) < 1e-2f);
         // 花火は左端と、2発目を 1〜12tick のどこかに置いて以後およそ 12tick おきと、右端だけ。
         // 約119tick の波なら 10〜12 発になる
         int fireworks = vl.stats.fireworks;
@@ -506,11 +538,11 @@ int main() {
             l.Feed("\x1b[1;1H\x1b[2K" + std::string(40, round % 2 ? 'y' : 'z'));   // 毎回新しい文字にする
             std::vector<int> fired;
             vl.Tick(l.screen, 0);
-            for(int i = 0; i < 30 && fired.size() < 2; ++i) {   // 1tick ずつ進め、2発目の時刻を見る
+            for(int i = 0; i < (int)D + 30 && fired.size() < 2; ++i) {   // 1tick ずつ進め、1発目(左端)と2発目の時刻を見る
                 vl.Tick(l.screen, 1);
                 if(vl.stats.fireworks > 0) fired.push_back(i);
             }
-            if(!fired.empty()) secondColumns.insert(fired[0]);
+            if(fired.size() == 2) secondColumns.insert(fired[1] - fired[0]);
             for(int i = 0; i < 1000; ++i) vl.Tick(l.screen, 4);
         }
         CHECK(secondColumns.size() >= 2);
@@ -534,7 +566,7 @@ int main() {
         VisualTerminal vw;
         w.Feed("あいう");
         vw.Tick(w.screen, 0);
-        CHECK(std::fabs(vw.Find(w.At(4, 0).id)->Anim(AnimKind::Burst).t + 12.0f * std::sqrt(3.0f) * 2 / 3) < 1e-3f);
+        CHECK(std::fabs(vw.Find(w.At(4, 0).id)->Anim(AnimKind::Burst).t + D + 12.0f * std::sqrt(3.0f) * 2 / 3) < 1e-3f);
     }
 
     Test("カーソルの軌跡: 動いたら距離にかかわらず、滑っていく間に通った長さに応じて火花を撒く");
@@ -674,6 +706,21 @@ int main() {
         CHECK(newNow(0, 0) && bornOf(0, 0) == AnimKind::Typed);
         for(int x = 1; x <= 4; ++x) CHECK(!newNow(x, 0));
 
+        // 同じ文字の並びの後ろに別の文字が続くとき(「AAAAAB」の前に空白を入れる)、並びの中の A は
+        // 書き直されず、新しく書かれるのは並びの右端の A だけ。それも出現させず、並び全体を1つ右へ滑らせる
+        t.Feed("\r\x1b[2KAAAAABCD");
+        settle();
+        t.Feed("\r AAAAABCD");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.written == 0);
+        for(int x = 1; x <= 8; ++x) CHECK(!newNow(x, 0) && moving(x, 0));
+        settle();
+        // 空白を消す(並び全体が1つ左へ滑る)
+        t.Feed("\rAAAAABCD\x1b[K");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.written == 0);
+        for(int x = 0; x <= 7; ++x) CHECK(!newNow(x, 0) && moving(x, 0));
+
         // 大量の書き直し(3行以上)では、同じ文字があっても移動にしない(横へ飛び交わない)
         // (新しく書かれる文字が30文字を超えるように、長い行を4行にする。1行に約12文字が新しくなる)
         const std::string before = "00 ff 00 ff 00 ff 00 ff 00 ff 00 ff";
@@ -743,6 +790,33 @@ int main() {
         t.Feed("\x1b[1;10H\x1b[K");
         v.Tick(t.screen, 4);
         CHECK(v.stats.runShifts == 0);
+    }
+
+    Test("特殊キー: 修飾キーつきも xterm と同じ形で送る");
+    {
+        auto key = [](unsigned vk, bool shift = false, bool alt = false, bool control = false, bool app = false) {
+            KeyModifiers m;
+            m.shift = shift;
+            m.alt = alt;
+            m.control = control;
+            return SpecialKeySequence(vk, m, app);
+        };
+        CHECK(key(VK_LEFT) == "\x1b[D");
+        CHECK(key(VK_LEFT, false, false, false, true) == "\x1bOD");   // アプリケーションモード
+        CHECK(key(VK_LEFT, false, false, true) == "\x1b[1;5D");       // Ctrl+←
+        CHECK(key(VK_RIGHT, false, false, true, true) == "\x1b[1;5C"); // 修飾つきはモードによらない
+        CHECK(key(VK_UP, true) == "\x1b[1;2A");                       // Shift+↑
+        CHECK(key(VK_HOME) == "\x1b[H" && key(VK_END, false, false, true) == "\x1b[1;5F");
+        CHECK(key(VK_DELETE) == "\x1b[3~" && key(VK_DELETE, false, false, true) == "\x1b[3;5~");
+        CHECK(key(VK_PRIOR) == "\x1b[5~" && key(VK_NEXT, true, true, true) == "\x1b[6;8~");
+        CHECK(key(VK_F1) == "\x1bOP" && key(VK_F4) == "\x1bOS" && key(VK_F1, true) == "\x1b[1;2P");
+        CHECK(key(VK_F5) == "\x1b[15~" && key(VK_F10) == "\x1b[21~" && key(VK_F12) == "\x1b[24~");
+        CHECK(key(VK_F12, false, true) == "\x1b[24;3~");
+        CHECK(key(VK_TAB) == "\t" && key(VK_TAB, true) == "\x1b[Z");
+        CHECK(key(VK_BACK) == "\x7f" && key(VK_BACK, false, false, true) == "\x08");
+        CHECK(key(VK_RETURN) == "\r" && key(VK_ESCAPE) == "\x1b");
+        CHECK(key(VK_RETURN, false, true).empty());   // Alt+Enter などは WM_SYSCHAR に任せる
+        CHECK(key('A').empty());                      // 特殊キーではない
     }
 
     Test("ベル: BEL と画面を光らせる要求(CSI ? 5 h/l)で鳴り、画面がしばらく光って止まる");

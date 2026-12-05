@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // selection.h — 範囲選択と、コピー・ペーストで使うテキスト変換(Windowsのクリップボードには触れない)
 #pragma once
 #include "screen.h"

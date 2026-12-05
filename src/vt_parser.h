@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // vt_parser.h — エスケープシーケンスを解釈して TerminalScreen を操作する
 #pragma once
 #include "screen.h"

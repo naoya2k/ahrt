@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
 // main.cpp — ウィンドウ・描画の土台・キー入力・アプリ全体の組み立て
 #include "common.h"
 #include <imm.h>
+#include <commctrl.h>
 #include "unicode.h"
 #include "animation.h"
 #include "conpty.h"
 #include "ime.h"
+#include "keys.h"
 #include "renderer.h"
 #include "screen.h"
 #include "selection.h"
@@ -13,6 +16,8 @@
 #include "vt_parser.h"
 
 constexpr UINT kSysCommandSettings = 0x0010;   // システムメニューの「設定」(下位4ビットは使えない)
+constexpr UINT kSysCommandCopy = 0x0020;       // システムメニューの「コピー」
+constexpr UINT kSysCommandPaste = 0x0030;      // システムメニューの「貼り付け」
 
 
 struct App {
@@ -24,11 +29,14 @@ struct App {
     Selection selection;
     Utf8Decoder utf8;
     AppSettings settings;
+    CellMetrics cell;            // セルの大きさとフォント(Renderer と VisualTerminal にも同じものを渡す)
+    std::wstring shellOverride;  // 起動時の引数で指定したシェル(空なら設定のシェル)
     wchar_t highSurrogate = 0;   // WM_CHARで届いたサロゲートペアの前半
     int wheelRemainder = 0;      // ホイールの、まだ1段に満たない回転
     bool dirty = true;        // 画面内容が変わった(Tickが必要)
     bool animating = false;   // アニメーション継続中
     bool needsDraw = true;    // 描き直しが要る(WM_PAINT、選択の変化など)
+    bool exposureDraw = false;   // 露出(目の慣れ)が動いている間だけ描き続ける(画面の中身は変わらない)
     bool inSizeMove = false;  // 窓をドラッグで動かす・大きさを変えている最中
     LARGE_INTEGER lastTick{};
     CompositionView ime;         // IME の変換中の文字列
@@ -40,11 +48,11 @@ struct App {
     size_t bytesSinceTick = 0;
 } g;
 
-// デバッグ用: 環境変数 VTTERM_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類を追記する
+// デバッグ用: 環境変数 AHRT_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類を追記する
 FILE* AnimLog() {
     static FILE* log = [] {
         char path[MAX_PATH];
-        if(GetEnvironmentVariableA("VTTERM_ANIMLOG", path, sizeof(path)) == 0) return (FILE*)nullptr;
+        if(GetEnvironmentVariableA("AHRT_ANIMLOG", path, sizeof(path)) == 0) return (FILE*)nullptr;
         return fopen(path, "a");
     }();
     return log;
@@ -67,13 +75,14 @@ void LogTick(float dt) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // draw / glyphs は直前に描いたフレームのもの(EndDraw の垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f\n",
         now.QuadPart * 1000.0 / g.frequency.QuadPart, dt, g.packetsSinceTick, g.bytesSinceTick,
         s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
         s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
         s.scrolledOut, s.scrolledIn,
         s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,
-        g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs);
+        g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs,
+        g.renderer.Exposure(), g.renderer.ExposureMeasured(), g.renderer.BrightnessMeasured());
     fflush(log);
 }
 
@@ -82,6 +91,8 @@ void LogTick(float dt) {
 // 待っていなければここで待つ(待たずに出すと合図の数がずれ、その後ずっと表示が遅れる)
 void Frame(bool waited) {
     if(!waited) g.renderer.WaitForFrame();
+    // 露出のためだけに描くフレームでなければ、画面の中身が変わりうる(露出の測りが追いつくまで描き続けさせる)
+    if(g.dirty || g.animating || g.needsDraw) g.renderer.ExpectChange();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
@@ -108,6 +119,7 @@ void Frame(bool waited) {
        (now.QuadPart - g.enterAt.QuadPart) < (LONGLONG)(g.frequency.QuadPart * AppSettings::kEnterSlowSeconds))
         scale = std::min(scale, speed * AppSettings::kEnterSlowSpeed);
     dt *= scale;
+    g.renderer.exposureTimeScale = scale;
     if(g.dirty || g.animating) {
         g.animating = g.visual.Tick(g.screen, dt, realDt);
         LogTick(dt);
@@ -118,13 +130,14 @@ void Frame(bool waited) {
     g.renderer.Draw(g.screen, g.visual, g.selection);
     // 変換中の文字列の動き(押しのけ、下線、走る光)が続いている間は描き続ける
     g.needsDraw = g.renderer.CompositionAnimating();
+    g.exposureDraw = g.renderer.ExposureAdapting();
 }
 
 void FeedUtf8(const std::string& bytes) {
-    // デバッグ用: 環境変数 VTTERM_TRACE にファイル名を入れると、受信した生バイトを追記する
+    // デバッグ用: 環境変数 AHRT_TRACE にファイル名を入れると、受信した生バイトを追記する
     static FILE* trace = [] {
         char path[MAX_PATH];
-        if(GetEnvironmentVariableA("VTTERM_TRACE", path, sizeof(path)) == 0) return (FILE*)nullptr;
+        if(GetEnvironmentVariableA("AHRT_TRACE", path, sizeof(path)) == 0) return (FILE*)nullptr;
         return fopen(path, "ab");
     }();
     if(trace) {
@@ -179,31 +192,23 @@ std::string ArrowKey(char dir) {
     return std::string(g.screen.AppCursorKeys() ? "\x1bO" : "\x1b[") + dir;
 }
 
-// 特殊キーをシェルへ送る。送ったら true
-bool SendSpecialKey(WPARAM key) {
-    std::string arrow;
-    const char* bytes = nullptr;
-    switch(key) {
-    case VK_RETURN: bytes = "\r"; break;
-    case VK_BACK: bytes = "\x7f"; break;
-    case VK_TAB: bytes = "\t"; break;
-    case VK_UP: arrow = ArrowKey('A'); bytes = arrow.c_str(); break;
-    case VK_DOWN: arrow = ArrowKey('B'); bytes = arrow.c_str(); break;
-    case VK_RIGHT: arrow = ArrowKey('C'); bytes = arrow.c_str(); break;
-    case VK_LEFT: arrow = ArrowKey('D'); bytes = arrow.c_str(); break;
-    case VK_HOME: bytes = "\x1b[H"; break;
-    case VK_END: bytes = "\x1b[F"; break;
-    case VK_DELETE: bytes = "\x1b[3~"; break;
-    case VK_ESCAPE: bytes = "\x1b"; break;   // WM_CHARでは来ないのでここで送る
-    case VK_PRIOR: bytes = "\x1b[5~"; g.visual.HintPage(-1); break;   // ページ送りの手がかり
-    case VK_NEXT: bytes = "\x1b[6~"; g.visual.HintPage(+1); break;
-    case VK_INSERT: bytes = "\x1b[2~"; break;
-    default: return false;
+// 特殊キーをシェルへ送る(修飾キーつきも xterm と同じ形で。keys.h)。送ったら true。
+// 送ったキーが WM_CHAR / WM_SYSCHAR も生んでいたら(Ctrl+Enter の LF、Ctrl+Backspace の DEL など)、
+// 同じキーを二重に送らないよう、それを捨てる
+bool SendSpecialKey(HWND hwnd, WPARAM key, KeyModifiers mods) {
+    std::string bytes = SpecialKeySequence((unsigned)key, mods, g.screen.AppCursorKeys());
+    if(bytes.empty()) return false;
+    if(mods.Code() == 1) {   // ページ送りの手がかり
+        if(key == VK_PRIOR) g.visual.HintPage(-1);
+        else if(key == VK_NEXT) g.visual.HintPage(+1);
     }
     WriteToShell(bytes);
+    if(key == VK_RETURN || key == VK_BACK || key == VK_TAB || key == VK_ESCAPE) {   // 文字も生むキーだけ
+        MSG pending;
+        PeekMessageW(&pending, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE);
+    }
     return true;
 }
-
 // マウスホイール。notches は回した段数(正 = 奥へ = 上へ)。3つのモードがある:
 //   1. アプリがマウスの報告を求めている(CSI ? 1000 h など): ホイールをボタン 64/65 として報告する
 //   2. 代替画面(less、vim など)で、ホイールを矢印キーにするモード(CSI ? 1007 h、既定で有効): 上下の矢印キーを送る
@@ -215,8 +220,8 @@ void HandleWheel(HWND hwnd, int notches, WPARAM wParam, LPARAM lParam) {
     if(!shift && g.screen.MouseTracking() != 0) {
         POINT p{(short)LOWORD(lParam), (short)HIWORD(lParam)};   // ホイールは画面座標で届く
         ScreenToClient(hwnd, &p);
-        int col = std::clamp((int)p.x / kCellWidth, 0, g.screen.Columns() - 1) + 1;
-        int row = std::clamp((int)p.y / kCellHeight, 0, g.screen.Rows() - 1) + 1;
+        int col = std::clamp((int)p.x / g.cell.width, 0, g.screen.Columns() - 1) + 1;
+        int row = std::clamp((int)p.y / g.cell.height, 0, g.screen.Rows() - 1) + 1;
         int button = (notches > 0 ? 64 : 65) + ((keys & MK_CONTROL) ? 16 : 0);
         for(int i = 0; i < std::abs(notches); ++i) {
             char report[32];
@@ -251,8 +256,8 @@ void ClearSelection(HWND hwnd) {
 
 // ウィンドウ上の位置(lParam)を、画面のセル座標にする
 void CellFromPoint(LPARAM lParam, int& col, int& row) {
-    col = std::clamp((int)(short)LOWORD(lParam) / kCellWidth, 0, g.screen.Columns() - 1);
-    row = std::clamp((int)(short)HIWORD(lParam) / kCellHeight, 0, g.screen.Rows() - 1);
+    col = std::clamp((int)(short)LOWORD(lParam) / g.cell.width, 0, g.screen.Columns() - 1);
+    row = std::clamp((int)(short)HIWORD(lParam) / g.cell.height, 0, g.screen.Rows() - 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -273,19 +278,57 @@ RECT WindowFrame() {
 void SnapSizingRect(WPARAM edge, RECT& r) {
     RECT frame = WindowFrame();
     int frameW = (int)(frame.right - frame.left), frameH = (int)(frame.bottom - frame.top);
-    int cols = std::max(kMinColumns, (int)(r.right - r.left - frameW + kCellWidth / 2) / kCellWidth);
-    int rows = std::max(kMinRows, (int)(r.bottom - r.top - frameH + kCellHeight / 2) / kCellHeight);
-    int w = cols * kCellWidth + frameW, h = rows * kCellHeight + frameH;
+    int cols = std::max(kMinColumns, (int)(r.right - r.left - frameW + g.cell.width / 2) / g.cell.width);
+    int rows = std::max(kMinRows, (int)(r.bottom - r.top - frameH + g.cell.height / 2) / g.cell.height);
+    int w = cols * g.cell.width + frameW, h = rows * g.cell.height + frameH;
     if(edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT) r.left = r.right - w;
     else r.right = r.left + w;
     if(edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) r.top = r.bottom - h;
     else r.bottom = r.top + h;
 }
 
+// リサイズ中に、桁数×行数を小さな札(ツールチップ)で、ドラッグ中のウィンドウの中央に出す。
+// window はドラッグ中の矩形(画面座標。セルの整数倍にそろえた後のもの)
+void ShowSizeTip(HWND hwnd, const RECT& window) {
+    static HWND tip = nullptr;
+    static wchar_t text[64];
+    TTTOOLINFOW info{};
+    info.cbSize = sizeof(info);
+    info.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+    info.hwnd = hwnd;
+    info.uId = 1;
+    info.lpszText = text;
+    if(!tip) {
+        tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                              0, 0, 0, 0, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if(!tip) return;
+        SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&info);
+    }
+    if(window.right <= window.left) {   // 隠す
+        SendMessageW(tip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&info);
+        return;
+    }
+    RECT frame = WindowFrame();
+    int cols = std::max(kMinColumns, (int)(window.right - window.left - (frame.right - frame.left)) / g.cell.width);
+    int rows = std::max(kMinRows, (int)(window.bottom - window.top - (frame.bottom - frame.top)) / g.cell.height);
+    swprintf(text, std::size(text), L"%d × %d", cols, rows);
+    SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info);
+    RECT tipRect;
+    GetWindowRect(tip, &tipRect);
+    int x = (window.left + window.right - (tipRect.right - tipRect.left)) / 2;
+    int y = (window.top + window.bottom - (tipRect.bottom - tipRect.top)) / 2;
+    SendMessageW(tip, TTM_TRACKPOSITION, 0, MAKELPARAM(x, y));
+}
+
+void HideSizeTip(HWND hwnd) {
+    ShowSizeTip(hwnd, RECT{0, 0, 0, 0});
+}
+
 // クライアント領域の大きさから桁数・行数を決め、変わったら画面と ConPTY を作り直す
 void ResizeTerminal(HWND hwnd, int clientW, int clientH) {
-    int cols = std::max(kMinColumns, clientW / kCellWidth);
-    int rows = std::max(kMinRows, clientH / kCellHeight);
+    int cols = std::max(kMinColumns, clientW / g.cell.width);
+    int rows = std::max(kMinRows, clientH / g.cell.height);
     if(cols == g.screen.Columns() && rows == g.screen.Rows()) return;
     g.screen.Resize(cols, rows);
     LARGE_INTEGER start;
@@ -341,7 +384,58 @@ void ApplySettings() {
     g.visual.config.sparkFlash = g.settings.sparkFlash / 400.0f;
     g.renderer.flareIntensity = 0.6f * g.settings.flareStrength / 100.0f;
     g.renderer.cursorIntensity = g.settings.cursorBrightness / 100.0f;
+    // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)
+    g.renderer.exposureStrength = 2.6f * g.settings.exposureStrength / 100.0f;
+    // 全体が暗いときに明るくする: 100% で、真っ暗に近い画面を最大 1.3 倍に
+    g.renderer.brightenStrength = 0.3f * g.settings.brightenStrength / 100.0f;
     g.needsDraw = true;
+}
+
+void PlaceImeWindows(HWND hwnd);
+
+// 設定のフォントから、セルの大きさを測る
+CellMetrics CellFromSettings() {
+    return Renderer::MeasureCell(g.settings.fontName, g.settings.wideFontName, g.settings.fontSize,
+                                 g.settings.lineGap);
+}
+
+// 設定のフォントが変わっていたら、描画・表示に渡し、桁数・行数はそのままでウィンドウの大きさを変える。
+// 最大化中、または画面に収まらないときは、ウィンドウの大きさに合わせて桁数・行数のほうが変わる
+void ApplyFont(HWND hwnd) {
+    CellMetrics cell = CellFromSettings();
+    if(cell == g.cell) return;
+    int cols = g.screen.Columns(), rows = g.screen.Rows();
+    g.cell = cell;
+    g.renderer.SetCellMetrics(cell);
+    g.visual.SetCellMetrics(cell);
+    g.dirty = true;
+    g.needsDraw = true;
+
+    if(!IsZoomed(hwnd)) {
+        RECT frame = WindowFrame();
+        int w = cols * cell.width + (frame.right - frame.left);
+        int h = rows * cell.height + (frame.bottom - frame.top);
+        RECT window;
+        GetWindowRect(hwnd, &window);
+        MONITORINFO monitor{sizeof(monitor)};
+        if(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            // 画面に収まるように、はみ出す分は桁数・行数を減らす(セルの整数倍にそろえたまま)
+            const RECT& work = monitor.rcWork;
+            int maxW = work.right - work.left, maxH = work.bottom - work.top;
+            while(w > maxW && cols > kMinColumns) { --cols; w -= cell.width; }
+            while(h > maxH && rows > kMinRows) { --rows; h -= cell.height; }
+            // 右や下へはみ出すなら、左上へ寄せる
+            window.left = std::max(work.left, std::min(window.left, work.right - w));
+            window.top = std::max(work.top, std::min(window.top, work.bottom - h));
+        }
+        SetWindowPos(hwnd, nullptr, window.left, window.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    // ウィンドウの大きさが変わらなかったとき(最大化中など)も、新しいセルで桁数・行数を決め直す
+    RECT client;
+    GetClientRect(hwnd, &client);
+    ResizeTerminal(hwnd, client.right, client.bottom);
+    if(g.ime.active) PlaceImeWindows(hwnd);
+    InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 // 端末のリセット: 画面・スクロールバッファ・色・モードを初期状態に戻し、ConPTY に画面全体を送り直させる。
@@ -359,8 +453,16 @@ void ResetTerminal(HWND hwnd) {
 
 void ShowSettings(HWND hwnd) {
     SettingsDialogHooks hooks;
-    hooks.changed = [] { ApplySettings(); };
+    hooks.changed = [hwnd] {
+        ApplySettings();
+        ApplyFont(hwnd);
+    };
     hooks.resetTerminal = [hwnd] { ResetTerminal(hwnd); };
+    hooks.listFonts = Renderer::ListFonts;
+    hooks.currentSize = [](int& columns, int& rows) {
+        columns = g.screen.Columns();
+        rows = g.screen.Rows();
+    };
     OpenSettingsDialog(hwnd, &g.settings, hooks);
 }
 
@@ -453,8 +555,8 @@ void UpdateComposition(HWND hwnd, LPARAM flags) {
             std::vector<CompositionCell> cells;
             LayoutComposition(next, c0, r0, g.screen.Columns(), cells);
             const CompositionCell& c = cells[next.caret - 1];
-            g.visual.Spark(next.text[next.caret - 1], c.cells, (float)(c.col * kCellWidth),
-                           (float)(c.row * kCellHeight));
+            g.visual.Spark(next.text[next.caret - 1], c.cells, (float)(c.col * g.cell.width),
+                           (float)(c.row * g.cell.height));
         }
         g.ime = next;
     } else if(flags & GCS_RESULTSTR) {
@@ -490,7 +592,7 @@ void PlaceImeWindows(HWND hwnd) {
 
     int col, row;
     CompositionAnchor(col, row);
-    int x = col * kCellWidth, y = row * kCellHeight;
+    int x = col * g.cell.width, y = row * g.cell.height;
 
     // IME によっては、候補の窓の位置を変換中の窓の位置から決めるので、こちらも合わせておく(窓は出さない)
     COMPOSITIONFORM composition{};
@@ -501,14 +603,14 @@ void PlaceImeWindows(HWND hwnd) {
     CANDIDATEFORM candidate{};
     candidate.dwIndex = 0;
     candidate.dwStyle = CFS_EXCLUDE;
-    candidate.ptCurrentPos = POINT{x, y + kCellHeight};
-    candidate.rcArea = RECT{x, y, x + kCellWidth * 2, y + kCellHeight};
+    candidate.ptCurrentPos = POINT{x, y + g.cell.height};
+    candidate.rcArea = RECT{x, y, x + g.cell.width * 2, y + g.cell.height};
     ImmSetCandidateWindow(imc, &candidate);
 
     LOGFONTW font{};
-    font.lfHeight = -kWideFontHeight;
+    font.lfHeight = -g.cell.wideFontHeight;
     font.lfCharSet = DEFAULT_CHARSET;
-    wcsncpy(font.lfFaceName, kWideFontName, LF_FACESIZE - 1);
+    wcsncpy(font.lfFaceName, g.cell.wideFont.c_str(), LF_FACESIZE - 1);
     ImmSetCompositionFontW(imc, &font);
 
     ImmReleaseContext(hwnd, imc);
@@ -519,7 +621,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_CREATE:
         QueryPerformanceFrequency(&g.frequency);
         QueryPerformanceCounter(&g.lastTick);
-        if(!g.renderer.Init(hwnd)) {
+        g.visual.SetCellMetrics(g.cell);
+        if(!g.renderer.Init(hwnd, g.cell)) {
             MessageBoxW(hwnd, L"Direct3D 11 / Direct2D / DirectWrite を初期化できませんでした。",
                 L"Terminal", MB_ICONERROR);
             return -1;
@@ -528,23 +631,47 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         g.visual.glyphCenter = [](char32_t ch, int cells, float& cx, float& cy) {
             g.renderer.InkCenter(ch, cells, cx, cy);
         };
-        if(!g.conpty.Start(hwnd, g.screen.Columns(), g.screen.Rows())) {
-            MessageBoxW(hwnd, L"ConPTYを開始できませんでした。Windows 10 1809以降が必要です。",
-                L"Terminal", MB_ICONERROR);
-            return -1;
+        {
+            const std::wstring& shell = g.shellOverride.empty() ? g.settings.shell : g.shellOverride;
+            if(!g.conpty.Start(hwnd, g.screen.Columns(), g.screen.Rows(), shell)) {
+                std::wstring text = L"シェルを起動できませんでした。\n\n" + shell +
+                    L"\n\nコマンドを確かめてください(設定画面の「シェル」、または起動時の引数)。"
+                    L"ConPTY には Windows 10 1809 以降が必要です。";
+                MessageBoxW(hwnd, text.c_str(), L"Terminal", MB_ICONERROR);
+                // 設定のシェルが悪いと二度と起動できなくなるので、次回は既定に戻す
+                if(g.shellOverride.empty()) {
+                    g.settings.shell = AppSettings::kDefaultShell;
+                    g.settings.Save();
+                }
+                return -1;
+            }
         }
         ApplySettings();
-        // システムメニュー(タイトルバーの右クリック、Alt+Space)に「設定」を足す
+        // システムメニュー(タイトルバーの右クリック、Alt+Space)に「コピー」「貼り付け」「設定」を足す
         if(HMENU menu = GetSystemMenu(hwnd, FALSE)) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"コピー(&C)\tCtrl+Shift+C");
+            AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"貼り付け(&P)\tCtrl+Shift+V");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"設定(&S)…");
         }
         return 0;
 
+    case WM_INITMENUPOPUP:
+        // システムメニューを開くとき: 選択が無ければ「コピー」、クリップボードに文字が無ければ「貼り付け」を灰色に
+        if(HIWORD(lParam)) {
+            HMENU menu = (HMENU)wParam;
+            EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (g.selection.active ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(menu, kSysCommandPaste, MF_BYCOMMAND |
+                           (IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED));
+        }
+        break;
+
     case WM_SYSCOMMAND:
-        if((wParam & 0xFFF0) == kSysCommandSettings) {
-            ShowSettings(hwnd);
-            return 0;
+        switch(wParam & 0xFFF0) {
+        case kSysCommandSettings: ShowSettings(hwnd); return 0;
+        case kSysCommandCopy: CopySelectionToClipboard(hwnd); return 0;
+        case kSysCommandPaste: PasteFromClipboard(hwnd); return 0;
         }
         break;
 
@@ -573,6 +700,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_EXITSIZEMOVE:
         g.inSizeMove = false;
+        HideSizeTip(hwnd);
         return 0;
 
     case WM_ERASEBKGND:
@@ -580,6 +708,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_SIZING:
         SnapSizingRect(wParam, *reinterpret_cast<RECT*>(lParam));
+        ShowSizeTip(hwnd, *reinterpret_cast<RECT*>(lParam));   // 桁数×行数を札で出す
         return TRUE;
 
     case WM_SIZE:
@@ -614,7 +743,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         ClearSelection(hwnd);   // 入力したら選択は解除する
 
-        if(controlDown && wParam <= 0x1f) {
+        if(controlDown && wParam == L' ') {
+            WriteToShell(std::string(1, '\0'));   // Ctrl+Space: NUL(emacs の set-mark など)
+        } else if(controlDown && wParam <= 0x1f) {
             char controlCode = (char)wParam;
             if(controlCode == 0x16) g.visual.HintPage(+1);   // C-v(emacs の次のページ)
             WriteToShell(std::string(1, controlCode));
@@ -644,7 +775,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             ScrollViewBy(hwnd, wParam == VK_PRIOR ? page : -page);
             return 0;
         }
-        if(SendSpecialKey(wParam)) ClearSelection(hwnd);
+        KeyModifiers mods;
+        mods.shift = shiftDown;
+        mods.control = controlDown;
+        if(SendSpecialKey(hwnd, wParam, mods)) ClearSelection(hwnd);
         return 0;
     }
 
@@ -713,16 +847,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_SYSKEYDOWN: {
-        // Alt+矢印: ESC を前に付けて送る
-        switch(wParam) {
-        case VK_LEFT: WriteToShell("\x1b" + ArrowKey('D')); return 0;
-        case VK_RIGHT: WriteToShell("\x1b" + ArrowKey('C')); return 0;
-        case VK_UP: WriteToShell("\x1b" + ArrowKey('A')); return 0;
-        case VK_DOWN: WriteToShell("\x1b" + ArrowKey('B')); return 0;
+        // Alt と一緒の特殊キーと、F10(Alt なしでもメニューのキーとして WM_SYSKEYDOWN で届く)
+        KeyModifiers mods;
+        mods.alt = (lParam & (1 << 29)) != 0;
+        mods.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        mods.control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if(wParam == VK_F4 && mods.alt) break;   // Alt+F4: 閉じる(DefWindowProc に任せる)
+        // Alt だけの矢印: ESC を前に付けて送る(従来どおり。emacs の M-←など)
+        if(mods.alt && !mods.shift && !mods.control) {
+            switch(wParam) {
+            case VK_LEFT: WriteToShell("\x1b" + ArrowKey('D')); return 0;
+            case VK_RIGHT: WriteToShell("\x1b" + ArrowKey('C')); return 0;
+            case VK_UP: WriteToShell("\x1b" + ArrowKey('A')); return 0;
+            case VK_DOWN: WriteToShell("\x1b" + ArrowKey('B')); return 0;
+            }
+        }
+        if(SendSpecialKey(hwnd, wParam, mods)) {
+            ClearSelection(hwnd);
+            return 0;
         }
         break;
     }
     case WM_SYSCHAR: {
+        if(wParam == L' ') break;   // Alt+Space: システムメニューを開く(DefWindowProc に任せる)
         if(wParam == L'v') g.visual.HintPage(-1);   // M-v(emacs の前のページ)
         char32_t cp = ReceiveChar((wchar_t)wParam);
         WriteToShell("\x1b" + (cp ? ToUtf8(cp) : std::string()));
@@ -778,24 +925,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand) {
     g.settings.Load();
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};   // リサイズ中の札(ツールチップ)
+    InitCommonControlsEx(&controls);
+    g.cell = CellFromSettings();   // 窓の大きさを決めるため、窓を作る前に測る
+    // 引数があれば、それを起動するシェルにする(設定より優先。保存はしない)。例: ahrt.exe pwsh.exe -NoLogo
+    if(commandLine) {
+        std::wstring args = commandLine;
+        size_t first = args.find_first_not_of(L" \t");
+        if(first != std::wstring::npos) g.shellOverride = args.substr(first);
+    }
 
     WNDCLASSW windowClass{};
     windowClass.style = CS_DBLCLKS;   // ダブルクリックで語を選択
     windowClass.lpfnWndProc = WndProc;
     windowClass.hInstance = instance;
-    windowClass.lpszClassName = L"AnimatedVt100Terminal";
+    windowClass.lpszClassName = L"AhrtTerminal";
     windowClass.hCursor = LoadCursor(nullptr, IDC_IBEAM);
     RegisterClassW(&windowClass);
 
-    // クライアント領域がちょうど既定の桁数×行数になる大きさで作る
+    // クライアント領域がちょうど設定の桁数×行数になる大きさで作る。
+    // 画面も先にその大きさにしておく(シェルを、初めからその大きさで起動する)
+    g.screen.Resize(g.settings.columns, g.settings.rows);
     RECT frame = WindowFrame();
     HWND hwnd = CreateWindowExW(0, windowClass.lpszClassName,
-        L"Animated VT Terminal", kWindowStyle,
+        L"AHRT", kWindowStyle,
         CW_USEDEFAULT, CW_USEDEFAULT,
-        kColumns * kCellWidth + (frame.right - frame.left),
-        kRows * kCellHeight + (frame.bottom - frame.top),
+        g.settings.columns * g.cell.width + (frame.right - frame.left),
+        g.settings.rows * g.cell.height + (frame.bottom - frame.top),
         nullptr, nullptr, instance, nullptr);
     if(!hwnd) return 1;
 
@@ -806,7 +964,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     // スワップチェーンが「次のフレームを描いてよい」と合図するのを待って1フレーム描く(垂直同期、
     // 溜めるフレームは1枚)。描くものが無いときは、メッセージだけを待つ(CPU を使わない)
     for(;;) {
-        bool want = g.dirty || g.animating || g.needsDraw;
+        bool want = g.dirty || g.animating || g.needsDraw || g.exposureDraw;
         HANDLE wait = g.renderer.FrameWaitHandle();
         DWORD count = (want && wait) ? 1 : 0;
         DWORD timeout = !want ? INFINITE : (wait ? INFINITE : 16);   // 合図が無い環境では約16msごと

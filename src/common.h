@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// common.h — 全ファイル共通の定数と型
+#pragma once
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <iterator>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+// 画面: 起動時の桁数・行数(ウィンドウのリサイズで変わる。実際の大きさは TerminalScreen::Columns/Rows)
+constexpr int kColumns = 100;
+constexpr int kRows = 32;
+
+// セルの大きさとフォント。起動中に変えられる値として持ち回る(Renderer と VisualTerminal と main が同じものを持つ)。
+// 既定値は最初の版の 8×22(Consolas 18px)。効果の大きさは、この既定のセルを基準にした倍率 Scale() で合わせる
+struct CellMetrics {
+    int width = 8;                  // セルの幅(px)
+    int height = 22;                // セルの高さ(px)
+    int fontHeight = 18;            // 半角の行の高さ(px)
+    int wideFontHeight = 16;        // 全角・記号の行の高さ(px)。2セル幅(= width*2)に収まる大きさ
+    std::wstring narrowFont = L"Consolas";
+    std::wstring wideFont = L"MS Gothic";           // 日本語・全角
+    std::wstring symbolFont = L"Segoe UI Symbol";   // 絵文字・記号
+
+    static constexpr int kReferenceHeight = 22;     // 倍率 1 のセルの高さ
+    float Scale() const { return (float)height / kReferenceHeight; }
+    bool operator==(const CellMetrics&) const = default;
+};
+
+// ConPTYの読み取りスレッドからウィンドウへの通知
+constexpr UINT WM_TERMINAL_DATA = WM_APP + 1;   // lParam: OutputPacket*
+constexpr UINT WM_TERMINAL_EXIT = WM_APP + 2;   // 子プロセス(bash)が終了した
+
+// 既定の色
+constexpr COLORREF kDefaultFg = RGB(238, 238, 238);
+constexpr COLORREF kDefaultBg = RGB(10, 10, 14);
+constexpr COLORREF kSelectionBg = RGB(38, 79, 120);   // 範囲選択の背景
+constexpr COLORREF kCompositionBg = RGB(24, 40, 64);        // IME の変換中の文字列の背景(薄い青)
+constexpr COLORREF kCompositionTargetBg = RGB(60, 116, 172); // そのうち変換中の文節の背景(範囲選択より明るい青)
+constexpr COLORREF kImeCursorColor = RGB(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル
+
+// 文字1つ1つに振られる識別子。0 = グリフなし(空白)
+using GlyphId = uint64_t;

@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "renderer.h"
 #include "unicode.h"
 #include <d3dcompiler.h>
+#include <dwrite_1.h>
 
 template<class T> static void SafeRelease(T*& p) {
     if(p) p->Release();
@@ -37,8 +39,16 @@ cbuffer Params : register(b0) {
     float haloWidth;        // ハローの輪の半径(UV)
     float chroma;           // 色収差(RGB をずらす量。読み出し元の画素数)
     float aspect;           // 画面の横 / 縦(ハローを真円にするため)
-    float2 pad;
+    float exposure;         // 露出(1 = そのまま。明るい効果が出ている間は下がり、全体が暗いときは上がる)
+    float pad;
+    float3 background;      // 既定の背景色。露出はこの色を基準に掛ける(背景の黒は持ち上げない)
+    float backgroundLuma;   // その明るさ
 };
+
+// 明るさ(輝度)。背景より明るい分だけを数え、1 で抑える(光る効果を「画面が明るい」に数えすぎないように)
+float LumaAboveBackground(float3 c) {
+    return clamp(dot(c, float3(0.2126, 0.7152, 0.0722)) - backgroundLuma, 0, 1);
+}
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
@@ -50,25 +60,27 @@ V FullscreenVS(uint id : SV_VertexID) {
     return o;
 }
 
-float3 Box4(float2 uv) {
-    float3 s = src.Sample(linearClamp, uv + float2(-texel.x, -texel.y)).rgb
-             + src.Sample(linearClamp, uv + float2( texel.x, -texel.y)).rgb
-             + src.Sample(linearClamp, uv + float2(-texel.x,  texel.y)).rgb
-             + src.Sample(linearClamp, uv + float2( texel.x,  texel.y)).rgb;
+float4 Box4(float2 uv) {
+    float4 s = src.Sample(linearClamp, uv + float2(-texel.x, -texel.y))
+             + src.Sample(linearClamp, uv + float2( texel.x, -texel.y))
+             + src.Sample(linearClamp, uv + float2(-texel.x,  texel.y))
+             + src.Sample(linearClamp, uv + float2( texel.x,  texel.y));
     return s * 0.25;
 }
 
+// 明るい部分を取り出して縮小する。アルファには、元の絵の明るさ(背景より明るい分)を入れておく。
+// 縮小の段を下りるとアルファも平均されるので、いちばん小さい段で画面全体の明るさの平均が取れる
 float4 PrefilterPS(V i) : SV_Target {
-    float3 c = Box4(i.uv);
+    float3 c = Box4(i.uv).rgb;
     float bright = max(c.r, max(c.g, c.b));
     float soft = clamp(bright - threshold + knee, 0, 2 * knee);
     soft = soft * soft / (4 * knee + 1e-5);
     float contribution = max(soft, bright - threshold) / max(bright, 1e-5);
-    return float4(c * contribution, 1);
+    return float4(c * contribution, LumaAboveBackground(c));
 }
 
 float4 DownsamplePS(V i) : SV_Target {
-    return float4(Box4(i.uv), 1);
+    return Box4(i.uv);
 }
 
 float4 UpsamplePS(V i) : SV_Target {
@@ -138,9 +150,26 @@ float4 FlarePS(V i) : SV_Target {
     return float4(result, 1);
 }
 
+// 露出の測り: 明るい部分だけを縮小した、いちばん小さい段の全部の画素の平均(明るさの山の量)。
+// しきい値を超えた分だけが入るので、ふつうの文字がどれだけ多くても 0 のまま
+float4 MeasurePS(V i) : SV_Target {
+    uint w, h;
+    src.GetDimensions(w, h);
+    float sum = 0, luma = 0;
+    [loop] for(uint y = 0; y < h; ++y)
+        [loop] for(uint x = 0; x < w; ++x) {
+            float4 c = src.Load(int3(x, y, 0));
+            sum += max(c.r, max(c.g, c.b));
+            luma += c.a;
+        }
+    // r: 明るい部分の平均(暗くする手がかり)。g: 画面全体の明るさの平均(明るくする手がかり)
+    return float4(sum / (w * h), luma / (w * h), 0, 1);
+}
+
 float4 CompositePS(V i) : SV_Target {
     float3 c = src.Sample(linearClamp, i.uv).rgb + extra.Sample(linearClamp, i.uv).rgb * intensity
              + flare.Sample(linearClamp, i.uv).rgb * flareIntensity;
+    c = background + (c - background) * exposure;
     return float4(SoftClip(max(c, 0)), 1);
 }
 )";
@@ -149,14 +178,26 @@ float4 CompositePS(V i) : SV_Target {
 struct PostParams {
     float texelX, texelY, threshold, knee;
     float intensity, flareIntensity, ghostDispersal, haloWidth;
-    float chroma, aspect, pad0, pad1;
+    float chroma, aspect, exposure, pad1;
+    float bgR, bgG, bgB, bgLuma;
 };
+
+// 16ビットの浮動小数(half)を float にする(露出の測りを CPU で読むため)
+static float HalfToFloat(uint16_t h) {
+    int exponent = (h >> 10) & 0x1F, mantissa = h & 0x3FF;
+    float v;
+    if(exponent == 0) v = std::ldexp((float)mantissa, -24);                 // 非正規化数
+    else if(exponent == 31) v = mantissa ? 0.0f : 65504.0f;                 // NaN は 0、無限大は最大値に
+    else v = std::ldexp((float)(mantissa | 0x400), exponent - 25);
+    return (h & 0x8000) ? -v : v;
+}
 
 // ---------------------------------------------------------------------------
 // 準備・後始末
 // ---------------------------------------------------------------------------
-bool Renderer::Init(HWND hwnd) {
+bool Renderer::Init(HWND hwnd, const CellMetrics& cell) {
     hwnd_ = hwnd;
+    cell_ = cell;
     QueryPerformanceFrequency(&frequency_);
     RECT rc;
     GetClientRect(hwnd_, &rc);
@@ -167,19 +208,23 @@ bool Renderer::Init(HWND hwnd) {
                                 reinterpret_cast<void**>(&factory_)))) return false;
     if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                   reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
+    return CreateFonts() && CreateDevice() && CompileShaders() && CreateSizeDependent();
+}
 
+// フォントの書式を作る(起動時と、セルの大きさ・フォントを変えたとき)
+bool Renderer::CreateFonts() {
     // GDI 版と同じ行の高さ(px)になる大きさで、フォントの種類ごとに書式を作る。
-    // 半角は kFontHeight、全角・記号は2セル幅に収まる kWideFontHeight
+    // 半角は fontHeight、全角・記号は2セル幅に収まる wideFontHeight
     struct { FontKind kind; const wchar_t* family; float height; } fonts[] = {
-        {Narrow, kNarrowFontName, (float)kFontHeight},
-        {Wide,   kWideFontName,   (float)kWideFontHeight},
-        {Symbol, kSymbolFontName, (float)kWideFontHeight},
+        {Narrow, cell_.narrowFont.c_str(), (float)cell_.fontHeight},
+        {Wide,   cell_.wideFont.c_str(),   (float)cell_.wideFontHeight},
+        {Symbol, cell_.symbolFont.c_str(), (float)cell_.wideFontHeight},
     };
     for(auto& f : fonts) {
         IDWriteTextFormat* format = nullptr;
         if(FAILED(dwrite_->CreateTextFormat(f.family, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                EmSizeForHeight(f.family, f.height), L"ja-jp", &format))) return false;
+                EmSizeForHeight(dwrite_, f.family, f.height), L"ja-jp", &format))) return false;
         format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);         // セルの横の真ん中
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -188,20 +233,30 @@ bool Renderer::Init(HWND hwnd) {
 
     // 半角フォントのベースライン(セルの上端から)。全部の文字をこのベースラインにそろえる
     IDWriteTextLayout* probe = nullptr;
-    if(FAILED(dwrite_->CreateTextLayout(L"M", 1, formats_[Narrow], (float)kCellWidth,
-                                        (float)kCellHeight, &probe))) return false;
+    if(FAILED(dwrite_->CreateTextLayout(L"M", 1, formats_[Narrow], (float)cell_.width,
+                                        (float)cell_.height, &probe))) return false;
     DWRITE_LINE_METRICS line{};
     UINT32 lines = 0;
     probe->GetLineMetrics(&line, 1, &lines);
     baseline_ = line.baseline;
     probe->Release();
+    return true;
+}
 
-    return CreateDevice() && CompileShaders() && CreateSizeDependent();
+void Renderer::ReleaseFonts() {
+    for(auto& kv : shapes_) SafeRelease(kv.second.layout);
+    shapes_.clear();
+    for(auto& f : formats_) SafeRelease(f);
+}
+
+bool Renderer::SetCellMetrics(const CellMetrics& cell) {
+    ReleaseFonts();
+    cell_ = cell;
+    return CreateFonts();
 }
 
 void Renderer::Release() {
-    for(auto& kv : shapes_) SafeRelease(kv.second.layout);
-    shapes_.clear();
+    ReleaseFonts();
     ReleaseSizeDependent();
     SafeRelease(fullscreenVs_);
     SafeRelease(prefilterPs_);
@@ -209,6 +264,7 @@ void Renderer::Release() {
     SafeRelease(upsamplePs_);
     SafeRelease(maxDownPs_);
     SafeRelease(flarePs_);
+    SafeRelease(measurePs_);
     SafeRelease(compositePs_);
     SafeRelease(linear_);
     SafeRelease(additiveBlend_);
@@ -222,7 +278,6 @@ void Renderer::Release() {
     if(d3d_) d3d_->ClearState();
     SafeRelease(d3d_);
     SafeRelease(device_);
-    for(auto& f : formats_) SafeRelease(f);
     SafeRelease(dwrite_);
     SafeRelease(factory_);
 }
@@ -312,7 +367,7 @@ bool Renderer::CompileShaders() {
     SafeRelease(vsBlob);
     ok = ok && pixel("PrefilterPS", &prefilterPs_) && pixel("DownsamplePS", &downsamplePs_) &&
          pixel("UpsamplePS", &upsamplePs_) && pixel("MaxDownPS", &maxDownPs_) &&
-         pixel("FlarePS", &flarePs_) &&
+         pixel("FlarePS", &flarePs_) && pixel("MeasurePS", &measurePs_) &&
          pixel("CompositePS", &compositePs_);
     if(!ok) return false;
 
@@ -387,8 +442,24 @@ bool Renderer::CreateSizeDependent() {
         if(!CreateRenderTexture(bloom_[i], w, h)) return false;
     }
     // レンズフレアは 1/4 の大きさで描く(ぼやけていてよい)。その元は 1/8(明るさの山を残した縮小)
-    return CreateRenderTexture(flareSource_, bloom_[2].width, bloom_[2].height) &&
-           CreateRenderTexture(flare_, bloom_[1].width, bloom_[1].height);
+    if(!CreateRenderTexture(flareSource_, bloom_[2].width, bloom_[2].height) ||
+       !CreateRenderTexture(flare_, bloom_[1].width, bloom_[1].height)) return false;
+
+    // 露出の測り(1×1)と、それを CPU で読むための写し(数フレーム遅れで、待たずに読む)
+    if(!CreateRenderTexture(measure_, 1, 1)) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = 1;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    for(int i = 0; i < kReadbackCount; ++i) {
+        readbackFilled_[i] = false;
+        if(FAILED(device_->CreateTexture2D(&desc, nullptr, &readback_[i]))) return false;
+    }
+    readbackNext_ = 0;
+    return true;
 }
 
 void Renderer::ReleaseSizeDependent() {
@@ -397,6 +468,8 @@ void Renderer::ReleaseSizeDependent() {
     for(auto& level : bloom_) ReleaseRenderTexture(level);
     ReleaseRenderTexture(flare_);
     ReleaseRenderTexture(flareSource_);
+    ReleaseRenderTexture(measure_);
+    for(auto& r : readback_) SafeRelease(r);
     ReleaseRenderTexture(scene_);
     SafeRelease(backBuffer_);
 }
@@ -420,10 +493,10 @@ void Renderer::Resize(int width, int height) {
 
 // 行の高さ(アセント + ディセント)が height px になる em の大きさ。
 // GDI の CreateFontW(正の高さ) と同じ大きさにそろえるため
-float Renderer::EmSizeForHeight(const wchar_t* family, float height) {
+float Renderer::EmSizeForHeight(IDWriteFactory* dwrite, const wchar_t* family, float height) {
     IDWriteFontCollection* collection = nullptr;
     float em = height * 0.8f;   // フォントが見つからないときのおおよその値
-    if(SUCCEEDED(dwrite_->GetSystemFontCollection(&collection))) {
+    if(SUCCEEDED(dwrite->GetSystemFontCollection(&collection))) {
         UINT32 index = 0;
         BOOL exists = FALSE;
         IDWriteFontFamily* fam = nullptr;
@@ -443,6 +516,96 @@ float Renderer::EmSizeForHeight(const wchar_t* family, float height) {
     return em;
 }
 
+// そのフォント(ファミリー名。どの言語の名前でもよい)が入っているか
+static bool FontFamilyExists(IDWriteFactory* dwrite, const std::wstring& family) {
+    if(family.empty()) return false;
+    IDWriteFontCollection* collection = nullptr;
+    if(FAILED(dwrite->GetSystemFontCollection(&collection))) return false;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    bool found = SUCCEEDED(collection->FindFamilyName(family.c_str(), &index, &exists)) && exists;
+    collection->Release();
+    return found;
+}
+
+CellMetrics Renderer::MeasureCell(const std::wstring& narrowFont, const std::wstring& wideFont,
+                                  int fontHeight, int lineGap) {
+    CellMetrics cell;   // 測れなければ既定のまま
+    IDWriteFactory* dwrite = nullptr;
+    if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                  reinterpret_cast<IUnknown**>(&dwrite)))) return cell;
+    if(FontFamilyExists(dwrite, narrowFont)) cell.narrowFont = narrowFont;
+    if(FontFamilyExists(dwrite, wideFont)) cell.wideFont = wideFont;
+    cell.fontHeight = std::max(1, fontHeight);
+    cell.height = cell.fontHeight + std::max(0, lineGap);
+
+    // セルの幅: 半角フォントの「M」の送り幅(等幅フォントならどの字も同じ)を、整数に丸める
+    IDWriteTextFormat* format = nullptr;
+    IDWriteTextLayout* layout = nullptr;
+    if(SUCCEEDED(dwrite->CreateTextFormat(cell.narrowFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            EmSizeForHeight(dwrite, cell.narrowFont.c_str(), (float)cell.fontHeight), L"ja-jp", &format)) &&
+       SUCCEEDED(dwrite->CreateTextLayout(L"M", 1, format, 1000.0f, 1000.0f, &layout))) {
+        DWRITE_TEXT_METRICS m{};
+        if(SUCCEEDED(layout->GetMetrics(&m)))
+            cell.width = std::max(1, (int)std::lround(m.widthIncludingTrailingWhitespace));
+    }
+    SafeRelease(layout);
+    SafeRelease(format);
+    dwrite->Release();
+    cell.wideFontHeight = cell.width * 2;   // 全角は2セル幅に収まる高さで描く
+    return cell;
+}
+
+void Renderer::ListFonts(std::vector<std::wstring>& mono, std::vector<std::wstring>& japanese) {
+    mono.clear();
+    japanese.clear();
+    IDWriteFactory* dwrite = nullptr;
+    IDWriteFontCollection* collection = nullptr;
+    if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                  reinterpret_cast<IUnknown**>(&dwrite)))) return;
+    if(SUCCEEDED(dwrite->GetSystemFontCollection(&collection))) {
+        UINT32 count = collection->GetFontFamilyCount();
+        for(UINT32 i = 0; i < count; ++i) {
+            IDWriteFontFamily* family = nullptr;
+            IDWriteLocalizedStrings* names = nullptr;
+            IDWriteFont* font = nullptr;
+            IDWriteFont1* font1 = nullptr;
+            if(SUCCEEDED(collection->GetFontFamily(i, &family)) && SUCCEEDED(family->GetFamilyNames(&names)) &&
+               SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                      DWRITE_FONT_STYLE_NORMAL, &font))) {
+                UINT32 index = 0;
+                BOOL exists = FALSE;
+                if(FAILED(names->FindLocaleName(L"en-us", &index, &exists)) || !exists) index = 0;
+                UINT32 length = 0;
+                std::wstring name;
+                if(SUCCEEDED(names->GetStringLength(index, &length))) {
+                    name.resize(length + 1);
+                    if(SUCCEEDED(names->GetString(index, name.data(), length + 1))) name.resize(length);
+                    else name.clear();
+                }
+                if(!name.empty() && name[0] != L'@' && font->GetSimulations() == DWRITE_FONT_SIMULATIONS_NONE) {
+                    if(SUCCEEDED(font->QueryInterface(__uuidof(IDWriteFont1), reinterpret_cast<void**>(&font1))) &&
+                       font1->IsMonospacedFont())
+                        mono.push_back(name);
+                    BOOL hasKana = FALSE, hasKanji = FALSE;
+                    font->HasCharacter(0x3042, &hasKana);    // あ
+                    font->HasCharacter(0x6F22, &hasKanji);   // 漢
+                    if(hasKana && hasKanji) japanese.push_back(name);
+                }
+            }
+            SafeRelease(font1);
+            SafeRelease(font);
+            SafeRelease(names);
+            SafeRelease(family);
+        }
+        collection->Release();
+    }
+    dwrite->Release();
+    std::sort(mono.begin(), mono.end());
+    std::sort(japanese.begin(), japanese.end());
+}
+
 // 全角は2セル幅に収まるフォントで描く。絵文字・記号は記号のフォント
 Renderer::FontKind Renderer::KindOf(char32_t ch, int cells) {
     if(cells != 2) return Narrow;
@@ -458,7 +621,7 @@ const Renderer::GlyphShape& Renderer::Shape(char32_t ch, int cells) {
     if(it != shapes_.end()) return it->second;
 
     GlyphShape shape;
-    float boxW = (float)(cells * kCellWidth), boxH = (float)kCellHeight;
+    float boxW = (float)(cells * cell_.width), boxH = (float)cell_.height;
     shape.inkCX = boxW * 0.5f;
     shape.inkCY = boxH * 0.5f;
     wchar_t text[2];
@@ -531,8 +694,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             if(cell.bg == kDefaultBg && !selected) continue;
             brush_->SetColor(ToColor(selected ? kSelectionBg : cell.bg));
             brush_->SetOpacity(1.0f);
-            dc_->FillRectangle(D2D1::RectF((float)(x * kCellWidth), (float)(y * kCellHeight),
-                (float)((x + 1) * kCellWidth), (float)((y + 1) * kCellHeight)), brush_);
+            dc_->FillRectangle(D2D1::RectF((float)(x * cell_.width), (float)(y * cell_.height),
+                (float)((x + 1) * cell_.width), (float)((y + 1) * cell_.height)), brush_);
         }
     }
 
@@ -540,7 +703,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     //   ・カーソルより後ろの端末の文字(同じ論理行)を、変換中の文字列のぶんだけ押しのける
     //   ・細い下線は、文字が増えると右へ伸び、減ると縮む
     //   ・変換中の文節の背景と太い下線は、別の文節へ移るとき滑って移る(初めは文節の頭から広がる)
-    //   ・太い下線の上を、ときどき光が左から右へ走る
+    //   ・読みを打っている間(変換前)は、細い下線の上を、ときどき光が左から右へ走る
+    //   ・変換中の文節の太い下線は、全体がゆっくり明滅する
     const CompositionView& comp = composition;
     const bool composing = comp.active && !comp.text.empty();
     LARGE_INTEGER nowQ;
@@ -567,8 +731,9 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             }
             totalCells += compCells_[i].cells;
         }
-        if(!wasComposing_) { compShift_ = 0; underlineEnd_ = 0; lastTotalCells_ = 0; fusePulse_ = 0; }
-        if(hasTarget && !hadTarget_) { targetStart_ = targetEnd_ = targetFrom; glint_ = 0; }
+        if(!wasComposing_) { compShift_ = 0; underlineEnd_ = 0; glint_ = 0; }
+        if(hasTarget && !hadTarget_) { targetStart_ = targetEnd_ = targetFrom; pulse_ = 0; }
+        if(!hasTarget && hadTarget_) glint_ = 0;   // 変換をやめて読みに戻ったら、光は左端から
         // 時定数 45ms で目標へ近づき、十分近づいたら止める
         float k = 1.0f - std::exp(-seconds / 0.045f);
         bool moving = false;
@@ -580,14 +745,9 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         approach(underlineEnd_, totalCells);
         if(hasTarget) { approach(targetStart_, targetFrom); approach(targetEnd_, targetTo); }
         const float kGlintPeriod = 1.8f;
-        if(hasTarget) glint_ = std::fmod(glint_ + seconds / kGlintPeriod, 1.0f);
-        // 読みの下線の先端(導火線の火): 文字が増えたら強く光り、時定数 0.15 秒で落ち着く。
-        // 落ち着いた後も、ゆっくり(約 1.6 秒の周期で)明滅し続ける
-        if(totalCells > lastTotalCells_) fuseKick_ = 1.0f;
-        lastTotalCells_ = totalCells;
-        fuseKick_ *= std::exp(-seconds / 0.15f);
-        fusePulse_ = std::fmod(fusePulse_ + seconds, 1000.0f);
-        compAnimating_ = true;   // 変換中は、先端の明滅か走る光が常に動いている
+        if(!hasTarget) glint_ = std::fmod(glint_ + seconds / kGlintPeriod, 1.0f);
+        else pulse_ = std::fmod(pulse_ + seconds, 1000.0f);
+        compAnimating_ = true;   // 変換中は、走る光か明滅が常に動いている
         shiftRowTop = shiftRowBottom = startRow;
         while(shiftRowBottom + 1 < screen.Rows() && screen.RowWrapped(shiftRowBottom)) ++shiftRowBottom;
         shiftFrom = (float)(startRow * columns + startCol);
@@ -607,12 +767,12 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         if(!shape.layout) continue;
         // 変換中は、カーソルより後ろの文字を押しのけて描く
         if(compShift_ > 0.0f) {
-            float row = std::floor(d.y / kCellHeight + 0.5f), col = std::floor(d.x / kCellWidth + 0.5f);
+            float row = std::floor(d.y / cell_.height + 0.5f), col = std::floor(d.x / cell_.width + 0.5f);
             if(row >= shiftRowTop && row <= shiftRowBottom && row * columns + col >= shiftFrom) {
                 float newCol, newRow;
                 ShiftCell(col, row, compShift_, columns, newCol, newRow);
-                d.x += (newCol - col) * kCellWidth;
-                d.y += (newRow - row) * kCellHeight;
+                d.x += (newCol - col) * cell_.width;
+                d.y += (newRow - row) * cell_.height;
             }
         }
         brush_->SetColor(ToColor(d.look.color, d.look.intensity));
@@ -724,26 +884,34 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->FillRectangle(D2D1::RectF((float)width_ - 5, top, (float)width_, std::min(h, bottom)), brush_);
     }
 
-    // カーソルの大きさ。縦はセルの上端から、下の kCursorBottomCut px を削る(行間のぶん下へはみ出して見えないように)
-    const float kCursorBottomCut = 2.0f;   // 8×22 のセルで 8×20
-    const float cursorH = kCellHeight - kCursorBottomCut;
+    // カーソルと IME の飾りの大きさは、既定のセル(8×22)で決めた px に、セルの倍率 s を掛ける。
+    // 線の太さや隙間のように画素にそろえたいものは Px(整数に丸め、1px 未満にしない)、
+    // 光の尾の長さのように連続でよいものは s を掛けるだけ
+    const float s = cell_.Scale();
+    auto Px = [s](float v) { return std::max(1.0f, std::round(v * s)); };
+
+    // カーソルの大きさ。縦はセルの上端から、下の cursorBottomCut px を削る(行間のぶん下へはみ出して見えないように)
+    const float cursorBottomCut = Px(2.0f);   // 8×22 のセルで 8×20
+    const float cursorH = cell_.height - cursorBottomCut;
+    // 明滅の小さな矩形: 大きな矩形より左右 1px、上下 3px 内側(既定のセルで)
+    const float smallInsetX = Px(1.0f), smallInsetY = Px(3.0f);
     const COLORREF cursorColor = imeOn ? kImeCursorColor : kSelectionBg;
 
     // IME の変換中の文字列(on-the-spot): カーソルの位置から重ねる(後ろの端末の文字は押しのけてある)。
-    // 文節ごとに細い下線を引き、文節の境目は下線を 1px 空ける。変換中の文節は背景を範囲選択の色にし、
-    // 太い下線を引く。動きは上で計算したもの
+    // 変換中の文字列の全体に薄い青の背景を敷き、文節ごとに細い下線を引く(文節の境目は下線を 1px 空ける)。
+    // 変換中の文節は、それより明るい青の背景にし、太い下線を引く。動きは上で計算したもの
     if(composing) {
         const size_t n = comp.text.size();
-        const float cw = (float)kCellWidth, ch = (float)kCellHeight;
+        const float cw = (float)cell_.width, ch = (float)cell_.height;
         brush_->SetOpacity(1.0f);
-        brush_->SetColor(ToColor(kDefaultBg));
+        brush_->SetColor(ToColor(kCompositionBg));
         for(size_t i = 0; i < n; ++i) {
             const CompositionCell& c = compCells_[i];
             float x = c.col * cw, y = c.row * ch;
             dc_->FillRectangle(D2D1::RectF(x, y, x + c.cells * cw, y + ch), brush_);
         }
         if(hasTarget) {
-            brush_->SetColor(ToColor(kSelectionBg));
+            brush_->SetColor(ToColor(kCompositionTargetBg));
             ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
                 [&](float c0, float c1, int row, float, float) {
                     dc_->FillRectangle(D2D1::RectF(c0 * cw, row * ch, c1 * cw, (row + 1) * ch), brush_);
@@ -753,14 +921,15 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             // 白い文字が明るくなりすぎて読めなくなる)。変換中は文節の背景が位置を示すので出さない
             const CompositionCell& c = compCells_[std::clamp(comp.caret, 0, (int)n)];
             float cx = c.col * cw, cy = c.row * ch, w = c.cells * cw;
-            float insetX = visual.CursorLarge() ? 0.0f : 1.0f, insetY = visual.CursorLarge() ? 0.0f : 3.0f;
+            float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
+            float insetY = visual.CursorLarge() ? 0.0f : smallInsetY;
             brush_->SetColor(ToColor(cursorColor, cursorIntensity));
             dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + w - insetX, cy + cursorH - insetY), brush_);
         }
         brush_->SetColor(ToColor(kDefaultFg));
         for(size_t i = 0; i < n; ++i) {
             const CompositionCell& c = compCells_[i];
-            float x = (float)(c.col * kCellWidth), y = (float)(c.row * kCellHeight);
+            float x = (float)(c.col * cell_.width), y = (float)(c.row * cell_.height);
             const GlyphShape& shape = Shape(comp.text[i], c.cells);
             if(shape.layout) {
                 if(shape.fit != 1.0f) {
@@ -774,13 +943,17 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         }
 
         // 細い下線: 文節ごと(境目を 1px 空ける)。右端は underlineEnd_ まで(文字が増えると伸びていく)。
-        // 読みを打っている間(変換前)は、下線を導火線に見立て、先端に火を灯す: 先端ほど明るく(HDR)、
-        // 後ろへ尾を引いて薄れる。文字を打つと強く光り、伸びる先端について走る
-        const float lineBottom = ch - 2.0f;
-        const float headPx = underlineEnd_ * cw;
-        const float fuseGlow = hasTarget ? 0.0f
-            : 0.9f + 0.5f * std::sin(fusePulse_ * 6.2831853f / 1.6f) + 3.5f * fuseKick_;
-        const float fuseTail = 10.0f + 14.0f * fuseKick_;   // 尾の長さ(px)。打った直後は長い
+        // 読みを打っている間(変換前)は、光が左から右へ走る: 2px の細切れで描き、光のところだけ明るく
+        // (HDR で少し光る)する。光は周期の前半 60% で読みの全体を左から右へ抜け、残りは休む
+        // 線の太さ・隙間・細切れの幅(既定のセルで 1px・2px・1px・2px)
+        const float thinLine = Px(1.0f), thickLine = Px(2.0f), gap = Px(1.0f), slice = Px(2.0f);
+        const float lineBottom = ch - Px(2.0f);
+        const float glintWidth = 10.0f * s;
+        auto glintAt = [&](float spanPx, float phase01) {   // 走る光の中心(読みの左端から px。休みの間は遠く)
+            float phase = phase01 / 0.6f;
+            return phase < 1.0f ? -glintWidth + phase * (spanPx + 2 * glintWidth) : -1e6f;
+        };
+        const float readingGlint = hasTarget ? -1e6f : glintAt(underlineEnd_ * cw, glint_);
         float clauseFrom = 0, u = 0;
         for(size_t i = 0; i < n; ++i) {
             u += compCells_[i].cells;
@@ -788,82 +961,56 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             float a = clauseFrom, b = u;   // 文節 [a, b)
             clauseFrom = u;
             ForEachCompositionPiece(compCells_, n, a, std::min(b, underlineEnd_),
-                [&](float c0, float c1, int row, float s, float e) {
-                    float left = c0 * cw + (s <= a ? 1.0f : 0.0f);
-                    float right = c1 * cw - (e >= b ? 1.0f : 0.0f);
+                [&](float c0, float c1, int row, float s0, float e) {
+                    float left = c0 * cw + (s0 <= a ? gap : 0.0f);
+                    float right = c1 * cw - (e >= b ? gap : 0.0f);
                     if(right <= left) return;
-                    float top = row * ch + lineBottom - 1.0f;
-                    if(fuseGlow <= 0.0f) {
-                        dc_->FillRectangle(D2D1::RectF(left, top, right, top + 1.0f), brush_);
+                    float top = row * ch + lineBottom - thinLine;
+                    if(hasTarget) {   // 変換中は、読みの下線はふつうの明るさ
+                        dc_->FillRectangle(D2D1::RectF(left, top, right, top + thinLine), brush_);
                         return;
                     }
-                    // 先端からの距離で明るさを変えるため、2px の細切れで描く
-                    for(float x = left; x < right; x += 2.0f) {
-                        float along = s * cw + (x - c0 * cw) + 1.0f;
-                        float behind = std::max(0.0f, headPx - along);
-                        float glow = fuseGlow * std::exp(-behind / fuseTail);
-                        brush_->SetColor(ToColor(kDefaultFg, 1.0f + glow));
-                        dc_->FillRectangle(D2D1::RectF(x, top, std::min(x + 2.0f, right), top + 1.0f), brush_);
+                    for(float x = left; x < right; x += slice) {
+                        float along = s0 * cw + (x - c0 * cw) + slice * 0.5f;
+                        float d = (along - readingGlint) / glintWidth;
+                        brush_->SetColor(ToColor(kDefaultFg, 1.6f + 4.4f * std::exp(-d * d)));
+                        dc_->FillRectangle(D2D1::RectF(x, top, std::min(x + slice, right), top + thinLine), brush_);
                     }
+                    brush_->SetColor(ToColor(kDefaultFg));
                 });
         }
-        brush_->SetColor(ToColor(kDefaultFg));
-        // 火の芯: 先端に小さな明るい点を加算で重ね、ブルームで丸い光にする
-        if(fuseGlow > 0.0f && underlineEnd_ > 0.0f) {
-            float headCol = 0, headRow = 0;
-            bool found = false;
-            ForEachCompositionPiece(compCells_, n, std::max(0.0f, underlineEnd_ - 0.01f), underlineEnd_,
-                [&](float, float c1, int row, float, float) { headCol = c1; headRow = (float)row; found = true; });
-            if(found) {
-                float hx = headCol * cw - 1.0f, hy = headRow * ch + lineBottom - 0.5f;
-                dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-                brush_->SetColor(ToColor(RGB(255, 200, 140), 1.2f + 2.0f * fuseGlow));
-                brush_->SetOpacity(0.35f);
-                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, hy), 3.0f, 2.0f), brush_);
-                brush_->SetOpacity(1.0f);
-                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, hy), 1.2f, 1.0f), brush_);
-                dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                brush_->SetColor(ToColor(kDefaultFg));
-            }
-        }
-        // 太い下線(変換中の文節): 2px の細切れで描き、走る光のところだけ明るく(HDR で少し光る)する。
-        // 光は周期の前半 60% で左から右へ抜け、残りは休む
+        // 太い下線(変換中の文節): 全体が、明るさ 1〜2.6 倍の間をゆっくり(1.2 秒の周期で)明滅する。
+        // 変換を始めた直後(pulse_ = 0)は暗い側から始める
         if(hasTarget) {
-            const float glintWidth = 10.0f;
-            float spanPx = (targetEnd_ - targetStart_) * cw;
-            float phase = glint_ / 0.6f;
-            float glintAt = phase < 1.0f ? -glintWidth + phase * (spanPx + 2 * glintWidth) : -1e6f;
+            const float kPulsePeriod = 1.2f;
+            float wave = 0.5f - 0.5f * std::cos(pulse_ * 6.2831853f / kPulsePeriod);
+            brush_->SetColor(ToColor(kDefaultFg, 1.0f + 1.6f * wave));
             ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
-                [&](float c0, float c1, int row, float s, float) {
-                    float x0 = c0 * cw, x1 = c1 * cw, top = row * ch + lineBottom - 2.0f;
-                    for(float x = x0; x < x1; x += 2.0f) {
-                        float along = (s - targetStart_) * cw + (x - x0) + 1.0f;
-                        float d = (along - glintAt) / glintWidth;
-                        brush_->SetColor(ToColor(kDefaultFg, 1.0f + 2.2f * std::exp(-d * d)));
-                        dc_->FillRectangle(D2D1::RectF(x, top, std::min(x + 2.0f, x1), top + 2.0f), brush_);
-                    }
+                [&](float c0, float c1, int row, float, float) {
+                    float top = row * ch + lineBottom - thickLine;
+                    dc_->FillRectangle(D2D1::RectF(c0 * cw, top, c1 * cw, top + thickLine), brush_);
                 });
+            brush_->SetColor(ToColor(kDefaultFg));
         }
     }
-
     // カーソル(ブロック): 範囲選択の背景のような色の矩形を、文字の上に加算合成で重ねる。
     // 文字を反転させず、下の文字はそのまま透けて(明るくなって)見える。
     // 明滅は、セルいっぱいの大きな矩形と、少し小さな矩形の交互。
     // IME で文字を作るモード(ひらがななど)の間は、暖かい色にする。
     // 変換中は、上で文字の後ろに描いたので、ここでは描かない
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-    float cursorW = (float)(visual.CursorCells() * kCellWidth);
+    float cursorW = (float)(visual.CursorCells() * cell_.width);
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
     if(!composing && visual.GhostAlpha() > 0.0f) {
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
         brush_->SetColor(ToColor(cursorColor, cursorIntensity));
         brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
-        dc_->FillRectangle(D2D1::RectF(gx, gy, gx + kCellWidth, gy + cursorH), brush_);
+        dc_->FillRectangle(D2D1::RectF(gx, gy, gx + cell_.width, gy + cursorH), brush_);
     }
     if(!composing && visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
-        // 小さな矩形: 大きな矩形より左右 1px、上下 3px 内側
-        float insetX = visual.CursorLarge() ? 0.0f : 1.0f, insetY = visual.CursorLarge() ? 0.0f : 3.0f;
+        float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
+        float insetY = visual.CursorLarge() ? 0.0f : smallInsetY;
         brush_->SetColor(ToColor(cursorColor, cursorIntensity));
         brush_->SetOpacity(1.0f);
         dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + cursorW - insetX, cy + cursorH - insetY),
@@ -886,11 +1033,19 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.threshold = bloomThreshold;
     p.knee = bloomKnee;
     p.intensity = bloomIntensity;
-    p.flareIntensity = flareIntensity;
+    // ゴーストは明るい部分を拡大・縮小して写したものなので、光の量は光源の面積に比例する。
+    // 光源(カーソル・花火・ベルの玉)は文字の大きさに比例するので、倍率 s の 2 乗で割って光の量を保つ
+    // (ゴーストは大きく、そのぶん薄くなる)
+    p.flareIntensity = flareIntensity * std::pow(cell_.Scale(), -flareAreaExponent);
     p.ghostDispersal = flareGhostDispersal;
     p.haloWidth = flareHaloWidth;
     p.chroma = flareChroma;
     p.aspect = (float)width_ / (float)height_;
+    p.exposure = exposure_ * gain_;
+    p.bgR = GetRValue(kDefaultBg) / 255.0f;
+    p.bgG = GetGValue(kDefaultBg) / 255.0f;
+    p.bgB = GetBValue(kDefaultBg) / 255.0f;
+    p.bgLuma = 0.2126f * p.bgR + 0.7152f * p.bgG + 0.0722f * p.bgB;
     d3d_->UpdateSubresource(params_, 0, nullptr, &p, 0, 0);
 
     D3D11_VIEWPORT vp{0, 0, (float)width, (float)height, 0, 1};
@@ -907,6 +1062,54 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     d3d_->PSSetShaderResources(0, 3, none);
     ID3D11RenderTargetView* noTarget = nullptr;
     d3d_->OMSetRenderTargets(1, &noTarget, nullptr);
+}
+
+// 露出(目の慣れ): 明るい部分の量を測り、明るい効果が出ている間は全体を暗くする。
+// 測りは GPU で 1×1 に縮め、数フレーム前の値を待たずに読む(読める写しが無ければ前の値のまま)。
+// 暗くなるのは一瞬、戻るのは 0.2 秒ほど(kRecoverSeconds)。時間はアニメーションの時間
+// (exposureTimeScale。スローの間は目の慣れもゆっくり)
+void Renderer::MeasureExposure() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    float dt = lastExposure_.QuadPart
+        ? (float)((now.QuadPart - lastExposure_.QuadPart) / (double)frequency_.QuadPart) : 0.0f;
+    lastExposure_ = now;
+    dt = std::clamp(dt, 0.0f, 0.1f) * exposureTimeScale;
+    if(settleFrames_ > 0) --settleFrames_;
+
+    if(exposureStrength <= 0.0f && brightenStrength <= 0.0f) {
+        exposureTarget_ = exposure_ = 1.0f;
+        gainTarget_ = gain_ = 1.0f;
+        return;
+    }
+    const RenderTexture& smallest = bloom_[kBloomLevels - 1];
+    FullscreenPass(measurePs_, measure_.rtv, 1, 1, smallest.srv, smallest.width, smallest.height);
+    d3d_->CopyResource(readback_[readbackNext_], measure_.texture);
+    readbackFilled_[readbackNext_] = true;
+    readbackNext_ = (readbackNext_ + 1) % kReadbackCount;
+    // いちばん古い写し(次に上書きするもの)を、待たずに読む
+    if(readbackFilled_[readbackNext_]) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(d3d_->Map(readback_[readbackNext_], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) == S_OK) {
+            const uint16_t* texel = static_cast<const uint16_t*>(mapped.pData);
+            measured_ = std::max(0.0f, HalfToFloat(texel[0]));
+            measuredLuma_ = std::max(0.0f, HalfToFloat(texel[1]));
+            d3d_->Unmap(readback_[readbackNext_], 0);
+        }
+    }
+
+    // 明るさの量の平方根で暗くする(小さな花火には少し、ベルのように画面の広い所が光ると大きく)
+    exposureTarget_ = std::max(kMinExposure, 1.0f / (1.0f + exposureStrength * std::sqrt(measured_)));
+    if(exposureTarget_ < exposure_) exposure_ = exposureTarget_;   // 暗くなるのは一瞬
+    else exposure_ += (exposureTarget_ - exposure_) * (1.0f - std::exp(-dt / kRecoverSeconds));
+    if(std::fabs(exposureTarget_ - exposure_) < 0.002f) exposure_ = exposureTarget_;
+
+    // 全体が暗いとき(文字が少ない、暗い色の文字が多い)は、背景を基準にして明るくする。
+    // 画面全体の明るさの平均が kBrightenReference 以上ならそのまま、0 に近いほど 1 + brightenStrength 倍へ。
+    // 文字を打つたびに揺れないよう、両向きともゆっくり(kGainSeconds)追いかける
+    gainTarget_ = 1.0f + brightenStrength * std::clamp(1.0f - measuredLuma_ / kBrightenReference, 0.0f, 1.0f);
+    gain_ += (gainTarget_ - gain_) * (1.0f - std::exp(-dt / kGainSeconds));
+    if(std::fabs(gainTarget_ - gain_) < 0.002f) gain_ = gainTarget_;
 }
 
 // ブルーム: 明るい部分を取り出して縮小を重ね、テントで拡大しながら足し戻し、元の絵に足す
@@ -929,6 +1132,7 @@ void Renderer::PostProcess() {
         FullscreenPass(flarePs_, flare_.rtv, flare_.width, flare_.height,
                        flareSource_.srv, flareSource_.width, flareSource_.height);
     }
+    MeasureExposure();
     for(int i = kBloomLevels - 2; i >= 0; --i)
         FullscreenPass(upsamplePs_, bloom_[i].rtv, bloom_[i].width, bloom_[i].height,
                        bloom_[i + 1].srv, bloom_[i + 1].width, bloom_[i + 1].height, nullptr, true);

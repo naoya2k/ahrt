@@ -1,4 +1,5 @@
-// conpty.h — ConPTYとbashの起動・入出力・終了待ち
+// SPDX-License-Identifier: Apache-2.0
+// conpty.h — ConPTYとシェル(既定は Cygwin bash)の起動・入出力・終了待ち
 #pragma once
 #include "common.h"
 
@@ -6,7 +7,9 @@ struct OutputPacket { std::string bytes; };
 
 class PseudoConsole {
 public:
-    bool Start(HWND hwnd, int columns, int rows) {
+    // commandLine: 起動するシェル(例 "C:\cygwin64\bin\bash.exe --login -i"、"pwsh.exe")。
+    // 実行ファイルは PATH からも探す。作業フォルダは利用者のホーム(%USERPROFILE%)
+    bool Start(HWND hwnd, int columns, int rows, const std::wstring& commandLine) {
         hwnd_ = hwnd;
         HANDLE inputRead = nullptr;
         HANDLE outputWrite = nullptr;
@@ -36,8 +39,10 @@ public:
         // 指定しないと子bashの入出力が親側のパイプへ向かい、ConPTYに何も出ない。
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
 
-        const wchar_t* application = LR"(C:\cygwin64\bin\bash.exe)";
-        std::wstring command = L"bash.exe --login -i";
+        std::wstring command = commandLine;   // CreateProcessW は書き換えられる文字列を要る
+        wchar_t home[MAX_PATH];
+        DWORD homeLength = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+        const wchar_t* directory = (homeLength > 0 && homeLength < MAX_PATH) ? home : nullptr;
 
         wchar_t previousTerm[128]{};
         DWORD previousTermLength = GetEnvironmentVariableW(
@@ -45,9 +50,9 @@ public:
         SetEnvironmentVariableW(L"TERM", L"xterm-256color");
 
         PROCESS_INFORMATION process{};
-        BOOL ok = CreateProcessW(application, command.data(), nullptr, nullptr, FALSE,
+        BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-            nullptr, nullptr, &startup.StartupInfo, &process);
+            nullptr, directory, &startup.StartupInfo, &process);
 
         if(previousTermLength > 0 && previousTermLength < std::size(previousTerm))
             SetEnvironmentVariableW(L"TERM", previousTerm);

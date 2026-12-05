@@ -1,10 +1,11 @@
-# ビルドで作られる実行ファイル(vtterm.exe、tests/ の screen_test.exe・replay.exe)
+# ビルドで作られるもの(make の出力はすべて bin/)
+bin/
 *.exe
+*.o
 
 # 作業用
 tmp/
 
-# 調査用の記録(VTTERM_ANIMLOG、VTTERM_TRACE の出力)
+# 調査用の記録(AHRT_ANIMLOG、AHRT_TRACE の出力)
 *.log
 *.bin
-*.o
