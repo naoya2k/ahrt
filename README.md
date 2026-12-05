@@ -16,8 +16,10 @@ they only change *how* it gets there.
 
 ## Why it is different
 
-Animating a GUI is easy: the app knows what it is moving and why.
-A terminal knows none of that. It only sees a grid of cells being overwritten, sent by programs that
+Animating a single, known scene is relatively simple: you know what is happening in it, so you
+implement the motion it calls for. Animation in a GUI framework or widget toolkit is already harder:
+the apps built on it are often written with no thought for animation, and the toolkit has to cope.
+A terminal knows even less. It only sees a grid of cells being overwritten, sent by programs that
 have no idea they are being animated. On Windows, ConPTY makes it worse: it re-encodes everything
 as minimal screen diffs, so an insertion arrives as "rewrite the rest of the line", a scroll arrives as
 "overwrite these few cells", and the cursor makes brief detours while the screen is redrawn.
