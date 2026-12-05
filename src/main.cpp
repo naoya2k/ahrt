@@ -941,13 +941,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         if(first != std::wstring::npos) g.shellOverride = args.substr(first);
     }
 
-    WNDCLASSW windowClass{};
+    WNDCLASSEXW windowClass{sizeof(windowClass)};
     windowClass.style = CS_DBLCLKS;   // ダブルクリックで語を選択
     windowClass.lpfnWndProc = WndProc;
     windowClass.hInstance = instance;
     windowClass.lpszClassName = L"AhrtTerminal";
     windowClass.hCursor = LoadCursor(nullptr, IDC_IBEAM);
-    RegisterClassW(&windowClass);
+    // アイコン(ahrt.rc の 1 番): 大きいほうと、タイトルバー用の小さいほう
+    windowClass.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    windowClass.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    RegisterClassExW(&windowClass);
 
     // クライアント領域がちょうど設定の桁数×行数になる大きさで作る。
     // 画面も先にその大きさにしておく(シェルを、初めからその大きさで起動する)

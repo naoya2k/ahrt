@@ -368,6 +368,7 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
         WNDCLASSW wc{};
         wc.lpfnWndProc = SettingsProc;
         wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));   // アプリのアイコン(ahrt.rc)
         wc.lpszClassName = L"AhrtSettings";
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
