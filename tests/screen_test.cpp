@@ -819,6 +819,85 @@ int main() {
         CHECK(key('A').empty());                      // 特殊キーではない
     }
 
+    Test("絵文字: カラーで描く文字と、光る絵文字の光り方の約束");
+    {
+        CHECK(IsColorEmoji(0x1F525) && IsColorEmoji(0x2B50) && IsColorEmoji(0x2705));   // 🔥 ⭐ ✅
+        CHECK(!IsColorEmoji(0x2192) && !IsColorEmoji(0x2605) && !IsColorEmoji(U'A'));  // → ★ は記号のまま
+        CHECK(EmojiLightOf(0x1F525) && EmojiLightOf(0x26A1) && !EmojiLightOf(0x1F353)); // 🔥 ⚡ は光る、🍓 は光らない
+        // 光る絵文字ぜんぶで: 出る前は 1、山は 1 を超える、決まった時間で steady に落ち着き、値は壊れない
+        for(char32_t c = 0x2000; c < 0x1FB00; ++c) {
+            const EmojiLight* l = EmojiLightOf(c);
+            if(!l) continue;
+            CHECK(EmojiGlow(*l, -10.0f) == 1.0f);
+            float top = 0;
+            bool sane = true;
+            for(float t = 0; t < kEmojiLightTicks; t += 1.0f) {
+                float v = EmojiGlow(*l, t);
+                if(!(v >= 0.0f && v < 20.0f)) sane = false;
+                top = std::max(top, v);
+            }
+            CHECK(sane);
+            CHECK(top > 1.5f);
+            CHECK(EmojiGlow(*l, kEmojiLightTicks) == l->steady && EmojiGlow(*l, 1e6f) == l->steady);
+            // 終わりの直前も steady に近い(落ち着くところで跳ねない)
+            CHECK(std::fabs(EmojiGlow(*l, kEmojiLightTicks - 1.0f) - l->steady) < 0.1f);
+        }
+    }
+
+    Test("絵文字: 光る絵文字は出た瞬間に明るく光り、落ち着くと止まる");
+    {
+        Term t;
+        VisualTerminal v;
+        t.Feed("\xF0\x9F\x94\xA5");   // 🔥
+        v.Tick(t.screen, 0.0f);
+        float peak = 0;
+        for(int i = 0; i < 30; ++i) {
+            v.Tick(t.screen, 4.0f);
+            std::vector<GlyphDraw> list;
+            v.CollectGlyphs(list);
+            for(const GlyphDraw& d : list) if(d.ch == 0x1F525) peak = std::max(peak, d.look.intensity);
+        }
+        CHECK(peak > 1.5f);
+        bool animating = true;
+        for(int i = 0; i < 400 && animating; ++i) animating = v.Tick(t.screen, 4.0f);
+        CHECK(!animating);   // 落ち着いたら描き直しも要らない
+        std::vector<GlyphDraw> list;
+        v.CollectGlyphs(list);
+        bool settled = false;
+        for(const GlyphDraw& d : list) if(d.ch == 0x1F525) settled = d.look.intensity == 1.0f;
+        CHECK(settled);
+    }
+
+    Test("絵文字の花火: 数文字の出現では全部の絵文字から、2行以上の出現では上の行から6個まで");
+    {
+        Term t;
+        VisualTerminal v;
+        const std::string straw = "\xF0\x9F\x8D\x93";   // 🍓(光らない絵文字でも花火は出る)
+        t.Feed(straw + straw + straw + straw);          // 1行の数文字 → Burst
+        int total = 0;
+        for(int i = 0; i < 60; ++i) { v.Tick(t.screen, i == 0 ? 0.0f : 4.0f); total += v.stats.fireworks; }
+        CHECK(total == 4);                                  // 両端だけでなく、4つ全部から1回ずつ
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);  // 花火を消し終える
+        CHECK(v.ParticleCount() == 0);
+
+        // 2行以上: 1行目に w が32個、2行目と3行目に絵文字が10個ずつ
+        std::string row;
+        for(int i = 0; i < 10; ++i) row += straw;
+        t.Feed("\r\n" + std::string(32, 'w') + "\r\n" + row + "\r\n" + row);
+        v.Tick(t.screen, 0);
+        CHECK(v.stats.appear == AnimKind::Bulk);
+        CHECK(v.stats.fireworks == 2 + 6);                  // w の行の両端と、絵文字6個
+        std::vector<ParticleDraw> all;
+        v.CollectParticles(all);
+        int row2 = 0, row3 = 0;
+        for(const ParticleDraw& p : all) {
+            int r = (int)(p.y / kCellHeight);
+            if(r == 2) ++row2;
+            if(r == 3) ++row3;
+        }
+        CHECK(row2 > 0 && row3 == 0);                       // 上の行の絵文字から選ぶ
+    }
+
     Test("ベル: BEL と画面を光らせる要求(CSI ? 5 h/l)で鳴り、画面がしばらく光って止まる");
     {
         Term t;

@@ -26,7 +26,8 @@ struct CellMetrics {
     int wideFontHeight = 16;        // 全角・記号の行の高さ(px)。2セル幅(= width*2)に収まる大きさ
     std::wstring narrowFont = L"Consolas";
     std::wstring wideFont = L"MS Gothic";           // 日本語・全角
-    std::wstring symbolFont = L"Segoe UI Symbol";   // 絵文字・記号
+    std::wstring symbolFont = L"Segoe UI Symbol";   // 記号(白黒)
+    std::wstring emojiFont = L"Segoe UI Emoji";     // カラーの絵文字(emoji.h の IsColorEmoji)
 
     static constexpr int kReferenceHeight = 22;     // 倍率 1 のセルの高さ
     float Scale() const { return (float)height / kReferenceHeight; }

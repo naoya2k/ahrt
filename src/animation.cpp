@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "animation.h"
+#include <algorithm>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // 色の補助
@@ -151,6 +153,7 @@ static bool AnimateVanish(float t, const AnimState&, const AnimationConfig& c,
     out = base;
     if(!c.fadeEnabled || t >= c.fadeTicks) return false;
     out.color = Lerp(out.color, kDefaultBg, t / c.fadeTicks);
+    out.fade *= 1.0f - t / c.fadeTicks;
     return true;
 }
 
@@ -212,6 +215,14 @@ GlyphLook VisualTerminal::LookOf(const VisualGlyph& g) const {
         GlyphLook next;
         AnimateGlyph((AnimKind)k, s.t, s, config, look, next);
         look = next;
+    }
+    // カラーの絵文字: 出現の効果の明るさ(ふつうの文字では虹色の間の光)は、絵文字全体を白く飛ばして
+    // しまうので、3割だけかける。光る絵文字は、出た瞬間に強く光り、種類ごとの動きをしながら落ち着く
+    // (emoji.h)。出現の明るさとは掛け合わせず、明るいほうを取る(掛けると白い玉になって形が消える)
+    if(g.cells == 2 && IsColorEmoji(g.ch)) look.intensity = 1.0f + (look.intensity - 1.0f) * 0.3f;
+    if(g.lit) {
+        if(const EmojiLight* light = EmojiLightOf(g.ch))
+            look.intensity = std::max(look.intensity, EmojiGlow(*light, g.lightT));
     }
     return look;
 }
@@ -875,6 +886,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         StartAnim(g, appear, config, 0, 0, d == delays.end() ? 0.0f : d->second);
         g.born = appear;
         g.bornTick = tickCount_;
+        // 光る絵文字は、出現の効果が始まるのと同時に光り始める(時間差で始まる文字は、その分遅らせる)
+        if(EmojiLightOf(g.ch)) {
+            g.lit = true;
+            g.lightT = d == delays.end() ? 0.0f : -d->second;
+        }
         // スクロールで空いた所に書かれた文字は、範囲の外(押し出された側の反対)から滑り込ませる。
         // 範囲で切り抜いて描くので、範囲の縁から現れるように見える
         int row = (int)std::lround(g.y / cell_.height);
@@ -921,6 +937,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //     その文字の効果が始まる(t が 0 になる)ときに出す。行の左から順に発火していく
     //   * 2行以上の出現: 最初に出た行(いちばん上の行)の、左端と右端の文字から。
     //     (コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る)
+    //   * カラーの絵文字: 1行の数文字の出現では、全部の絵文字から(間引くと、光る絵文字なのに火花が
+    //     出ないものが混ざり、絵文字の色の火花だと気づきにくい)。2行以上の出現では、上の行から順に
+    //     kBulkEmojiFires 個まで(絵文字だらけの出力が流れても、花火だらけにならないように)
+    const size_t kBulkEmojiFires = 6;
+    std::vector<VisualGlyph*> bulkEmoji;
     VisualGlyph* left = nullptr;
     VisualGlyph* right = nullptr;
     auto rowOf = [this](const VisualGlyph& g) { return (int)std::lround(g.y / cell_.height); };
@@ -937,8 +958,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         } else if(g.born == AnimKind::Burst) {
             // 1行の数文字の出現は、選んだ文字(3フレームおき+右端)から。左から時間差で始まるので、
             // 花火も左から順に発火し、前の花火が消える前に次が出て並行に広がる
-            if(burstFire.count(kv.first)) fire(g);
+            if(burstFire.count(kv.first) || (g.cells == 2 && IsColorEmoji(g.ch))) fire(g);
         } else if(g.born == AnimKind::Bulk) {
+            if(g.cells == 2 && IsColorEmoji(g.ch)) bulkEmoji.push_back(&g);
             if(!left || rowOf(g) < rowOf(*left)) {   // もっと上の行: その行で数え直す
                 left = right = &g;
             } else if(rowOf(g) == rowOf(*left)) {
@@ -949,6 +971,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     }
     if(left) fire(*left);
     if(right && right != left) fire(*right);
+    std::sort(bulkEmoji.begin(), bulkEmoji.end(), [&](const VisualGlyph* a, const VisualGlyph* b) {
+        return rowOf(*a) != rowOf(*b) ? rowOf(*a) < rowOf(*b) : a->x < b->x;
+    });
+    for(size_t i = 0; i < bulkEmoji.size() && i < kBulkEmojiFires; ++i)
+        if(bulkEmoji[i] != left && bulkEmoji[i] != right) fire(*bulkEmoji[i]);
 
     // パーティクルの時間を進め、寿命が尽きたものを捨てる
     bool animating = false;
@@ -1015,6 +1042,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 it = glyphs_.erase(it);
                 continue;
             }
+        }
+        // 光る絵文字の光りの時間を進める。落ち着いたら止める(steady のまま、描き直しも要らない)
+        if(g.lit && g.lightT < kEmojiLightTicks && !g.Dying()) {
+            g.lightT = std::min(kEmojiLightTicks, g.lightT + dt);
+            animating = true;
         }
         // 時間を進め、終わった種別を外す。消去が終わったグリフは捨てる
         bool erase = false;
@@ -1312,6 +1344,10 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
     const float s = cell_.Scale();
     const int count = 28;
     float hue = Random() * 360.0f;
+    // カラーの絵文字なら、その絵文字の色の火花にする(🍓 なら赤と緑、🌊 なら青と白)。
+    // 色は絵文字の中での割合で並んでいる(多い色ほど多くの枠を占める)ので、枠から無作為に選ぶ
+    COLORREF palette[8];
+    int paletteCount = glyphPalette ? std::clamp(glyphPalette(ch, palette, 8), 0, 8) : 0;
     for(int i = 0; i < count; ++i) {
         Particle p;
         p.x0 = x0;
@@ -1323,7 +1359,21 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
         p.life = 50.0f + Random() * 40.0f;              // 50〜90tick(約0.2〜0.4秒)
         p.size = (0.9f + Random() * 0.9f) * s;
         p.gravity *= s;
-        p.color = Rainbow(hue + (Random() - 0.5f) * 60.0f, 1.0f);
+        if(paletteCount > 0) {
+            // 色を見せる火花: 弱く(白へ飛ばない明るさ)、大きく柔らかく、長く。白い段階も白の混ぜ込みもしない
+            p.color = palette[std::min(paletteCount - 1, (int)(Random() * paletteCount))];
+            p.tinted = true;
+            p.glow = 0.8f;                                  // 1.8 × 0.8 ≈ 1.4(色が白へ飛ぶ手前)
+            // 中心からではなく、絵文字を囲む円周の上から外向きに飛ばす(絵文字の絵に重ならず、色が見える)
+            float ring = cell_.height * 0.45f;
+            p.x0 += std::cos(angle) * ring;
+            p.y0 += std::sin(angle) * ring;
+            p.size *= 1.4f;
+            p.halo = 5.5f;
+            p.life = 90.0f + Random() * 70.0f;              // 90〜160tick(約0.4〜0.67秒)
+        } else {
+            p.color = Rainbow(hue + (Random() - 0.5f) * 60.0f, 1.0f);
+        }
         p.burst = burst;
         particles_.push_back(p);
     }
@@ -1378,7 +1428,9 @@ static ParticleDraw ParticleAt(const Particle& p, float flash) {
     d.y = p.y0 + p.vy * travel + 0.5f * gravity * t * t;
     d.radius = p.size * (1.0f - 0.6f * life);
     d.alpha = std::pow(1.0f - life, 1.5f);
-    float hot = std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);  // 最初の 12tick(50ms)は白から色へ
+    // 最初の 12tick(50ms)は白から色へ。色を見せる火花は、はじめから色のまま
+    float hot = p.tinted ? 0.0f : std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);
+    d.halo = p.halo;
     // HDR: 火花はふつう 1.8 倍の明るさで光る。生まれた直後の白く熱い玉は、明るさ peak から
     // ふつうの明るさへ移っていく。花火の peak は 1.2 × flash(flash は設定の倍率。既定 100% で 0.3。
     // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま

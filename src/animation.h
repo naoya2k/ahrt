@@ -20,6 +20,7 @@
 //   * 種別を足す    → AnimKind に1つ足し、animation.cpp の kAnimations に1行足す
 #pragma once
 #include "common.h"
+#include "emoji.h"
 #include "screen.h"
 #include "selection.h"
 #include <climits>
@@ -139,6 +140,9 @@ struct GlyphLook {
     // 明るさの倍率(1 = 色のまま)。色にかけて描く。1 を超えると HDR の明るさ(1.0 超え)になり、
     // ブルームで光のにじみが出る(白 RGB(255,255,255) なら、倍率 1 を少し超えたあたりから光る)
     float intensity = 1.0f;
+    // 自分の色がどれだけ残っているか(1 = そのまま、0 = 背景に溶けきった)。消去のフェードで下がる。
+    // ふつうの文字は color を背景へ寄せて溶かすが、カラーの絵文字は色を自分で持っているので、これで薄める
+    float fade = 1.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -163,6 +167,10 @@ struct VisualGlyph {
     // 縦の範囲(px)。移動が終わったら外す
     bool clipped = false;
     float clipTop = 0, clipBottom = 0;
+    // 光る絵文字(emoji.h の EmojiLightOf)が出てからの時間(tick)。lit のときだけ使う。
+    // 出た瞬間に強く光り、kEmojiLightTicks で落ち着いた明るさ(steady)になって止まる
+    bool lit = false;
+    float lightT = 0;
 
     AnimState& Anim(AnimKind k) { return anims[(int)k]; }
     const AnimState& Anim(AnimKind k) const { return anims[(int)k]; }
@@ -189,6 +197,10 @@ struct Particle {
     COLORREF color = RGB(255, 255, 255);
     uint32_t burst = 0;             // どの花火の火花か(花火ごとに違う番号。0 は花火ではない: カーソルの軌跡)
     float glow = 1.0f;              // 明るさ(HDR の倍率にかける。カーソルの軌跡は控えめにする)
+    // 色を見せる火花(カラーの絵文字の花火)。白く熱い段階を飛ばし、色のまま生まれる。
+    // 加算合成で 1 を超えると色が白へ飛ぶので、glow を下げて鮮やかさを保つ
+    bool tinted = false;
+    float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
 };
 
 // 描画する1粒。加算合成で描く(重なるほど明るくなる)
@@ -198,6 +210,7 @@ struct ParticleDraw {
     COLORREF color = RGB(255, 255, 255);
     float alpha = 1;
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
+    float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
 };
 
 // ベル(BEL や emacs の visible-bell)の光り方。3つを重ねる:
@@ -288,6 +301,10 @@ public:
     // 文字のインクの中心(セルの左上から)を答える関数。描画側(Renderer)が設定する。
     // 設定されていなければセルの中心を使う。花火を文字の中心から出すため
     std::function<void(char32_t ch, int cells, float& cx, float& cy)> glyphCenter;
+
+    // 文字の主な色(最大 max 個)を colors に入れて、その数を返す関数。描画側(Renderer)が設定する。
+    // カラーの絵文字なら、その絵文字の色。0 を返したら(ふつうの文字)、花火は虹色からひとつ選ぶ
+    std::function<int(char32_t ch, COLORREF* colors, int max)> glyphPalette;
 
     // カーソル(ブロック)を描くか、描く位置(セルの左上、px)
     bool CursorDrawn() const { return cursorDrawn_; }

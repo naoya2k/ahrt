@@ -69,6 +69,9 @@ public:
 
     // 文字のインクの中心(セルの左上から)。Visual層が花火を文字の中心から出すのに使う
     void InkCenter(char32_t ch, int cells, float& cx, float& cy);
+    // カラーの絵文字の主な色(最大 max 個)。ふつうの文字なら 0。Visual層が花火の色に使う。
+    // 描いている途中(Draw の中)では呼ばない(絵文字の絵を作るのに、自分で描き始めるため)
+    int Palette(char32_t ch, COLORREF* colors, int max);
 
     // ブルームの調整(後処理のシェーダーへ渡す)
     float bloomThreshold = 1.0f;    // これより明るい所が光る(HDR の明るさ。ふつうの白は約 0.93)
@@ -117,7 +120,20 @@ public:
     int lastGlyphs = 0;
 
 private:
-    enum FontKind { Narrow, Wide, Symbol, FontKindCount };
+    enum FontKind { Narrow, Wide, Symbol, Emoji, FontKindCount };
+
+    // カラーの絵文字の絵。絵文字はフォント自身の色で描かれ、ブラシの色・不透明度が効かないので、
+    // 一度だけ画像に描いておき、色の行列のエフェクトで明るさ(HDR の倍率)と不透明度をかけて描く。
+    // 打った瞬間の2倍の拡大でもぼやけないよう、kEmojiSupersample 倍の解像度で描く
+    struct EmojiSprite {
+        ID2D1Bitmap1* bitmap = nullptr;
+        float margin = 0;           // 絵の、セルの外側の余白(px。インクのはみ出しのため)
+        int colorCount = 0;         // 主な色(花火の色)
+        COLORREF colors[4] = {};
+        float shares[4] = {};       // それぞれの色が絵文字の中で占める割合
+    };
+    static constexpr float kEmojiSupersample = 2.0f;
+    EmojiSprite* Sprite(char32_t ch, int cells);   // 無ければ作る(描いている途中では呼ばない)
 
     // 1文字ぶんの形。セルの左上を原点にした値
     struct GlyphShape {
@@ -212,6 +228,8 @@ private:
     IDWriteTextFormat* formats_[FontKindCount] = {};
     float baseline_ = 0;            // セルの上端から、半角フォントのベースラインまで
     std::unordered_map<uint64_t, GlyphShape> shapes_;   // key = ch | kind << 32
+    std::unordered_map<uint64_t, EmojiSprite> sprites_; // key = ch | cells << 32
+    ID2D1Effect* colorMatrix_ = nullptr;                // 絵文字の明るさと不透明度をかける
     std::vector<GlyphDraw> list_;   // 毎フレーム使い回す
     std::vector<ParticleDraw> particles_;
     std::vector<CompositionCell> compCells_;

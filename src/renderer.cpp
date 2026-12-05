@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "renderer.h"
+#include "emoji.h"
 #include "unicode.h"
 #include <d3dcompiler.h>
 #include <dwrite_1.h>
@@ -8,6 +9,11 @@ template<class T> static void SafeRelease(T*& p) {
     if(p) p->Release();
     p = nullptr;
 }
+
+// Direct2D の組み込みエフェクト「色の行列」(d2d1effects.h の CLSID_D2D1ColorMatrix)。
+// ヘッダとライブラリに頼らないよう、ここで値を持つ
+static const CLSID kClsidColorMatrix = {0x921F03D6, 0x641C, 0x47DF, {0x85, 0x2D, 0xB4, 0xBB, 0x61, 0x53, 0xAE, 0x11}};
+constexpr UINT32 kColorMatrixPropMatrix = 0;   // D2D1_COLORMATRIX_PROP_COLOR_MATRIX
 
 // COLORREF に明るさの倍率をかけた色。倍率が 1 を超えると HDR の明るさ(1.0 超え)になる
 static D2D1_COLOR_F ToColor(COLORREF c, float intensity = 1.0f) {
@@ -219,6 +225,8 @@ bool Renderer::CreateFonts() {
         {Narrow, cell_.narrowFont.c_str(), (float)cell_.fontHeight},
         {Wide,   cell_.wideFont.c_str(),   (float)cell_.wideFontHeight},
         {Symbol, cell_.symbolFont.c_str(), (float)cell_.wideFontHeight},
+        // 絵文字は同じ高さだと小さく見えるので、少し大きく(はみ出す分は Shape がセルの幅に縮める)
+        {Emoji,  cell_.emojiFont.c_str(),  (float)cell_.wideFontHeight * 1.25f},
     };
     for(auto& f : fonts) {
         IDWriteTextFormat* format = nullptr;
@@ -246,6 +254,8 @@ bool Renderer::CreateFonts() {
 void Renderer::ReleaseFonts() {
     for(auto& kv : shapes_) SafeRelease(kv.second.layout);
     shapes_.clear();
+    for(auto& kv : sprites_) SafeRelease(kv.second.bitmap);
+    sprites_.clear();
     for(auto& f : formats_) SafeRelease(f);
 }
 
@@ -270,6 +280,7 @@ void Renderer::Release() {
     SafeRelease(additiveBlend_);
     SafeRelease(params_);
     SafeRelease(brush_);
+    SafeRelease(colorMatrix_);
     SafeRelease(dc_);
     SafeRelease(d2dDevice_);
     if(frameWait_) CloseHandle(frameWait_);
@@ -334,6 +345,13 @@ bool Renderer::CreateDevice() {
         // 描画先が浮動小数なので ClearType は使えない
         dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         ok = SUCCEEDED(dc_->CreateSolidColorBrush(ToColor(kDefaultFg), &brush_));
+        // エフェクトの途中の絵を浮動小数で持つ(絵文字に 1 を超える明るさをかけても、途中で切り詰めない)
+        D2D1_RENDERING_CONTROLS controls{};
+        dc_->GetRenderingControls(&controls);
+        controls.bufferPrecision = D2D1_BUFFER_PRECISION_16BPC_FLOAT;
+        dc_->SetRenderingControls(&controls);
+        // 作れなくても、絵文字を(明るさ・フェードなしで)ふつうに描くだけなので、失敗にはしない
+        if(FAILED(dc_->CreateEffect(kClsidColorMatrix, &colorMatrix_))) colorMatrix_ = nullptr;
     }
     SafeRelease(dxgiFactory);
     SafeRelease(adapter);
@@ -606,9 +624,10 @@ void Renderer::ListFonts(std::vector<std::wstring>& mono, std::vector<std::wstri
     std::sort(japanese.begin(), japanese.end());
 }
 
-// 全角は2セル幅に収まるフォントで描く。絵文字・記号は記号のフォント
+// 全角は2セル幅に収まるフォントで描く。絵文字はカラーの絵文字のフォント、記号は記号のフォント(白黒)
 Renderer::FontKind Renderer::KindOf(char32_t ch, int cells) {
     if(cells != 2) return Narrow;
+    if(IsColorEmoji(ch)) return Emoji;
     if(ch >= 0x1F000 || (ch >= 0x2190 && ch < 0x2C00)) return Symbol;
     return Wide;
 }
@@ -655,6 +674,136 @@ void Renderer::InkCenter(char32_t ch, int cells, float& cx, float& cy) {
     cy = shape.inkCY;
 }
 
+// 絵文字の絵(BGRA、乗算済みアルファ)から、主な色を最大 max 個選ぶ。
+// 色相を12に分けて「鮮やかさ × 明るさ」で重みを足し、重い順に取る(全体の 8% に満たない色は取らない)。
+// 白っぽい・灰色の部分が多ければ白も入れる。火花として光るよう、いちばん強い成分が 255 になるまで明るくする
+static int DominantColors(const BYTE* pixels, UINT32 pitch, int width, int height, COLORREF* out,
+                          float* shares, int max) {
+    const int kBins = 12;
+    double weight[kBins] = {}, sumR[kBins] = {}, sumG[kBins] = {}, sumB[kBins] = {};
+    double neutral = 0, total = 0;
+    for(int y = 0; y < height; ++y) {
+        const BYTE* row = pixels + (size_t)y * pitch;
+        for(int x = 0; x < width; ++x) {
+            const BYTE* p = row + x * 4;
+            int a = p[3];
+            if(a < 128) continue;
+            float b = p[0] * 255.0f / a / 255.0f, g = p[1] * 255.0f / a / 255.0f, r = p[2] * 255.0f / a / 255.0f;
+            float hi = std::max({r, g, b}), lo = std::min({r, g, b});
+            float sat = hi > 0 ? (hi - lo) / hi : 0;
+            if(sat < 0.25f) {
+                neutral += hi;
+                total += hi;
+                continue;
+            }
+            float h;
+            if(hi == r) h = std::fmod((g - b) / (hi - lo) + 6.0f, 6.0f);
+            else if(hi == g) h = (b - r) / (hi - lo) + 2.0f;
+            else h = (r - g) / (hi - lo) + 4.0f;
+            int bin = std::clamp((int)(h / 6.0f * kBins), 0, kBins - 1);
+            double w = sat * hi;
+            weight[bin] += w;
+            sumR[bin] += r * w;
+            sumG[bin] += g * w;
+            sumB[bin] += b * w;
+            total += w;
+        }
+    }
+    if(total <= 0) return 0;
+    auto bright = [](double r, double g, double b) {
+        double hi = std::max({r, g, b, 1e-6});
+        return RGB((int)(r / hi * 255), (int)(g / hi * 255), (int)(b / hi * 255));
+    };
+    int count = 0;
+    bool used[kBins] = {};
+    while(count < max) {
+        int best = -1;
+        for(int i = 0; i < kBins; ++i)
+            if(!used[i] && (best < 0 || weight[i] > weight[best])) best = i;
+        if(best < 0 || weight[best] < total * 0.08) break;
+        used[best] = true;
+        shares[count] = (float)(weight[best] / total);
+        out[count++] = bright(sumR[best], sumG[best], sumB[best]);
+    }
+    if(count < max && (count == 0 || neutral > total * 0.3)) {
+        shares[count] = (float)(neutral / total);
+        out[count++] = RGB(255, 255, 255);
+    }
+    return count;
+}
+
+Renderer::EmojiSprite* Renderer::Sprite(char32_t ch, int cells) {
+    if(!dc_ || KindOf(ch, cells) != Emoji) return nullptr;
+    uint64_t key = (uint64_t)ch | ((uint64_t)cells << 32);
+    auto it = sprites_.find(key);
+    if(it != sprites_.end()) return it->second.bitmap ? &it->second : nullptr;
+
+    EmojiSprite& sprite = sprites_[key];   // 作れなかったときも覚えておく(毎回作り直さない)
+    const GlyphShape& shape = Shape(ch, cells);
+    if(!shape.layout) return nullptr;
+    const float k = kEmojiSupersample;
+    sprite.margin = std::ceil(cell_.height * 0.5f);
+    UINT32 w = (UINT32)std::ceil((cells * cell_.width + 2 * sprite.margin) * k);
+    UINT32 h = (UINT32)std::ceil((cell_.height + 2 * sprite.margin) * k);
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    if(FAILED(dc_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, props, &sprite.bitmap))) {
+        sprite.bitmap = nullptr;
+        return nullptr;
+    }
+    // 絵文字を描く(描画先を一時的に、この絵に替える)
+    ID2D1Image* previous = nullptr;
+    dc_->GetTarget(&previous);
+    dc_->SetTarget(sprite.bitmap);
+    dc_->BeginDraw();
+    dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(k, k));
+    brush_->SetColor(ToColor(kDefaultFg));
+    brush_->SetOpacity(1.0f);
+    dc_->DrawTextLayout(D2D1::Point2F(sprite.margin, sprite.margin + shape.originY), shape.layout, brush_,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->EndDraw();
+    dc_->SetTarget(previous);
+    SafeRelease(previous);
+
+    // 主な色を読む(CPU で読める写しを作って調べる。絵文字ごとに1回だけ)
+    D2D1_BITMAP_PROPERTIES1 readProps = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    ID2D1Bitmap1* readable = nullptr;
+    if(SUCCEEDED(dc_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, readProps, &readable))) {
+        D2D1_MAPPED_RECT mapped{};
+        if(SUCCEEDED(readable->CopyFromBitmap(nullptr, sprite.bitmap, nullptr)) &&
+           SUCCEEDED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) {
+            sprite.colorCount = DominantColors(mapped.bits, mapped.pitch, (int)w, (int)h, sprite.colors,
+                                               sprite.shares, 4);
+            readable->Unmap();
+        }
+        readable->Release();
+    }
+    return &sprite;
+}
+
+int Renderer::Palette(char32_t ch, COLORREF* colors, int max) {
+    if(!IsColorEmoji(ch)) return 0;
+    EmojiSprite* sprite = Sprite(ch, 2);
+    if(!sprite) return 0;
+    // 主な色を、絵文字の中での割合に応じた数の枠に並べる(どの色も少なくとも1枠)。
+    // 受け取る側は枠から無作為に選ぶので、多い色ほど多くの火花になる(🍓 なら赤が多く、緑が少し)
+    int n = std::min(max, sprite->colorCount);
+    if(n <= 0) return 0;
+    float total = 0;
+    for(int i = 0; i < n; ++i) total += sprite->shares[i];
+    int filled = 0;
+    for(int i = 0; i < n && filled < max; ++i) {
+        int slots = std::max(1, (int)std::lround(sprite->shares[i] / std::max(total, 1e-6f) * max));
+        if(i == n - 1) slots = std::max(1, max - filled);   // 余りは最後の色へ
+        for(int k = 0; k < slots && filled < max; ++k) colors[filled++] = sprite->colors[i];
+    }
+    return filled;
+}
+
 // ---------------------------------------------------------------------------
 // 描画
 // ---------------------------------------------------------------------------
@@ -663,6 +812,11 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     if(!swapChain_ || !sceneBitmap_) return;
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
+
+    // 描く文字を並べ、初めて出たカラーの絵文字の絵を作っておく(絵は描き始める前に作る)
+    visual.CollectGlyphs(list_);
+    for(const GlyphDraw& d : list_)
+        if(d.cells == 2 && IsColorEmoji(d.ch)) Sprite(d.ch, d.cells);
 
     DrawScene(screen, visual, selection);
 
@@ -760,7 +914,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     hadTarget_ = composing && hasTarget;
 
     // 文字: インクの中心を支点に拡大し、不透明度つきで重ねる。明るさの倍率で 1.0 を超えてよい
-    visual.CollectGlyphs(list_);
+    // (list_ は Draw が並べたもの)
     for(GlyphDraw d : list_) {
         if(d.look.alpha <= 0.0f) continue;
         const GlyphShape& shape = Shape(d.ch, d.cells);
@@ -784,14 +938,30 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                                      D2D1_ANTIALIAS_MODE_ALIASED);
         }
         float scale = d.look.scale * shape.fit;
-        if(scale != 1.0f) {
-            dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale,
-                D2D1::Point2F(d.x + shape.inkCX, d.y + shape.inkCY)));
+        D2D1::Matrix3x2F zoom = scale != 1.0f
+            ? D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(d.x + shape.inkCX, d.y + shape.inkCY))
+            : D2D1::Matrix3x2F::Identity();
+        EmojiSprite* sprite = (colorMatrix_ && d.cells == 2 && IsColorEmoji(d.ch)) ? Sprite(d.ch, d.cells) : nullptr;
+        if(sprite) {
+            // カラーの絵文字: 絵に、明るさ(HDR の倍率。1 を超えるとブルームとレンズフレアで光る)と
+            // 不透明度(消去のフェードを含む)を色の行列でかけて描く。色は絵文字自身の色のまま
+            float k = d.look.intensity;
+            float a = std::clamp(d.look.alpha * d.look.fade, 0.0f, 1.0f);
+            D2D1_MATRIX_5X4_F m = D2D1::Matrix5x4F(k, 0, 0, 0,  0, k, 0, 0,  0, 0, k, 0,  0, 0, 0, a,  0, 0, 0, 0);
+            colorMatrix_->SetInput(0, sprite->bitmap);
+            colorMatrix_->SetValue(kColorMatrixPropMatrix, D2D1_PROPERTY_TYPE_MATRIX_5X4,
+                                   reinterpret_cast<const BYTE*>(&m), sizeof(m));
+            dc_->SetTransform(D2D1::Matrix3x2F::Scale(1.0f / kEmojiSupersample, 1.0f / kEmojiSupersample) *
+                              D2D1::Matrix3x2F::Translation(d.x - sprite->margin, d.y - sprite->margin) * zoom);
+            ID2D1Image* image = nullptr;
+            colorMatrix_->GetOutput(&image);
+            dc_->DrawImage(image, nullptr, nullptr, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            SafeRelease(image);
         } else {
-            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc_->SetTransform(zoom);
+            dc_->DrawTextLayout(D2D1::Point2F(d.x, d.y + shape.originY), shape.layout, brush_,
+                                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
-        dc_->DrawTextLayout(D2D1::Point2F(d.x, d.y + shape.originY), shape.layout, brush_,
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         if(d.clipped) {
             dc_->SetTransform(D2D1::Matrix3x2F::Identity());
             dc_->PopAxisAlignedClip();
@@ -808,7 +978,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
             brush_->SetColor(ToColor(p.color, p.intensity));
             brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
-            dc_->FillEllipse(D2D1::Ellipse(c, p.radius * 3.0f, p.radius * 3.0f), brush_);
+            dc_->FillEllipse(D2D1::Ellipse(c, p.radius * p.halo, p.radius * p.halo), brush_);
             brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
             dc_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
         }

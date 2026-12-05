@@ -69,6 +69,16 @@ film-camera-style light leak from a random corner.
 
 <p align="center"><img src="doc/images/bell.gif" alt="The bell: lens flare ghosts and a warm light leak" width="640"></p>
 
+### Emoji that glow
+
+Emoji are drawn in color — and the ones that *are* lights behave like lights. 🌞 💡 🔥 ⭐ ✨ ⚡ flare up
+in HDR as they appear, with bloom and lens flare: fire flickers, stars twinkle, lightning flashes once.
+✅ and ❌ flash briefly so a test result catches your eye. Then they settle back to their normal colors,
+so a prompt full of emoji stays readable. The firework from an emoji takes that emoji's own colors:
+🍓 throws red and green sparks, 🌊 blue and white.
+
+<p align="center"><img src="doc/images/emoji-strip.png" alt="A row of emoji over 2.3 seconds: the light-source emoji glow and settle, check and cross marks flash, sparks in each emoji's own colors" width="528"></p>
+
 ### HDR without hurting readability
 
 Ordinary text is never touched: tone mapping leaves everything below 0.8 exactly as it was, and bloom only
@@ -93,7 +103,7 @@ Speed, brightness, flare strength, exposure, fonts and the startup size are all 
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
 - Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
-- Full-width (CJK) characters, surrogate pairs and emoji
+- Full-width (CJK) characters, surrogate pairs and color emoji
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
 - Selection and copy/paste (Ctrl+Shift+C / V, right click, or the system menu)
 - 10,000 lines of scrollback

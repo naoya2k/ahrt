@@ -631,6 +631,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         g.visual.glyphCenter = [](char32_t ch, int cells, float& cx, float& cy) {
             g.renderer.InkCenter(ch, cells, cx, cy);
         };
+        // カラーの絵文字の花火を、その絵文字の色にするため、主な色の求め方を渡す
+        g.visual.glyphPalette = [](char32_t ch, COLORREF* colors, int max) {
+            return g.renderer.Palette(ch, colors, max);
+        };
         {
             const std::wstring& shell = g.shellOverride.empty() ? g.settings.shell : g.shellOverride;
             if(!g.conpty.Start(hwnd, g.screen.Columns(), g.screen.Rows(), shell)) {
