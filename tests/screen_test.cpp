@@ -496,7 +496,11 @@ int main() {
         v.CursorPixel(x1, y1);
         CHECK(x1 == x0);                                    // 本物の目標は動いていない
         CHECK(v.GhostAlpha() > 0);                          // 影が出ている
-        CHECK(v.GhostDrawX() > 6 * kCellWidth);             // 影は今の位置(11列目)の近くまで来ている
+        CHECK(v.GhostDrawX() == 11 * kCellWidth && v.GhostDrawY() == 0);   // 影は今のセルにちょうど居る(滑らない)
+        // 行を飛ぶ移動(emacs がモードラインを書きに行くなど)でも、途中の行には出ず、行き先のセルに居る
+        t.Feed("\x1b[20;12H");
+        v.Tick(t.screen, 1);
+        CHECK(v.GhostDrawX() == 11 * kCellWidth && v.GhostDrawY() == 19 * kCellHeight);
 
         // 止まると、本物が落ち着いて追いつき、影は消え、アニメーションも止まる
         bool animating = true;

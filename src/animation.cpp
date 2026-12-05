@@ -1225,27 +1225,18 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 2回以上続けて落ち着いた位置から離れていたら出し、落ち着いたら薄れて消える
     bool away = cursorShown && (candCol_ != targetCol_ || candRow_ != targetRow_);
     awayUpdates_ = away ? awayUpdates_ + 1 : 0;
+    // 影のカーソルは滑らせず、カーソルが実際に居るセルに跳ぶ(途中の位置に出すと、
+    // emacs がモードラインを書きに行ったときなど、どこでもない行の間に影が見えてしまう)
     const float ghostOpacity = 0.55f;
     if(awayUpdates_ >= 2) {
-        if(ghostAlpha_ <= 0.0f) {   // 現れるときは本物のカーソルの位置から滑っていく
-            ghostX_ = cursorX_;
-            ghostY_ = cursorY_;
-        }
         ghostAlpha_ = ghostOpacity;
+        ghostX_ = (float)(candCol_ * cell_.width);
+        ghostY_ = (float)(candRow_ * cell_.height);
     } else if(ghostAlpha_ > 0.0f) {
+        // 薄れて消える間は、最後に居たセルのまま
         ghostAlpha_ = std::max(0.0f, ghostAlpha_ - ghostOpacity * dt / 24.0f);   // 24tick(100ms)で消える
     }
-    if(ghostAlpha_ > 0.0f) {
-        // 動き続ける候補に遅れないよう、本物より速く追う(4tick あたり 7割)
-        float gx = (float)((away ? candCol_ : targetCol_) * cell_.width);
-        float gy = (float)((away ? candRow_ : targetRow_) * cell_.height);
-        float ghostFollow = 1.0f - std::pow(0.3f, dt / kTicksPerFrame60);
-        ghostX_ += (gx - ghostX_) * ghostFollow;
-        ghostY_ += (gy - ghostY_) * ghostFollow;
-        if(std::fabs(gx - ghostX_) < 0.3f) ghostX_ = gx;
-        if(std::fabs(gy - ghostY_) < 0.3f) ghostY_ = gy;
-        animating = true;
-    }
+    if(ghostAlpha_ > 0.0f) animating = true;
 
     return animating;
 }

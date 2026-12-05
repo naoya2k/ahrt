@@ -1,6 +1,38 @@
-// ahrt.rc — アイコンとマニフェストを埋め込む
+// ahrt.rc — アイコンとマニフェストとバージョン情報を埋め込む
+#include <winver.h>
+#include "version.h"
+
 // アイコン: Visible Bell で画面が光ったときの、レンズフレアのゴースト(RGB にずれた玉)のキャプチャに、
 // 端末らしさのプロンプト「>」とブロックカーソルを重ねる(24px 以上。16px はつぶれるので玉だけ)
 1 ICON "ahrt.ico"
 // マニフェスト: 設定画面のコントロールを今の見た目にする
 1 24 "ahrt.manifest"
+
+// バージョン情報(エクスプローラーのプロパティ → 詳細 に出る)。番号は version.h で決める
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     AHRT_VERSION_MAJOR, AHRT_VERSION_MINOR, AHRT_VERSION_PATCH, 0
+PRODUCTVERSION  AHRT_VERSION_MAJOR, AHRT_VERSION_MINOR, AHRT_VERSION_PATCH, 0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"   // 英語(米国)、Unicode
+        BEGIN
+            VALUE "FileDescription",  "AHRT - Animated HDR Terminal"
+            VALUE "FileVersion",      AHRT_VERSION_STRING
+            VALUE "ProductName",      "AHRT"
+            VALUE "ProductVersion",   AHRT_VERSION_STRING
+            VALUE "InternalName",     "ahrt"
+            VALUE "OriginalFilename", "ahrt.exe"
+            VALUE "LegalCopyright",   "Copyright 2026 chika. Apache License 2.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

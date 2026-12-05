@@ -38,8 +38,8 @@ $(APP): $(APP_SRC) $(RES) $(HEADERS) | $(BIN)
 	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows $(APP_SRC) $(RES) \
 	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -lcomctl32 -o $@
 
-# アイコンとマニフェスト(設定画面のコントロールを今の見た目にする)
-$(RES): $(SRC)/ahrt.rc $(SRC)/ahrt.manifest $(SRC)/ahrt.ico | $(BIN)
+# アイコンとマニフェスト(設定画面のコントロールを今の見た目にする)とバージョン情報(version.h)
+$(RES): $(SRC)/ahrt.rc $(SRC)/ahrt.manifest $(SRC)/ahrt.ico $(SRC)/version.h | $(BIN)
 	$(WINDRES) --include-dir $(SRC) $(SRC)/ahrt.rc -O coff -o $@
 
 run: $(APP)
