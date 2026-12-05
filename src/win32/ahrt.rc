@@ -28,7 +28,7 @@ BEGIN
             VALUE "ProductVersion",   AHRT_VERSION_STRING
             VALUE "InternalName",     "ahrt"
             VALUE "OriginalFilename", "ahrt.exe"
-            VALUE "LegalCopyright",   "Copyright 2026 chika. Apache License 2.0"
+            VALUE "LegalCopyright",   "Copyright 2026 naoya2k. Apache License 2.0"
         END
     END
     BLOCK "VarFileInfo"
