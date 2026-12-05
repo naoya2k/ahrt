@@ -97,6 +97,7 @@ public:
     float Exposure() const { return exposure_ * gain_; }
     float ExposureMeasured() const { return measured_; }
     float BrightnessMeasured() const { return measuredLuma_; }
+    float BrightnessAroundCursor() const { return measuredAround_; }
     // 露出が動いている(または、測りの読み出しが追いつくのを待っている)間は描き続ける
     bool ExposureAdapting() const {
         return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0;
@@ -206,9 +207,19 @@ private:
     // 画面全体の明るさの平均(背景より明るい分)がこれ以上なら明るくしない。
     // 8×22 のセルで、ふつうの白い文字が画面の半分くらいを埋めたときの見込みの値
     static constexpr float kBrightenReference = 0.04f;
+    // カーソルのまわりで明るさを測る範囲(半分の幅・高さ。セル)と、明るくしない基準。
+    // 測るのは 1/8 に縮小した段(bloom_[kAroundLevel])。中心ほど重いテント状の重みで平均する。
+    // 測った値(8×22 のセル): 空の画面のプロンプト 約 0.024、ls の出力の下のプロンプト 約 0.047。
+    // 基準は、まわりが文字で埋まったときの見込み
+    static constexpr float kAroundCols = 20.0f, kAroundRows = 2.5f;
+    static constexpr int kAroundLevel = 2;
+    static constexpr float kBrightenAroundReference = 0.08f;
     static constexpr float kGainSeconds = 1.0f;      // 明るくする・戻す速さ(時定数)
     float measured_ = 0;            // 明るい部分の平均(読めた最新の値)
     float measuredLuma_ = 0;        // 画面全体の明るさの平均(読めた最新の値)
+    float measuredAround_ = -1;     // カーソルのまわりの明るさの平均(カーソルが無ければ -1)
+    bool around_ = false;           // 次の測りでカーソルのまわりを測るか(DrawScene で決める)
+    float aroundX_ = 0, aroundY_ = 0;   // その中心(px)
     float gain_ = 1.0f, gainTarget_ = 1.0f;   // 全体が暗いときに明るくする倍率
     float exposure_ = 1.0f, exposureTarget_ = 1.0f;
     int settleFrames_ = 0;          // 測りの読み出しが追いつくまで描き続けるフレーム数

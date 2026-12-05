@@ -75,14 +75,15 @@ void LogTick(float dt) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     // draw / glyphs は直前に描いたフレームのもの(EndDraw の垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f\n",
         now.QuadPart * 1000.0 / g.frequency.QuadPart, dt, g.packetsSinceTick, g.bytesSinceTick,
         s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
         s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
         s.scrolledOut, s.scrolledIn,
         s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,
         g.renderer.lastDrawMs, g.renderer.lastEndDrawMs, g.renderer.lastGlyphs,
-        g.renderer.Exposure(), g.renderer.ExposureMeasured(), g.renderer.BrightnessMeasured());
+        g.renderer.Exposure(), g.renderer.ExposureMeasured(), g.renderer.BrightnessMeasured(),
+        g.renderer.BrightnessAroundCursor());
     fflush(log);
 }
 

@@ -49,6 +49,7 @@ cbuffer Params : register(b0) {
     float pad;
     float3 background;      // 既定の背景色。露出はこの色を基準に掛ける(背景の黒は持ち上げない)
     float backgroundLuma;   // その明るさ
+    float4 around;          // 明るさを測るカーソルのまわり(中心 xy と、半分の幅・高さ zw。UV)。z = 0 で無し
 };
 
 // 明るさ(輝度)。背景より明るい分だけを数え、1 で抑える(光る効果を「画面が明るい」に数えすぎないように)
@@ -157,7 +158,9 @@ float4 FlarePS(V i) : SV_Target {
 }
 
 // 露出の測り: 明るい部分だけを縮小した、いちばん小さい段の全部の画素の平均(明るさの山の量)。
-// しきい値を超えた分だけが入るので、ふつうの文字がどれだけ多くても 0 のまま
+// しきい値を超えた分だけが入るので、ふつうの文字がどれだけ多くても 0 のまま。
+// カーソルのまわりの明るさは、extra(1/8 に縮小した段)の、around の範囲を、
+// 中心ほど重いテント状の重みで平均する(カーソルが動いても、範囲の端で値が跳ねないように)
 float4 MeasurePS(V i) : SV_Target {
     uint w, h;
     src.GetDimensions(w, h);
@@ -168,8 +171,26 @@ float4 MeasurePS(V i) : SV_Target {
             sum += max(c.r, max(c.g, c.b));
             luma += c.a;
         }
-    // r: 明るい部分の平均(暗くする手がかり)。g: 画面全体の明るさの平均(明るくする手がかり)
-    return float4(sum / (w * h), luma / (w * h), 0, 1);
+    float local = -1;
+    if(around.z > 0) {
+        uint ew, eh;
+        extra.GetDimensions(ew, eh);
+        float2 size = float2(ew, eh);
+        int2 lo = max(int2(floor((around.xy - around.zw) * size)), 0);
+        int2 hi = min(int2(ceil((around.xy + around.zw) * size)), int2(ew, eh) - 1);
+        float weighted = 0, weights = 0;
+        [loop] for(int y = lo.y; y <= hi.y; ++y)
+            [loop] for(int x = lo.x; x <= hi.x; ++x) {
+                float2 d = abs((float2(x, y) + 0.5) / size - around.xy) / around.zw;
+                float k = saturate(1 - d.x) * saturate(1 - d.y);
+                weighted += extra.Load(int3(x, y, 0)).a * k;
+                weights += k;
+            }
+        if(weights > 0) local = weighted / weights;
+    }
+    // r: 明るい部分の平均(暗くする手がかり)。g: 画面全体の明るさの平均。
+    // b: カーソルのまわりの明るさの平均(明るくする手がかり。カーソルが無ければ -1)
+    return float4(sum / (w * h), luma / (w * h), local, 1);
 }
 
 float4 CompositePS(V i) : SV_Target {
@@ -186,6 +207,7 @@ struct PostParams {
     float intensity, flareIntensity, ghostDispersal, haloWidth;
     float chroma, aspect, exposure, pad1;
     float bgR, bgG, bgB, bgLuma;
+    float aroundX, aroundY, aroundRX, aroundRY;
 };
 
 // 16ビットの浮動小数(half)を float にする(露出の測りを CPU で読むため)
@@ -1177,6 +1199,18 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
         dc_->FillRectangle(D2D1::RectF(gx, gy, gx + cell_.width, gy + cursorH), brush_);
     }
+    // 明るさを測る「見ている所」の中心: カーソルの中心(変換中は変換中の文字列のカーソル)
+    around_ = false;
+    if(composing && !compCells_.empty()) {
+        const CompositionCell& c = compCells_[std::clamp(comp.caret, 0, (int)comp.text.size())];
+        around_ = true;
+        aroundX_ = (c.col + c.cells * 0.5f) * cell_.width;
+        aroundY_ = (c.row + 0.5f) * cell_.height;
+    } else if(!composing && visual.CursorDrawn()) {
+        around_ = true;
+        aroundX_ = visual.CursorDrawX() + cursorW * 0.5f;
+        aroundY_ = visual.CursorDrawY() + cell_.height * 0.5f;
+    }
     if(!composing && visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
         float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
@@ -1216,6 +1250,12 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.bgG = GetGValue(kDefaultBg) / 255.0f;
     p.bgB = GetBValue(kDefaultBg) / 255.0f;
     p.bgLuma = 0.2126f * p.bgR + 0.7152f * p.bgG + 0.0722f * p.bgB;
+    if(around_) {
+        p.aroundX = aroundX_ / width_;
+        p.aroundY = aroundY_ / height_;
+        p.aroundRX = kAroundCols * cell_.width / width_;
+        p.aroundRY = kAroundRows * cell_.height / height_;
+    }
     d3d_->UpdateSubresource(params_, 0, nullptr, &p, 0, 0);
 
     D3D11_VIEWPORT vp{0, 0, (float)width, (float)height, 0, 1};
@@ -1253,7 +1293,8 @@ void Renderer::MeasureExposure() {
         return;
     }
     const RenderTexture& smallest = bloom_[kBloomLevels - 1];
-    FullscreenPass(measurePs_, measure_.rtv, 1, 1, smallest.srv, smallest.width, smallest.height);
+    FullscreenPass(measurePs_, measure_.rtv, 1, 1, smallest.srv, smallest.width, smallest.height,
+                   bloom_[kAroundLevel].srv);
     d3d_->CopyResource(readback_[readbackNext_], measure_.texture);
     readbackFilled_[readbackNext_] = true;
     readbackNext_ = (readbackNext_ + 1) % kReadbackCount;
@@ -1264,6 +1305,7 @@ void Renderer::MeasureExposure() {
             const uint16_t* texel = static_cast<const uint16_t*>(mapped.pData);
             measured_ = std::max(0.0f, HalfToFloat(texel[0]));
             measuredLuma_ = std::max(0.0f, HalfToFloat(texel[1]));
+            measuredAround_ = HalfToFloat(texel[2]);   // カーソルが無ければ -1
             d3d_->Unmap(readback_[readbackNext_], 0);
         }
     }
@@ -1274,10 +1316,14 @@ void Renderer::MeasureExposure() {
     else exposure_ += (exposureTarget_ - exposure_) * (1.0f - std::exp(-dt / kRecoverSeconds));
     if(std::fabs(exposureTarget_ - exposure_) < 0.002f) exposure_ = exposureTarget_;
 
-    // 全体が暗いとき(文字が少ない、暗い色の文字が多い)は、背景を基準にして明るくする。
-    // 画面全体の明るさの平均が kBrightenReference 以上ならそのまま、0 に近いほど 1 + brightenStrength 倍へ。
+    // 見ている所が暗いとき(文字が少ない、暗い色の文字が多い)は、背景を基準にして全体を明るくする。
+    // 見ている所 = カーソルのまわり(上下 kAroundRows 行、左右 kAroundCols 桁)。カーソルが出ていなければ画面全体。
+    // その明るさの平均が基準以上ならそのまま、0 に近いほど 1 + brightenStrength 倍へ。
     // 文字を打つたびに揺れないよう、両向きともゆっくり(kGainSeconds)追いかける
-    gainTarget_ = 1.0f + brightenStrength * std::clamp(1.0f - measuredLuma_ / kBrightenReference, 0.0f, 1.0f);
+    const bool useAround = measuredAround_ >= 0.0f;
+    const float seen = useAround ? measuredAround_ : measuredLuma_;
+    const float reference = useAround ? kBrightenAroundReference : kBrightenReference;
+    gainTarget_ = 1.0f + brightenStrength * std::clamp(1.0f - seen / reference, 0.0f, 1.0f);
     gain_ += (gainTarget_ - gain_) * (1.0f - std::exp(-dt / kGainSeconds));
     if(std::fabs(gainTarget_ - gain_) < 0.002f) gain_ = gainTarget_;
 }
