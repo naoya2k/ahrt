@@ -8,7 +8,9 @@
 #   make clean    作ったもの(bin/)を消す
 #
 # ソースは src/(OS に依らない中核)と src/win32/(Windows の層)、テストは tests/、作ったものはすべて bin/ に置く。
-# ヘッダはどれかが変われば全部作り直す(ヘッダだけで完結しているファイルが多いため)。
+# .cpp は1つずつ .o にしてからリンクする(bin/obj/)。変わったファイルと、それが読むヘッダが変わったファイルだけを
+# コンパイルし直す(どのヘッダを読むかは、コンパイルのときに -MMD で .d に書き出したものを使う)。
+# make -j8 のようにすると並べてコンパイルする。
 
 CXX      := x86_64-w64-mingw32-g++
 WINDRES  := x86_64-w64-mingw32-windres
@@ -19,7 +21,7 @@ LDFLAGS  := -static
 SRC      := src
 WIN      := $(SRC)/win32
 BIN      := bin
-HEADERS  := $(wildcard $(SRC)/*.h $(WIN)/*.h)
+OBJ      := $(BIN)/obj
 
 APP      := $(BIN)/ahrt.exe
 TEST     := $(BIN)/screen_test.exe
@@ -35,11 +37,28 @@ CORE_SRC := $(addprefix $(SRC)/,app.cpp animation.cpp)
 WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settings_store.cpp)
 APP_SRC  := $(CORE_SRC) $(WIN_SRC)
 
+# アプリは -O2、テストと再生ツールは -O1 なので、.o の置き場所を分ける
+#   src/app.cpp → bin/obj/app/src/app.o(アプリ用)、bin/obj/test/src/app.o(テスト用)
+APP_OBJ    := $(APP_SRC:%.cpp=$(OBJ)/app/%.o)
+TEST_OBJ   := $(OBJ)/test/tests/screen_test.o $(CORE_SRC:%.cpp=$(OBJ)/test/%.o)
+REPLAY_OBJ := $(OBJ)/test/tests/replay.o
+
 $(BIN):
 	mkdir -p $@
 
-$(APP): $(APP_SRC) $(RES) $(HEADERS) | $(BIN)
-	$(CXX) $(CXXFLAGS) -O2 $(LDFLAGS) -municode -mwindows $(APP_SRC) $(RES) \
+# -MMD -MP: 読んだヘッダの一覧を .o の隣の .d に書く(ヘッダを消しても make が止まらないよう -MP)
+$(OBJ)/app/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
+
+$(OBJ)/test/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -O1 -MMD -MP -c $< -o $@
+
+-include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d)
+
+$(APP): $(APP_OBJ) $(RES) | $(BIN)
+	$(CXX) $(LDFLAGS) -municode -mwindows $(APP_OBJ) $(RES) \
 	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -lcomctl32 -o $@
 
 # アイコンとマニフェスト(設定画面のコントロールを今の見た目にする)とバージョン情報(version.h)
@@ -50,8 +69,8 @@ run: $(APP)
 	./$(APP)
 
 # テストは中核だけでビルドする(Windows の層は入れない)
-$(TEST): tests/screen_test.cpp $(CORE_SRC) $(HEADERS) | $(BIN)
-	$(CXX) $(CXXFLAGS) -O1 $(LDFLAGS) tests/screen_test.cpp $(CORE_SRC) -o $@
+$(TEST): $(TEST_OBJ) | $(BIN)
+	$(CXX) $(LDFLAGS) $(TEST_OBJ) -o $@
 
 test: $(TEST) check-core
 	./$(TEST)
@@ -63,8 +82,8 @@ check-core:
 	        echo "$$f: 中核が windows.h を読んでいる"; exit 1; fi; \
 	done; echo "check-core: 中核は windows.h を読んでいない"
 
-$(REPLAY): tests/replay.cpp $(HEADERS) | $(BIN)
-	$(CXX) $(CXXFLAGS) -O1 $(LDFLAGS) tests/replay.cpp -o $@
+$(REPLAY): $(REPLAY_OBJ) | $(BIN)
+	$(CXX) $(LDFLAGS) $(REPLAY_OBJ) -o $@
 
 replay: $(REPLAY)
 
