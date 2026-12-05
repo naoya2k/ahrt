@@ -1,317 +1,138 @@
-# AHRT(アート)
+# AHRT
 
-- **A**nimated **H**DR **T**erminal
-- 文字がアニメーションし、HDRでレンダリングして、ブルームやパーティクルエフェクトが出ることにフォーカスしたWindows用の端末エミュレータです。
+English | [日本語](README.ja.md)
 
-- ConPTYでCygwin bashを起動し、VT/xtermパーサのエスケープシーケンスを解釈して、Direct2DとDirectWirteで文字を描画し、Direct3Dでポストエフェクトを行います。
+**AHRT** (pronounced *"art"*) is an **A**nimated **H**DR **T**erminal for Windows.
+Every character you type, every line a program prints, every scroll and every edit is animated —
+rendered in high dynamic range, with bloom, lens flares and particle fireworks.
 
-## ビルドと実行
+<p align="center">
+  <img src="doc/images/hero.gif" alt="AHRT: typing a command, fireworks on each keystroke, output rippling in from the left" width="800">
+</p>
 
-Cygwin の `make` と MinGW-w64(`x86_64-w64-mingw32-g++`、C++20)が必要です。
+It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY, and full-screen apps
+like emacs and less work as usual. The animations never change what the terminal shows —
+they only change *how* it gets there.
+
+## Why it is different
+
+Animating a GUI is easy: the app knows what it is moving and why.
+A terminal knows none of that. It only sees a grid of cells being overwritten, sent by programs that
+have no idea they are being animated. On Windows, ConPTY makes it worse: it re-encodes everything
+as minimal screen diffs, so an insertion arrives as "rewrite the rest of the line", a scroll arrives as
+"overwrite these few cells", and the cursor makes brief detours while the screen is redrawn.
+
+AHRT reconstructs **what actually happened** from those diffs, and animates that:
+
+- **Characters have identity.** Every glyph gets an ID when it is written, so the renderer can tell a new
+  character from one that merely moved or came back into view.
+- **Edits become motion.** When you insert or delete in the middle of a line, the rest of the line
+  *slides* instead of flashing as if it were retyped — even inside runs of identical letters,
+  where the diff alone cannot tell which one is new.
+- **Scrolls are recovered.** When an editor pages down by rewriting only the changed cells, AHRT infers
+  the scroll from line hashes and slides lines out of, and into, the scrolled region — the mode line stays put.
+- **Typing and output feel different.** A single keystroke, a short line of output and a flood of text
+  are told apart by how much changed in one update, and each gets its own effect.
+- **The cursor ignores ConPTY's detours** and still follows you smoothly when you hold an arrow key.
+
+## Features
+
+### Typing
+
+Each keystroke pops in at double size, glows in rainbow colors and throws a small firework of sparks.
+Sparks are drawn additively in HDR, so where they overlap they burn brighter and bloom.
+
+<p align="center"><img src="doc/images/typing.png" alt="A keystroke firework with bloom" width="640"></p>
+
+One keystroke, frame by frame — the flash, the sparks spreading and fading, the rainbow settling back to white:
+
+<p align="center"><img src="doc/images/keystroke-strip.png" alt="Frames of a single keystroke from 0 to 398 ms: a white flash, purple sparks spreading out, the letter cycling through rainbow colors and returning to white" width="100%"></p>
+
+### Output
+
+A line of output ripples in from left to right, with sparks firing along the wave.
+The wave takes longer for longer lines, but never drags (its length grows with the square root of the
+character count). Bulk output just fades in quietly, so `ls` and `cat` stay calm.
+
+### Editing and scrolling
+
+Inserted text pushes the rest of the line aside; deleted text pulls it back.
+Lines scroll in and out of their region instead of blinking into place, and scrollback (mouse wheel or
+Shift+PageUp/PageDown) slides the whole screen.
+
+<p align="center"><img src="doc/images/edit.gif" alt="Inserting text in the middle of a line, the rest of the line slides right" width="640"></p>
+
+### The bell
+
+A terminal bell is a burst of light at the cursor that sets off a lens flare, plus a warm,
+film-camera-style light leak from a random corner.
+
+<p align="center"><img src="doc/images/bell.gif" alt="The bell: lens flare ghosts and a warm light leak" width="640"></p>
+
+### HDR without hurting readability
+
+Ordinary text is never touched: tone mapping leaves everything below 0.8 exactly as it was, and bloom only
+picks up values above 1.0. Only momentary events — a new glyph, sparks, the bell — go past white and glow.
+An auto-exposure pass dims the frame briefly when a lot of light is on screen, like your eyes would.
+
+### Japanese input, on the spot
+
+IME composition is drawn inside the terminal at the cursor, not in a floating window.
+The text after the cursor slides aside to make room, the reading has a light running along its underline,
+and the clause being converted pulses.
+
+<p align="center"><img src="doc/images/ime.gif" alt="Japanese IME composition drawn inline" width="640"></p>
+
+### Slow motion
+
+Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
+Speed, brightness, flare strength, exposure, fonts and the startup size are all in the settings window
+(system menu → Settings, or Alt+Space). Changes apply immediately and are written to disk only when you press Save.
+
+### Terminal basics
+
+- ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
+- Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
+- Full-width (CJK) characters, surrogate pairs and emoji
+- Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
+- Selection and copy/paste (Ctrl+Shift+C / V, right click, or the system menu)
+- 10,000 lines of scrollback
+
+Not there yet: bold/underline/italic, combining characters, mouse click reporting, high DPI.
+See the [Japanese README](README.ja.md) for the full list and the design notes.
+
+## Build and run
+
+Requires Windows 10 1809 or later (ConPTY), and Cygwin's `make` with MinGW-w64
+(`x86_64-w64-mingw32-g++`, C++20).
 
 ```bash
-make          # bin/ahrt.exe をビルドする
-make run      # ビルドして起動する
-make test     # 画面の論理テスト(bin/screen_test.exe)をビルドして実行する
-make replay   # 記録の再生ツール(bin/replay.exe)をビルドする
-make dist     # 配布用に、exe とライセンス・著作権表示を bin/dist/ にまとめる
-make clean    # 作ったもの(bin/)を消す
+make          # build bin/ahrt.exe
+make run      # build and start
+make test     # run the screen logic tests
+make dist     # put the exe, license and third-party notices into bin/dist/
 ```
 
-- 起動するシェルの既定は `C:\cygwin64\bin\bash.exe --login -i` です。設定画面の「起動するシェル」で変えられます(一覧に Cygwin bash、`pwsh.exe`、`powershell.exe`、`cmd.exe`、`wsl.exe` があり、自由に書くこともできる。次に起動したときから使う)。起動時の引数でも指定できます(`bin/ahrt.exe powershell.exe -NoLogo`。設定より優先し、保存はしない)。実行ファイルは PATH からも探し、作業フォルダは `%USERPROFILE%` です。設定のシェルが起動できなかったときは、知らせたうえで次回から既定に戻します。
-- PowerShell も動きます。ConPTY はどのシェルの出力も同じ形のシーケンスに直して送ってくるので、bash と同じ解釈で描けます(Windows PowerShell 5.1 で、色付けされた入力行、色の出力、折り返し、日本語、行の編集を確かめた)。ConPTY が送ってくる `CSI ? 9001 h`(キー入力を Win32 の形で送ってほしいという要求)と `CSI ? 1004 h`(フォーカスの通知)は無視し、キーはふつうの VT の形で送ります。
-- 必要環境は Windows 10 1809 以降(ConPTY)です。
-- Cygwin bashなど、他のプロセスから起動しても動作します。
+The default shell is `C:\cygwin64\bin\bash.exe --login -i`. Change it in the settings window, or pass a
+command line: `bin/ahrt.exe pwsh.exe -NoLogo`.
 
-## できていること
+The executable is statically linked, so it needs no MinGW DLLs.
 
-### アニメーション
-
-| 演出 | 内容 |
-|---|---|
-| 出現(1文字) | キー入力のように1文字だけ出たとき、2倍の大きさから300msで等倍へ戻り、そのあと虹色から元の色へ戻る |
-| 花火 | 1文字の出現(キー入力)のとき、その文字のインクの中心から火花が放射状に広がる。火花は加算合成で光り、空気抵抗で止まりながら少し落ち、約0.2〜0.4秒で消える。色は花火ごとにばらばら |
-| 数文字の花火 | 1行の数文字の出現(`Burst`)では、左端の文字、およそ 12tick(1/20秒)おきの文字、右端の文字から、入力と同じ花火を出す。2発目の時刻は 1〜12tick のランダムにして、同じ文字列を続けて出しても毎回同じ所から出ないようにする。花火はその文字の効果が始まる(t が 0 になる)ときに左から順に発火し、前の花火が消える前に次が出て、並行に広がる |
-| 複数行の花火 | 2行以上の出現(`Bulk`)では、最初に出た行(いちばん上の行)の左端と右端の文字から花火を出す。コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る。出力の行と次のプロンプトが同じ更新で届くかどうかは ConPTY の都合で毎回変わるので、`echo` の結果が「数文字」と「2行以上」のどちらになるかも毎回変わる |
-| 数文字の出現の時間差 | 数文字の出現(`Burst`。`echo` の出力の行、補完など。2行以上でも、行が続いていて全部で30文字以内なら、ここに入る。短い出力と次のプロンプトが同じ更新で届いたとき用)は、書かれてからひと呼吸(`config.burst.startDelayTicks` = 30tick、125ms。その間はふつうの文字のまま)おいて、行ごとに、左の文字から順に遅らせて始め、波が左から右へ流れる。流れ切る時間は文字数 n の平方根に比例し T = 12√n tick(4文字で約0.1秒、25文字で0.25秒、100文字で0.5秒)。左から k 番目の文字は t = -(30 + T·k/n) から始まる。t がマイナスのあいだは効果なし。2行以上の出現(`Bulk`)は一斉に始まる |
-| ベル | BEL(`\a`)や、画面を一瞬光らせる要求(`CSI ? 5 h/l`。emacs の `visible-bell` など)を受け取ると、3つの光を重ねる(0.4秒)。(1) カーソルの位置と、そこから画面の中央へ3割寄った所に、強烈に明るい白い玉(HDR の明るさ 12)が一瞬光る。玉そのものより、その明るさが起こすレンズフレア(画面の中心を挟んだ反対側に並ぶ色つきのゴーストとハロー)で光らせる。中央へ寄せた玉は、ゴーストが画面の外へ出ないようにするため。(2) 画面の縁が青白く一瞬光る。(3) 光漏れ(Light Leak): フィルムカメラの光漏れのように、毎回ちがう隅から暖色(橙・赤・桃・琥珀・紫)の大きな光が2つにじみ込み、辺に沿って少し流れながら、玉や縁より長く残って引いていく。光漏れの光は、グラデーションのブラシを使わず、同心の楕円を加算合成で重ねて描く。ConPTY は場合によって反転する側(`CSI ? 5 h`)を飲み込み、戻す側(`l`)だけを流してくるので、`h` を見ずに届いた `l` もベルにする。反転表示そのものは描かない |
-| 影のカーソル | カーソルの落ち着き待ち(同じ位置に約42msとどまるまで本物を動かさない)の間も、いまのカーソル位置に薄いカーソルを出して追わせる。矢印キーの押しっぱなしのように動き続けると、本物は落ち着かず止まって見えるため。2回以上続けて落ち着いた位置から離れていたときだけ出すので、ConPTY が更新の途中で一瞬だけ置く位置(1回の更新だけ)には出ない。落ち着くと約100msで薄れて消える |
-| カーソルの軌跡 | カーソル(落ち着いた後の位置)が動いたとき、距離にかかわらず、滑っていく間、通った区間に青白い細かい火花を撒く(彗星の尾)。花火の火花より控えめに光る(明るさ 0.4倍)。撒く数は通った長さに比例する(3px に1粒)ので、1セルの移動なら数粒だけ。火花は進む向きの逆へ少し流れ、0.1〜0.25秒で消える |
-| 花火の連発の制限 | 同じ所(同じセル、6px 以内)では、前の花火から 1/15 秒(16tick)以内の花火を出さない。流れ続ける出力では、新しい行がいつも最下行の左端に書かれ、複数行の花火が毎回同じ所から出て白い玉が重なりまぶしくなるため。同じセルの打ち直し(Backspace してすぐ入力)も同じ。隣のセルなら、速く打っても出す。出さなかった数は `AHRT_ANIMLOG` の `skip` |
-| 消去の花火 | 文字が消えたとき、入力の花火と同じ花火をその文字の中心から出す。1回の更新で複数の文字が消えたら、読む順でいちばん後ろの文字からだけ出す。消去の花火は同時に1つだけで、次の消去の花火が出たら前の花火の火花は消す(Backspace を続けて押したとき)。入力の花火とは別に数える |
-| 出現(1行の数文字) | 補完や行の書き換えで1行に数文字出たとき、1.25倍から200msで等倍へ戻るだけ。光らない |
-| 出現(2行以上) | コマンドの出力など2行以上にわたって出たとき(ただし、行が続いていて全部で30文字以内なら「1行の数文字」の扱い)、拡大も発光もせず150msで浮かび上がる |
-| 再表示 | 代替画面から戻ったときなど、前からあった文字がまた見えたとき。入力ではないので100msで浮かび上がるだけ |
-| スライド | スクロール、行の挿入・削除、文字の挿入・削除で、文字が新しい位置へ滑る |
-| スクロールの出入り | スクロールで押し出された行はフェードせず、スクロールした範囲の外へ流れ去り、空いた所に書かれた行は範囲の外から滑り込む(範囲で切り抜いて描くので、範囲の縁から出入りする)。端末が自分でスクロールしたとき(改行、`CSI S/T`、行の挿入・削除)は、その範囲と行数を使う。emacs のページ送りのように ConPTY がスクロールを書き直しで送ってきたときは、行ごとの中身のハッシュで「何行ずれたか」を投票して推定し、同じように動かす(範囲の中で残った行は、古い中身なので出現の効果をつけずに滑らせる)。票を入れるのは前後に1回しか出てこない行だけで、候補のずれは「一致しうる行の半分以上が一致する」ものに限る。空の行は前後とも空なら矛盾しない行として範囲に含め、モードラインのような背景色の帯で範囲を区切る。手がかりの行が無いとき(ページの境目が空の行や ``` だけ)は、直前に送ったページ送りのキー(PageDown / PageUp / C-v / M-v。0.5秒だけ有効)と、前に確かめたページの大きさを手がかりにする |
-| フェードアウト | 消えた文字が約220msでフェードして消える |
-| カーソル | 文字の大きさの矩形(ブロックカーソル。既定の 8×22px のセルなら上 20px。全角の上では2セル幅)が移動先へ滑らかに追従する。文字を反転させず、範囲選択の背景のような色の矩形を文字の上に加算合成で重ねるので、下の文字は透けて明るく見える。点滅はせず、セルいっぱいの大きな矩形と少し小さな矩形(左右 1px・上下 3px 内側)を 700ms ごとに交互に出し、5回(7秒)繰り返したら大きな矩形のまま止まる(止まればアニメーションも止まり、CPU を使わない)。動いたときとキーを押したときは、明滅をやり直す。明滅は実時間で進み、アニメーションの速さの設定やスローでは変わらない。カーソルの非表示(`CSI ? 25 l`)を追跡し、非表示の間と、同じ位置に約40ms留まらない一瞬の移動(ConPTYの更新途中の移動)は無視する(ちらつき対策) |
-
-- 同じ文字・同じ色での上書きは再発光しません(全画面アプリが再描画しても光り続けません)。
-- 画面内容もアニメーションも変化していないときは再描画しません。
-- パラメータは `animation.h` の `AnimationConfig` で調整できます(「アニメーションを変更するには」を参照)。
-
-### 端末機能
-
-- **接続:** ConPTYでCygwin bashを起動します(`TERM=xterm-256color`)。
-- **終了:** bashが終了するとウィンドウも自動で閉じます。親のCygwin bashから起動しても、子bashの入出力が親へ漏れません。
-- **画面:** 起動時は100桁×32行で、最右列では折り返しを保留します。
-- **リサイズ:** ウィンドウの大きさに合わせて桁数・行数を変え、ConPTY へも伝えます(`ResizePseudoConsole`。bash は `tput cols` などで新しい大きさを知ります)。ドラッグ中の枠はセルの整数倍にそろえ、最小は20桁×5行です。ドラッグ中は、いまの桁数×行数(100 × 32 など)を、ウィンドウの中央にツールチップで出します。行が減るときは、カーソルの行が残るように上の行を捨てます(xterm と同じ)。折り返しの組み直しはせず、ConPTY が送ってくる再描画に任せます。リサイズすると範囲選択は解除します。
-- **代替画面:** `CSI ? 1049 h/l`(カーソルを保存して切り替え、消去)、`CSI ? 1047 h/l`、`CSI ? 47 h/l` に対応します。emacs や less を終えると、元の画面に戻ります。代替画面の文字は別の GlyphId を持つので、切り替えると片方の文字がフェードで消えます。主画面へ戻ったときの文字は、入力ではなく「再表示」として静かに浮かび上がります(光りません)。
-- **カーソルの保存:** `ESC 7` / `ESC 8`(DECSC/DECRC)、`CSI s` / `CSI u`、`CSI ? 1048 h/l`。位置と色を保存します。
-- **範囲選択とコピー:** マウスのドラッグで範囲を選び(読み順の連続選択)、ダブルクリックで空白区切りの語を選びます。選択は青く表示されます。コピーすると、行末の空白を削り、改行はCRLFにします。自動折り返しされた行は、改行を入れずに1行へ戻します。全角やサロゲートペアも割れません。
-- **貼り付け:** 改行をEnterと同じCRにし、ESCなどの制御文字を取り除きます。bashがブラケットペースト(`CSI ? 2004 h`)を要求しているときは `ESC[200~ … ESC[201~` で囲むので、複数行を貼り付けても実行されず、入力欄に入ります。
-- **コピー・貼り付けのキー:** コピーは Ctrl+Shift+C、Ctrl+Insert、または選択中の右クリックです(右クリックでコピーすると選択を解除します)。貼り付けは Ctrl+Shift+V、Shift+Insert、または選択が無いときの右クリックです。Ctrl+C と Ctrl+V は、シェルや emacs へそのまま渡します。システムメニュー(タイトルバーの左上のアイコン、または Alt+Space)の「コピー」「貼り付け」でもできます。
-- **特殊キー:** 矢印・Home・End・Insert・Delete・PageUp・PageDown・F1〜F12 を xterm と同じ形で送ります。Ctrl・Shift・Alt と組み合わせると修飾の番号つき(Ctrl+← なら `ESC [ 1 ; 5 D`)で送ります。Shift+Tab は `ESC [ Z`、Ctrl+Backspace は BS(0x08)です。Alt だけの矢印は、従来どおり ESC を前に付けて送ります。Alt+F4 はウィンドウを閉じます。
-- **Ctrl+Space:** NUL(emacs の set-mark など)を送ります。Alt+Space はシェルへ送らず、システムメニューを開きます。
-- **全角・サロゲートペア・絵文字:** 全角は2セル幅で表示します。全角が最右列にかかるときは次の行へ送ります。全角の半分だけが上書き・消去・挿入・削除で残らないよう、もう半分も空白にします。全角専用フォントで描き、発光・拡大・スライドも2セル分の中心で動きます。入力でもサロゲートペアを扱えます。
-- **カーソル移動:** CSI `A` `B` `C` `D` `H` `f` `G` `d`
-- **消去:** CSI `J`(0〜3)、`K`(0〜2)、`X`
-- **行・文字の操作:** CSI `L` `M`(行の挿入・削除)、`@` `P`(文字の挿入・削除)
-- **スクロール:** CSI `r`(スクロール領域)、`S` `T`、`ESC M`(逆改行)
-- **色:** SGR で16色、256色(`38;5;n`)、TrueColor(`38;2;r;g;b`)、反転(`7`)、前景・背景の既定色に戻す(`39` `49`)
-- **OSC:** ウィンドウタイトルなどのOSCシーケンスは読み捨てます。
-- **プライベートシーケンス:** `?` `>` などが付いたCSIは、実行せずに無視します。例外は `CSI ? 5 h/l`(画面の反転。反転は描かず、ベルとして画面を光らせる)、`CSI ? 25 h/l`(カーソルの表示)、`CSI ? 47/1047/1048/1049 h/l`(代替画面とカーソルの保存)、`CSI ? 2004 h/l`(ブラケットペースト)、`CSI ? 1 h/l`(カーソルキーのモード)、`CSI ? 9/1000/1002/1003/1006/1007 h/l`(マウスの報告とホイール)で、これらだけ解釈します。
-- **入力:** 文字(UTF-8)、Ctrl+文字、矢印、Home/End/Delete/Insert/PageUp/PageDown、Esc、Tab、Backspace、Alt+文字、Alt+矢印を送れます。アプリがカーソルキーのアプリケーションモード(`CSI ? 1 h`)を求めたら、矢印は `ESC O A` の形で送ります。
-- **IME(on-the-spot):** 変換中の文字列を、IME の窓ではなく端末の画面の中、カーソルの位置から描きます(右端を越えたら次の行へ折り返す)。カーソルより後ろの端末の文字(同じ論理行)は、変換中の文字列のぶんだけ滑って押しのけられ、右端を越えると次の行へ回ります。変換中の文字列の全体に薄い青の背景(`kCompositionBg`)を敷き、文節ごとに細い下線を引き、文字が増えると下線が右へ伸びていきます。変換中の文節は太い下線と、範囲選択より明るい青の背景(`kCompositionTargetBg`)にし、別の文節へ移るときは背景と太い下線が滑って移ります。変換中の文節の太い下線は、全体がゆっくり(1.2秒の周期で)明滅します。読みを打っている間(変換前)は、細い下線を少し光らせ(明るさ 1.6 倍)、その上を、ときどき光(最大 6 倍)が左から右へ走ります。読みを打っている間のカーソルは、変換中の文字列の中の位置に、文字の後ろの背景として出ます(加算で重ねると白い文字が読めなくなるため)。変換中(文節を選んでいる間)はカーソルを出しません。変換中に打った文字からは、入力と同じ花火を出します(変換で文字列が入れ替わるときは出さない)。確定した文字列はシェルへ送り、シェルが送り返してきた文字が、ふつうの出現として波と花火つきで現れます(送り返されてくるまでの一瞬は、確定した文字列を描き続ける。0.2秒で打ち切り)。候補の窓は変換中の文節の下へ出します。変換中の文字列は端末の真実に入れず、描画の上に重ねる層(`ime.h` の `CompositionView`)として持ちます。
-- **IME のオン・オフ:** IME で文字を作るモード(ひらがななど)の間は、カーソルを暖かい色(`kImeCursorColor`)にします。半角英数のモードや IME がオフのときは、ふだんの色です。
-- **スクロールバッファ:** 主画面の全体のスクロールで上から押し出された行を、最大 10000 行残します(範囲を区切ったスクロールと代替画面では残しません)。マウスホイール(1段で3行)か Shift+PageUp / PageDown(1ページ)でさかのぼって見られ、戻る行は上から滑り込み、去る行は下へ流れます(画面全体のスクロールとして表示側へ伝えるので、出入りの効果は端末のスクロールと同じです)。さかのぼっている間に出力が来ても、見ている位置は動きません。キーを押すか貼り付けると、いまの画面へ戻ります。さかのぼっている間は、右端に見ている位置のつまみを出します。リサイズで上から捨てる行もスクロールバッファへ送ります。`CSI 3 J` はスクロールバッファだけを消します(xterm と同じ)。
-- **マウスホイールの3つのモード:**
-  1. アプリがマウスの報告を求めている(`CSI ? 1000/1002/1003 h`。SGR 形式 `CSI ? 1006 h` にも対応)とき: ホイールをボタン 64/65 として報告します(emacs の `xterm-mouse-mode` など)。
-  2. 代替画面で、ホイールを矢印キーにするモード(`CSI ? 1007 h/l`。mintty と同じく既定で有効)のとき: 1段で上下の矢印キーを3回送ります(less、man など)。
-  3. それ以外: スクロールバッファをさかのぼります。
-  Shift を押しながら回すと、いつでも 3 になります。クリックやドラッグは報告せず、範囲選択に使います。
-- **端末のリセット:** `ESC c`(RIS)と、設定画面の「端末のリセット」で、画面・スクロールバッファ・色・モードを初期状態に戻します。設定画面からのリセットでは、ConPTY の大きさを一度変えて戻し、画面全体を送り直させます。
-- **設定画面:** システムメニュー(タイトルバーの右クリック、Alt+Space)の「設定」で開きます。開いたまま端末を使って効果を確かめられます。変えた値はすぐに反映しますが、`%APPDATA%\ahrt\settings.ini` に保存するのは「保存」を押したときだけです(押さずに閉じると、その起動の間だけ有効。旧名 vtterm のときの `%APPDATA%\vtterm\settings.ini` があれば、初回に写して引き継ぐ)。保存していない変更があると、題名に出し、「保存」を押せるようにします。「起動したときの大きさ」で、起動したときの桁数・行数を決めます(「いまの大きさ」で、いまのウィンドウの桁数・行数を入れる)。
-  - フォント: 半角フォント(等幅のフォントの一覧)、全角フォント(日本語の入ったフォントの一覧)、文字の高さ(10〜48px、既定 18px)、行間(0〜16px、既定 4px)。変えるとその場で描き直し、桁数・行数はそのままでウィンドウの大きさを変えます(最大化中や、画面に収まらないときは桁数・行数のほうが変わる)。セルの幅は半角フォントの送り幅、高さは文字の高さ + 行間です。既定(Consolas 18px、行間 4px)で 8×22px のセルになります
-  - 花火の白い玉の明るさ(0〜400%)。生まれた直後の玉の明るさ(HDR の倍率)は 1.2 × 設定/400% で、そこから火花のふつうの明るさ(1.8)へ移る。既定の 100% で 0.3(最初の版の 1/16)、0% なら暗い所から光り始める。花火だけに効き、カーソルの軌跡の火花は最初の版の明るさのまま
-  - レンズフレアの強さ(0〜400%。既定 100% が最初の版と同じ強さ)
-  - カーソルの明るさ(50〜400%。100% を超えるとブルームで光る)
-  - 目の慣れ(0〜400%、既定 100%、0% で無効)。花火やベルのように明るく光る効果が出ている間、画面全体を暗くします(自動露出)。光っている量が多いほど暗くなり(最も暗くて 20%)、一瞬で暗くなって、0.2 秒ほどで戻ります
-  - 目の慣れ(暗い時に明るく。0〜400%、既定 100%、0% で無効)。画面全体が暗いとき(文字が少ない、暗い色の文字が多い)は、背景の黒はそのままで文字を明るくします(100% で最大 1.3 倍)。文字を打つたびに揺れないよう、ゆっくり(時定数 1 秒)変わります
-  - アニメーションの速さ(20〜300%)
-  - ゆっくりにするキー(右 Ctrl / 左 Ctrl / なし)と、押している間の速さ(10〜100%、既定 20%)。押した瞬間にいきなり遅くなり、離した瞬間にいきなり戻ります(ゲームのスローモーションと同じ)。
-  - どのキーでも、押している間はゆっくり(1/2 の速さ。既定は切)。ゆっくりにするキーと重なったら、遅いほうを使う
-  - Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ。既定は切)。コマンドの出力の出だしをゆっくり見せる
-  - つまみは、明るさが 25% 刻み、速さが 10% 刻みで、値は刻みの倍数に吸い付きます(100% に戻しやすい)。矢印キーで1刻み、PageUp/PageDown で4刻み動きます。
-
-## できていないこと
-
-- 完全なxterm互換ではありません。マウスのクリック・ドラッグの報告、カーソル形状の変更などは未実装で、無視します(マウスモードではホイールだけを報告します)。
-- 太字、下線、斜体などの装飾は未対応です。SGR の `1` `4` は無視します。
-- 結合文字(濁点の合成、絵文字のZWJ連結など)は未対応で、読み捨てます。
-- 曖昧幅の文字(○ ● ─ など)は半角として扱います。CygwinのロケールやConPTYの判定と食い違うと列がずれるので、その場合は `unicode.h` の `kAmbiguousWide` と表を調整します。
-- フォントに無い字は、DirectWrite が別のフォントで代わりに描きます。絵文字は白黒です(記号のフォント `Segoe UI Symbol` の絵文字を使うため。カラーの絵文字にするには、記号のフォントを `Segoe UI Emoji` に替えます)。
-- 高 DPI には対応していません(Direct2D の DPI を 96 に固定しています)。
-- 文字のアンチエイリアスはグレースケールです(HDR の描画先では ClearType を使えないため)。
-- HDR は内部の計算だけで、表示は普通の画面(SDR)です。HDR モニターへの高輝度の出力はしていません。
-- IMEの候補の窓は、IME標準の窓を変換中の文節の下へ出します(端末の中には描きません)。
-- リサイズ時に、DPIの変更(モニタ間の移動)には追従しません。セルの大きさは固定です。
-- 出現の分類は、約16msごとの更新(`Tick`)1回ぶんで新しく出た文字を数えるだけの簡易なものです。1文字の入力でも、同じ更新で別の行も変わると(emacs のモードラインの更新など)2行以上の扱いになります。行の途中への挿入・削除では、ConPTY が行の残りを書き直して送ってきます。同じ更新の中で同じ行から消えた同じ文字(同じ色)があれば、それが移ったものとみなして滑らせるので、挿入・削除した文字だけが出現します(`config.rewriteAsMove`)。これは新しく書かれた文字が2行以下のとき(`config.rewriteMaxRows`)だけ行い、1つの行では全部が同じだけずれた文字だけを対応づけます。大量の出力では、同じ文字どうしが横へ飛び交わないように行いません。
-- 同じ文字の並び(`echoooo` の `oooo` など)の中で挿入・削除すると、並びの中のセルは同じ文字のままなので ID が変わらず、ConPTY は並びの右端の1文字だけを書き足し・消去します。そこで、カーソルがその並びの中にあるときは、同じ文字どうしで表示の状態を入れ替え、出現・消去をカーソルの位置で起こし、並びの残りを滑らせます(`config.runEditAtCursor`)。
-- 同じ文字の並びの外で挿入・削除して並びごとずれるとき(`AAAAAB` の前に空白を入れるなど)も、書き直されるのは並びの端の1文字だけです。書き直しを移動として扱うとき、ずれた先に残った同じ文字が続いていれば、それをたどります。並びの向こう端で消えた同じ文字が見つかれば、並び全体がずれたとみなし、表示の状態を順に受け渡して滑らせます(端の文字が新しく打った文字として光らないように)。
-- 範囲選択は見えている範囲だけです(スクロールバッファをさかのぼって見ている間は、見えている行を選べます。選択中に見る位置を動かすと選択は解除します)。
-- 範囲選択は端末側だけの機能です。アプリへのマウスのクリックの通知は未対応で、emacs などはマウスのクリックでは操作できません。
-- 選択は、文字を入力するか右クリックすると解除されます。出力で画面が動いても、選択はセルの位置に残ります。
-- 大きな貼り付けは、書き込み中に画面の操作が止まることがあります(同期で書き込むため)。
-- 書き直しからのスクロールの推定は、前後で重なる行が無いと働きません(行の中身がまったく入れ替わるページ送り)。そのときは、これまでどおり消えて出現します。また、空いた側から滑り込む行は「2行以上の出現」の効果(白い閃光、花火)もつきます。ページ送りで見えてきた古い中身にも閃光がつくのは、調整の余地があります。
-- セルの背景色は静的に描くため、背景色付きの文字(反転表示など)は、文字だけが背景の上を滑ります。
-- 起動するシェルを変えても、すでに動いているシェルはそのままです(次に起動したときから)。
-- 画面全体を毎回描き直しています。文字は1つずつ DirectWrite のレイアウトで描いており、HDR(浮動小数の描画先)にしてからは1文字あたり約 3.6µs かかります。大量の出力で消えていく文字が重なったとき(約12800文字)は約 46ms で、そのあいだは 20fps くらいに落ちます。ブルームなどの後処理と表示は 1ms 未満です。重くなったら、文字をグリフ番号にしてまとめて描く(``DrawGlyphRun``)、消えていく文字の数に上限を設ける、などで軽くします。`AHRT_ANIMLOG` の記録の ``draw`` / ``endDraw`` / ``glyphs`` で測れます。
-
-## 設計
-
-### 全体の流れ
+## Under the hood
 
 ```text
-bash ─(ConPTY)→ ReaderProc(別スレッド)
-                    │ PostMessage(WM_TERMINAL_DATA)
-                    ▼
-        FeedUtf8 → VtParser → TerminalScreen(真実)
-                                   │
-   メッセージループ(スワップチェーンの「次のフレームを描いてよい」の合図を待つ。約16msごと)
-                                   │
-                              Frame → VisualTerminal::Tick  (表示状態の更新)
-                                   │
-                              Renderer::Draw: Direct2D で HDR(FP16)に描く
-                                   → Direct3D 11 でブルーム・トーンマッピング → 画面
+shell ─(ConPTY)→ reader thread → VT parser → TerminalScreen   (the truth: cells, each with a glyph ID)
+                                                    │
+                          VisualTerminal::Tick      (match IDs, classify events, run effects)
+                                                    │
+               Direct2D + DirectWrite → FP16 render target → Direct3D 11 bloom, lens flare, tone mapping
 ```
 
-- 描くもの(画面の内容の変化、アニメーション、描き直し)が無いときは、メッセージだけを待ち、CPU を使いません。
-- 溜めるフレームは1枚(`SetMaximumFrameLatency(1)`)なので、入力から画面までの遅れは増えません。以前のタイマー(実際には約32msごと)より、更新の間隔は短くなりました。
-- 窓をドラッグで動かす・大きさを変えている間は Windows 自身のループが回るので、`WM_PAINT` で直接描きます。そのときも、描く前に必ずスワップチェーンの合図を待ちます。待たずに画面に出すと合図の数がずれて増え、その後ずっと、フレームが画面の更新を待たずに先へ溜まって、入力から表示までが遅れます(リサイズを繰り返すと重くなった不具合)。`AHRT_ANIMLOG` の記録で `dt` が 1tick 未満のフレームが続いていたら、この状態です。
+The terminal state and the visual state are kept strictly apart: effects change only how glyphs are drawn,
+never what the terminal contains. Rendering is paced by the swap chain, and nothing is drawn while
+nothing changes.
 
-- **`PseudoConsole`:** ConPTYとbashの起動・入出力・終了待ちを担当します。出力の読み取りスレッドと、bash終了を待つスレッドを持ちます。
-- **`VtParser`:** 状態機械で、エスケープシーケンスを解釈して `TerminalScreen` を操作します。状態は Ground、Escape、Csi、Osc、OscEscape です。
-- **`TerminalScreen`:** 端末の真実です。セルの格子(主画面と代替画面の2枚)、カーソル、スクロール領域、現在の色、桁数・行数を持ちます。アニメーションの状態は持ちません。
-- **`VisualTerminal`:** 表示上の状態だけを持ちます。グリフごとの座標と、付与されたアニメーション種別とその経過時間です。
-- **`Renderer`:** Direct2D と DirectWrite で HDR に描き、Direct3D 11 でブルームをかけて表示します(`renderer.h` / `renderer.cpp`)。`VisualTerminal::CollectGlyphs` が並べた「描く文字の一覧」と、真実のセルの背景・選択・カーソルを描きます。アニメーションの計算はしません。
-  - **HDR:** Direct2D は浮動小数(FP16)のテクスチャに描くので、色は 1.0 を超えてよいです。文字や火花の明るさの倍率(`GlyphLook::intensity`、`ParticleDraw::intensity`)で 1.0 を超える明るさを出します。加算合成の火花は、重なるほど 1.0 を超えて明るくなります。
-  - **ブルーム:** 明るい部分(`bloomThreshold` = 1.0 前後から上。`bloomKnee` の幅でなめらかに)だけを取り出して 1/2 に縮小し、さらに 1/64 まで6段縮小を重ね、テント状のフィルタで拡大しながら1段ずつ足し戻して、元の絵に `bloomIntensity` 倍で足します。シェーダーは HLSL をソースに埋め込み、起動時に `D3DCompile` でコンパイルします。
-  - **レンズフレア:** 明るい部分を、画面の中心を挟んだ反対側に5つの「ゴースト」として映し(ゴーストごとに色味を変える)、中心を囲む「ハロー」の輪と、RGB を少しずつずらした色収差(虹色のふち)をつけて足します。元の絵は、1/2 の明るい部分から 4×4 画素のいちばん明るい値を取って 1/8 にしたものです(平均で縮小すると、1〜2px の火花は薄まって消えるため)。ゴーストは、映る場所が画面の端に近いほど弱くなります。調整は `flareIntensity`(0 で無効)、`flareGhostDispersal`、`flareHaloWidth`、`flareChroma` です。
-  - **トーンマッピング:** 0.8 以下はそのまま、それより明るい所は 1.0 へなめらかに近づけます。ふつうの文字(白で約 0.93)は色が変わらず、光りもしません。
-  - **表示:** フリップ方式のスワップチェーン(`DXGI_SWAP_EFFECT_FLIP_DISCARD`)に、垂直同期に合わせて出します。溜めるフレームは1枚です。
-  - 描画先が浮動小数なので、文字のアンチエイリアスは ClearType ではなくグレースケールです。
-  - 文字は、文字とフォントの種類ごとに DirectWrite のレイアウトを1回だけ作ってキャッシュします。そのとき、実際にインクが乗る範囲(`GetOverhangMetrics`)も測り、その中心を拡大の支点にします。拡大はフォントを作り直さず変換で行うので、倍率は連続で変わります。
-  - 全部の文字のベースラインを、半角フォントのベースラインにそろえます。フォントの大きさは、GDI 版と同じ行の高さ(px)になるように換算しています。
-  - フォントに無い字を DirectWrite が別のフォントで代わりに描いて、セルからはみ出すとき(半角の ★ など)は、セルの幅に収まるまで縮めます。
-  - 効果の大きさは2種類に分けています。文字の大きさに比例するもの(カーソルの削りと内側の余白、花火・カーソルの軌跡の火花の大きさ・速さ・重力、IME の下線・走る光、ベルの白い玉)は、既定のセル(8×22)で決めた px に倍率 s = セルの高さ / 22 を掛けます。線の太さや隙間は整数の px に丸めます。ウィンドウの大きさに比例するもの(ベルの光漏れ、レンズフレアのゴーストとハロー)はそのままです。
-  - 目の慣れ(自動露出): ブルームの一番小さい段(しきい値を超えて光る部分だけを縮小したもの)を GPU で 1×1 に平均し、数フレーム遅れの写しを待たずに CPU で読みます。露出は 1 / (1 + 強さ × √平均)(強さは設定 100% で 2.6、下限 0.2)を目標に、暗くなるときは一瞬で、戻るときは時定数 0.067 秒(0.2 秒でほぼ戻る)で追いかけ、トーンマッピングの前に絵全体(元の絵 + ブルーム + レンズフレア)に、既定の背景色を基準にして掛けます(背景の黒は暗くも明るくもならない)。全体が暗いときに明るくする倍率は、ブルームの縮小の段のアルファに元の絵の明るさ(背景より明るい分、1 で抑える)を入れて同じく平均し、平均が 0.04 以上なら 1 倍、0 に近いほど 1 + 強さ倍(100% で 0.3)を目標に、時定数 1 秒で追いかけます。ふつうの文字はしきい値を超えないので、文字がどれだけ多くても暗くなりません。時間はアニメーションの時間で進み、スローの間は目の慣れもゆっくりです。露出が動いている間と、測りの読み出しが追いつくまでの数フレームは描き続けます
-  - レンズフレアのゴーストは明るい部分を拡大・縮小して写したものなので、光の量は光源の面積に比例します。光源は文字の大きさに比例するので、フレアの強さを s² で割り、文字の大きさに関わらず光の量をそろえます(`Renderer::flareAreaExponent`)。
-  - 色は不透明度つきです(`GlyphLook::alpha`)。下の文字や背景と重なります。
-  - パーティクル(花火の火花)は加算合成(`D2D1_PRIMITIVE_BLEND_ADD`)で、淡く大きな光と明るい芯を重ねて描きます。加算合成には `ID2D1DeviceContext`(Windows 8 以降)を使い、取れなければふつうの重ね方で描きます。
-  - Direct2D の DPI は 96 に固定し、座標は px のままです。
+## License
 
-### 真実とVisual層の分離
-
-`TerminalScreen` の各セルは `GlyphId` を持ちます。空白は `0` で、グリフなしを表します。文字を書くと新しいIDが振られ、スクロールや挿入・削除ではセルと一緒にIDが移動します。
-
-`VisualTerminal::Tick` は、毎回格子を走査してIDごとに表示状態を対応づけます。
-
-- 初めて見るID: 新しいグリフとして生成します。発光と拡大が始まります。
-- 見たことのあるID: 目標座標だけを更新します。現在位置が目標へ滑ります。
-- 格子から消えたID: フェード状態へ移り、一定時間後に消します。
-
-これにより、行番号と列番号ではなくIDで追跡するので、スクロールや挿入で文字が自然に滑ります。端末の機能を足すときも、`TerminalScreen` の中でセルの内容とIDを正しく動かせば、アニメーションは自動で付きます。
-
-### アニメーションの計算
-
-グリフには「何が起きたか」を表す**種別**(`AnimKind`)を付与します。種別ごとの関数が、その効果が始まってからの時間 `t` を受け取り、**拡大率・オフセット位置・色**(`GlyphLook`)を返します。
-
-| 種別 | 付与する時 | 関数が返すもの |
-|---|---|---|
-| `Typed`(1文字の出現) | 1回の更新で新しく書かれた文字が1文字だけ | `AnimateTyped`: 大きく出て等倍へ戻り、そのあと虹色から元の色へ(設定は `config.typed`) |
-| `Burst`(数文字の出現) | 新しく書かれた文字が1行の中に複数 | `AnimateBurst`: 少しだけ大きく出て等倍へ戻る(設定は `config.burst`) |
-| `Bulk`(2行以上の出現) | 新しく書かれた文字が2行以上にわたる | `AnimateBulk`: 暗い所から元の色へ浮かび上がる(設定は `config.bulk`) |
-| `Reveal`(再表示) | 初めて見るIDだが、前回の更新より前に振られていたID(代替画面から戻ったときの主画面の文字など) | `AnimateReveal`: 短く浮かび上がる(設定は `config.reveal`) |
-| `Move`(移動) | 見たことのあるIDが別のセルへ移った | オフセット(開始時のずれから 0 へ指数減衰) |
-| `Vanish`(消去) | 格子から消えたID | 色(背景色へ溶ける)。終わるとグリフを捨てる |
-
-- **時間の単位:** すべて **tick(1/240秒)** です。60fps の1フレーム = 4tick、24fps の1コマ = 10tick、1秒 = 240tick。`Tick` に渡す経過時間も tick です。
-- **重ね方:** 1つのグリフで複数の種別が同時に動けます(出現しながら移動するなど)。元の色・等倍・ずれ無しから始め、`AnimKind` の順に、前の結果を次の関数の `base` として渡して重ねます。
-- **移動:** `offset = from × (1 - follow)^(t / 4)` です。移動の途中で別のセルへ移ったら、そのとき見えている位置を `from` にして `t = 0` から始め直します。
-- **消去:** 消え始めた時点で見えていた位置で止め、出現と移動はやめます。
-- **描画の抑制:** 画面内容が変わった、アニメーション中、または描き直しが要るときだけ、1フレーム描きます。`Tick` は画面内容が変わったかアニメーション中のときだけです。
-
-### アニメーションを変更するには
-
-アニメーションの変更は `animation.h` と `animation.cpp` の中で完結します。
-
-- **数値を変える:** `animation.h` の `AnimationConfig` の既定値を書き換えます(時間は tick)。
-- **ON/OFFする:** 出現と再表示は、種別ごとの設定(`typed`、`burst`、`bulk`、`reveal`)の時間を 0 にします。出現・再表示の4つの種別は、関数も設定の構造体(`TypedConfig` など)も別々で、共通の形を持ちません。種別ごとにまったく違う動きにしてかまいません。そのほかは `fadeEnabled`、`slideEnabled`、`cursorSmooth` を `false` にします。
-- **起動時にコードから変える:** `g.visual.config.typed.glowTicks = 120;` のように、`VisualTerminal::config` を書き換えます。
-- **動きを変える:** `animation.cpp` の種別ごとの関数(`AnimateTyped`、`AnimateMove`、`AnimateVanish` など)を書き換えます。入力は、その効果が始まってからの時間 `t` と、効果をかける前の見た目です。出力は見た目(`GlyphLook`)と、戻り値の「時刻 `t` でまだ続いているか」です。終わりの判断も、この関数の中で行います。
-- **種別を足す:** `AnimKind` に1つ足し、`animation.cpp` で関数(`AnimateXxx`)を1つ書いて、`kAnimations` の表に1行足します。グリフに付与するのは `StartAnim(g, AnimKind::Xxx, config)` です。関数が false を返すと、`Tick` がその種別を外します(消去なら文字を捨てます)。`t = 0` で false を返す種別は始めません。
-
-効果は「真実を変えず、表示だけを変える」ものに限ります。端末の内容(`TerminalScreen`)には触れません。
-
-### セルの更新ルール
-
-`WriteCell` は、同じ文字・同じ前景色・同じ背景色が書かれた場合は何も変えません。IDも維持するので、再発光しません。それ以外のときは新しいIDを振ります。
-
-**例外(ConPTY対策):** 全角の後続セル(右半分)へ空白を1つ書く操作は、何もしません。標準的な端末では、全角の右半分に書くとその全角が壊れますが、ConPTY は変更範囲を全角の途中から描き始めて、この空白を書くことがあります(bashの履歴で「echo あいうえお」のような、先頭の「あ」の位置が同じ行を呼び出したとき)。全角を実際に消すときは、先頭セルから空白が書かれるので、従来どおり消えます。
-
-## ファイル構成
-
-```
-README.md      この文書
-LICENSE        Apache License 2.0
-NOTICE         著作権表示
-Makefile       ビルド
-src/           ソース(C++)とリソース
-tests/         ウィンドウ無しの検証
-doc/           設計メモ・計画
-third_party/   exe に静的に入るランタイムの著作権表示
-bin/           ビルドで作られるもの(make が作る。git には入れない)
-```
-
-ソースは役割ごとに分けていますが、細かくは割っていません。`screen.h`、`vt_parser.h`、`conpty.h` はヘッダだけで完結しています(`.cpp` はありません)。
-
-**`src/`**
-
-| ファイル | 役割 |
-|---|---|
-| `common.h` | 全ファイル共通の定数(画面サイズ、色)と型(`GlyphId`、セルの大きさとフォントの `CellMetrics`) |
-| `selection.h` | 範囲選択(`Selection`)と、コピー・貼り付け用のテキスト変換(`SelectionText`、`PasteText`)。クリップボードには触れない |
-| `unicode.h` | UTF-8デコード、UTF-16/UTF-8変換、文字幅の判定(`CharWidth`) |
-| `screen.h` | `TerminalScreen`: 端末の真実(セルの格子、カーソル、スクロール領域、色、代替画面、大きさの変更) |
-| `vt_parser.h` | `VtParser`: エスケープシーケンスを解釈して画面を操作する |
-| `conpty.h` | `PseudoConsole`: ConPTYとbashの起動・入出力・終了待ち |
-| `animation.h` / `animation.cpp` | Visual層: アニメーションの設定、効果、描く文字の一覧(描画の方法は知らない) |
-| `renderer.h` / `renderer.cpp` | 描画: Direct2D と DirectWrite。文字の形とインクの中心のキャッシュ |
-| `main.cpp` | ウィンドウ、キー入力、マウスホイール、IME のメッセージ、全体の組み立て |
-| `ime.h` | IME の変換中の文字列(`CompositionView`)と、その並べ方(`LayoutComposition`) |
-| `settings.h` | 設定の値(`AppSettings`)と保存・読み込み(`%APPDATA%\ahrt\settings.ini`) |
-| `settings_dialog.h` / `settings_dialog.cpp` | 設定画面(モードレス。リソースを使わずコントロールをコードで並べる) |
-| `ahrt.rc` / `ahrt.manifest` | マニフェストの埋め込み(設定画面のコントロールを今の見た目にする) |
-
-**`tests/`**
-
-| ファイル | 役割 |
-|---|---|
-| `screen_test.cpp` | 論理テスト(`make test` で実行) |
-| `replay.cpp` | 記録の再生(`make replay` でビルド) |
-
-**`doc/`**
-
-| ファイル | 役割 |
-|---|---|
-| `WinEditor_V3_Plan.md` | エディタ時代の設計・実装計画(アニメーション設計の出典) |
-| `INVENTIONS.md` | 発明メモ(非公開)。特許になりうる工夫を、日付・問題・解き方・先行技術の候補とともに記録する |
-| `FullWidth_Plan.md` | 全角(2セル幅)対応の方針。段階1〜5は実装済み。結合文字の合成は「後回し」のまま |
-
-**その他:** `Makefile` はビルド(`make`)、起動(`make run`)、テスト(`make test`)、再生ツール(`make replay`)。作ったものはすべて `bin/` に置きます。どれも静的リンクなので、MinGW の DLL が無くても動きます。
-
-## 不具合の調べ方(記録と再生)
-
-表示が崩れたときは、ConPTYから受け取った生バイトを記録して、ウィンドウ無しで画面に流し込めます。
-
-```bash
-# 1. 記録しながら起動し、崩れる操作をして閉じる(記録は追記される)
-AHRT_TRACE=trace.bin ./bin/ahrt.exe
-
-# 2. 記録を再生して画面を表示する(一度 make replay でビルドする)
-make replay
-./bin/replay.exe trace.bin                 # 最後まで流した画面
-./bin/replay.exe trace.bin $'\x1b[2J' 12   # 指定文字列の最後の出現位置まで流して12行表示
-./bin/replay.exe trace.bin "" 32 t         # シーケンスごとにカーソル位置を表示
-```
-
-アニメーションの分類を調べるときは、`AHRT_ANIMLOG=anim.log ./bin/ahrt.exe` で起動します。更新(`Tick`)ごとに、届いた出力の回数とバイト数、新しく書かれた文字の数と行数、選ばれた出現の種別、書き直しを移動とみなした数、移動・消去・再表示の数を1行ずつ追記します。
-
-記録は小さなファイルなので、直した不具合のものは `tests/traces/` に残しておくと、あとから回帰テストにできます
-(`screen_test.cpp` で読み込んで流し込み、セルの内容を確認します)。
-
-## ConPTYの癖と、これまでに見つけた不具合
-
-ConPTY は、bash の出力をそのまま流しません。画面の差分を、独自のシーケンスで書き直して送ってきます。
-そのため、bash 単体では起きない動きに合わせる必要があります。次の3つは、実際に不具合になりました。
-
-| 現象 | ConPTY の動き | 対処 |
-|---|---|---|
-| emacs の行番号が消える | 位置指定(`CUP`)のあと、**LF だけ(CRなし)**で1行下げ、同じ列に続きを書く | LF は列を変えず、1行下げるだけにした。自動折り返しだけが行頭へ戻る |
-| bash の履歴で先頭の「あ」が消える | 変更範囲を**全角の右半分(後続セル)から**描き始め、空白を1つ書く | 後続セルへの空白は何もしない(「セルの更新ルール」を参照) |
-| emacs でカーソルがちらつく | 更新の途中で、`?25l`(カーソル非表示)を挟みながら、カーソルをモードラインなどへ一瞬動かす | 非表示の間は目標を動かさず、約40ms同じ位置に留まってから更新する |
-
-新しいアプリで表示が崩れたら、まず `AHRT_TRACE` で記録して、上の3つに似た動きがないか調べるのが近道です。
-
-## 環境の制約・既知の問題
-
-- **Cygwin の bash は、𠮷 や絵文字を2文字として数えます。** Cygwin の `wchar_t` が16ビットで、U+10000 以上の文字がサロゲートペア(2単位)になるためです。端末は2セルの1文字として正しく表示しますが、bash の行編集では、← で文字の途中にカーソルが入り、そこへ入力すると文字化けします。端末側では直せません。表示とコピーだけが使えます。
-- **自動入力での取りこぼし(未解決)。** ウィンドウへ `WM_CHAR` を8ms間隔で連続投入するテストで、文字が欠けることがありました。ConPTY が返したエコーの時点で欠けており、表示の不具合ではありません。全角対応の前後で比べる試験は、実行の途中で止まって未完です。手で打つ限りは起きていません。再現したら、`AHRT_TRACE` の記録を取って調べます。
-- **GUIの見た目は、自動では検証していません。** 論理(画面の内容、選択、コピー、貼り付けの変換)は `tests/` で検証しますが、アニメーションの見た目、フォント、IMEの窓の位置などは、実機で確認します。アニメーションのテストは、見た目の値(拡大率、色、時間)を確かめません。見た目は手で調整していくので、値を確かめると調整のたびに壊れるからです。代わりに、種別ごとの関数の約束(終わったら効果をかける前の見た目のまま、10秒以内に終わる、終わったら戻らない、値が壊れない)と、文字がどの種別で・どの更新で現れたか(`VisualGlyph::born`、`bornTick`)、移動・消去が起きたかを確かめます。
-
-## 今後の候補
-
-- 結合文字の合成表示(濁点、絵文字のZWJ連結)
-- 高 DPI 対応(フォントの大きさの設定と同じ倍率の仕組みを使える)
-- マウスのクリック・ドラッグの報告(いまはホイールだけ)
-- 貼り付けの非同期化
-- 太字・下線の描画
-- 単語単位の発光、コマンド完了時の行発光
-
-## ライセンス
-
-[Apache License 2.0](LICENSE) です。著作権表示は [`NOTICE`](NOTICE) にあります。ソースの各ファイルの先頭には `SPDX-License-Identifier: Apache-2.0` を入れています。
-
-`ahrt.exe` は `-static` でビルドするので、MinGW-w64 のランタイム、winpthreads、GCC のランタイムが exe に入ります。exe を配るときは、それらの著作権表示も一緒に配る必要があります。表示の原文と一覧は [`third_party/`](third_party/README.md) にあり、`make dist` で exe と一緒に `bin/dist/` へまとめられます。別のツールチェーンでビルドしたときは、`third_party/` の表示をそのツールチェーンのものに合わせてください。
+[Apache License 2.0](LICENSE). Binary distributions include the MinGW-w64 runtime, winpthreads and the GCC
+runtime; their notices are in [`third_party/`](third_party/README.md).
