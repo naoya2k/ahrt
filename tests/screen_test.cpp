@@ -315,6 +315,86 @@ int main() {
         CHECK(t.At(3, 2).ch == U'Q' && bornOf(3, 2) == AnimKind::Typed);
     }
 
+    Test("色の付け直し: 同じセルの同じ文字が色だけ変わったら出現ではない。打ち終えたキーワードだけ光る");
+    {
+        Term t;
+        VisualTerminal v;
+        auto glyph = [&](int x, int y) { return v.Find(t.At(x, y).id); };
+        auto bornNow = [&](int x, int y, AnimKind k) {
+            const VisualGlyph* g = glyph(x, y);
+            return g && g->born == k && g->bornTick == v.TickCount();
+        };
+        t.Feed("int x;\r\nin");
+        v.Tick(t.screen, 4);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        // シンタックスハイライト: 「int」をキーワードの色で書き直す(ID は新しくなる)
+        GlyphId before = t.At(0, 0).id;
+        t.Feed("\x1b[1;1H\x1b[34mint\x1b[0m");
+        CHECK(t.At(0, 0).id != before);
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 3 && v.stats.written == 0 && v.stats.fireworks == 0);
+        CHECK(v.stats.appear == AnimKind::Recolor);
+        CHECK(bornNow(0, 0, AnimKind::Recolor) && bornNow(2, 0, AnimKind::Recolor));
+        CHECK(glyph(0, 0)->Anim(AnimKind::Recolor).active && !glyph(0, 0)->Anim(AnimKind::Burst).active);
+        CHECK(!glyph(0, 0)->Anim(AnimKind::Move).active);    // その場で色が変わるだけ
+        CHECK(v.Find(before) == nullptr);                    // 古い文字は消えずに引き継がれた(フェードしない)
+        CHECK(v.stats.vanished == 0);
+        // 波のように左から: 右の文字ほど遅く始まる
+        CHECK(glyph(0, 0)->Anim(AnimKind::Recolor).t > glyph(2, 0)->Anim(AnimKind::Recolor).t);
+
+        // 背景色だけの変化(現在行の強調など): 効果なし
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[1;5H\x1b[44mx;\x1b[0m");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.restyled == 2 && v.stats.recolored == 0 && v.stats.written == 0 && v.stats.fireworks == 0);
+        CHECK(!bornNow(4, 0, AnimKind::Recolor) && !glyph(4, 0)->Anim(AnimKind::Recolor).active);
+
+        // 「in」に「t」を打ったら「int」がキーワードの色になった: i と n は色の付け直し、t だけがキー入力
+        t.Feed("\x1b[2;1H\x1b[34mint\x1b[0m");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 2 && v.stats.written == 1);
+        CHECK(bornNow(0, 1, AnimKind::Recolor) && bornNow(1, 1, AnimKind::Recolor) && bornNow(2, 1, AnimKind::Typed));
+        CHECK(v.stats.fireworks == 1);                       // キー入力の花火だけ
+
+        // キーワードの後に1文字(空白)はさんでも、打ち終えたキーワードとして光る
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[3;1Hreturn");
+        v.Tick(t.screen, 4);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[3;1H\x1b[35mreturn\x1b[0m ");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 6 && v.stats.keywords == 6 && bornNow(0, 2, AnimKind::Recolor));
+
+        // キーワードでない単語の色の付け直し(関数名など): 色だけ変わり、効果はつけない
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[1;5H\x1b[33mx\x1b[0m");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 1 && v.stats.keywords == 0 && v.stats.written == 0);
+        CHECK(!bornNow(4, 0, AnimKind::Recolor) && !glyph(4, 0)->Anim(AnimKind::Recolor).active);
+        CHECK(glyph(4, 0)->fg != glyph(5, 0)->fg);              // 色は新しい色になっている
+
+        // キーワードでも、カーソルから離れた所の色の付け直し(構文が崩れて戻ったなど): 効果なし
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[1;1H\x1b[32mint\x1b[0m\x1b[5;10H");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 3 && v.stats.keywords == 0 && !glyph(0, 0)->Anim(AnimKind::Recolor).active);
+
+        // 表のカーソルの行の強調(csvi など): 行全体の色が変わる。カーソルの左にキーワードがあっても光らない
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[4;1Habc if def");
+        v.Tick(t.screen, 4);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[4;1H\x1b[36mabc if def\x1b[0m\x1b[4;7H");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 8 && v.stats.keywords == 0 && !glyph(4, 3)->Anim(AnimKind::Recolor).active);
+
+        // 別の文字に書き換わったら、ふつうの出現
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        t.Feed("\x1b[1;1Hfoo");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.recolored == 0 && v.stats.written == 3 && bornNow(0, 0, AnimKind::Burst));
+    }
+
     Test("花火: 1文字の入力でだけ文字の中心から出て、いつか消え、アニメーションが止まる");
     {
         Term t;
@@ -872,7 +952,7 @@ int main() {
         CHECK(settled);
     }
 
-    Test("絵文字の花火: 数文字の出現では全部の絵文字から、2行以上の出現では上の行から6個まで");
+    Test("絵文字の花火: 数文字の出現では全部の絵文字から、2行以上の出現では下の行から6個まで");
     {
         Term t;
         VisualTerminal v;
@@ -884,22 +964,25 @@ int main() {
         for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);  // 花火を消し終える
         CHECK(v.ParticleCount() == 0);
 
-        // 2行以上: 1行目に w が32個、2行目と3行目に絵文字が10個ずつ
+        // 2行以上: 1行目と2行目に絵文字が10個ずつ、3行目に w が32個、4行目にプロンプト(カーソルの行)
         std::string row;
         for(int i = 0; i < 10; ++i) row += straw;
-        t.Feed("\r\n" + std::string(32, 'w') + "\r\n" + row + "\r\n" + row);
+        t.Feed("\r\n" + row + "\r\n" + row + "\r\n" + std::string(32, 'w') + "\r\n$ ");
         v.Tick(t.screen, 0);
         CHECK(v.stats.appear == AnimKind::Bulk);
         CHECK(v.stats.fireworks == 2 + 6);                  // w の行の両端と、絵文字6個
         std::vector<ParticleDraw> all;
         v.CollectParticles(all);
-        int row2 = 0, row3 = 0;
+        int row1 = 0, row2 = 0, row3 = 0, row4 = 0;
         for(const ParticleDraw& p : all) {
             int r = (int)(p.y / kCellHeight);
+            if(r == 1) ++row1;
             if(r == 2) ++row2;
             if(r == 3) ++row3;
+            if(r == 4) ++row4;
         }
-        CHECK(row2 > 0 && row3 == 0);                       // 上の行の絵文字から選ぶ
+        CHECK(row2 > 0 && row1 == 0);                       // 下の行の絵文字から選ぶ
+        CHECK(row3 > 0 && row4 == 0);                       // 両端の花火は w の行から(プロンプトの行は外す)
     }
 
     Test("ベル: BEL と画面を光らせる要求(CSI ? 5 h/l)で鳴り、画面がしばらく光って止まる");

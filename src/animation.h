@@ -6,6 +6,7 @@
 // 仕組み:
 //   グリフには「何が起きたか」を表すアニメーションの種別(AnimKind: 出現・再表示・移動・消去)を付与する。
 //   出現は、1回の更新で出た量(1文字/1行の数文字/2行以上)で種別を分ける。
+//   同じセルの同じ文字が色だけ変えて書き直されたもの(シンタックスハイライト)は、出現ではなく色の付け直し。
 //   種別ごとの関数が、その効果が始まってからの時間 t を受け取り、
 //   拡大率・オフセット位置・色・不透明度(GlyphLook)を返す。
 //   描画の方法(Direct2D)は知らない。描くものの一覧(CollectGlyphs)を renderer.cpp へ渡す。
@@ -45,13 +46,22 @@ struct TypedConfig {
     float glowHueSpeed = 5.0f;      // 色相の回転速度(度/tick)
 };
 
-// 1行の数文字の出現(補完、行の書き換えなど): 少しだけ大きく出て等倍へ戻る。光らない
+// 1行の数文字の出現(補完、行の書き換えなど): 白く短く光って元の色へ戻る
 struct BurstConfig {
-    float popTicks = 48.0f;         // 等倍へ戻るまで(200ms)
-    float popScale = 0.25f;         // 最大の拡大(0.25 = 1.25倍)
-    // 書かれてから効果(拡大と花火)が始まるまでの間(125ms)。その間はふつうの文字のまま見え、
+    float flashTicks = 60.0f;       // 光が引くまで(250ms)
+    float flashIntensity = 2.0f;    // 出た瞬間の明るさの上乗せ(HDR。2 なら 3倍)
+    // 書かれてから効果(光と花火)が始まるまでの間(125ms)。その間はふつうの文字のまま見え、
     // ひと呼吸おいてから左の文字から順に弾ける
     float startDelayTicks = 30.0f;
+};
+
+// 色の付け直し(シンタックスハイライトなど。同じセルの同じ文字が、色だけ変えて書き直された)のうち、
+// カーソルの左で打ち終えたキーワードに色が付いたもの: 虹色に光り、新しい色へ落ち着く。
+// 行の左から右へ波のように時間差で始める。それ以外の色の付け直しは、色だけ変えて効果はつけない
+struct RecolorConfig {
+    float holdTicks = 120.0f;       // 虹色のままの時間(500ms)
+    float fadeTicks = 80.0f;        // そのあと新しい色へ戻るまで(333ms)
+    float hueSpeed = 3.0f;          // 色相の回転速度(度/tick)
 };
 
 // 2行以上の出現(コマンドの出力など): 拡大も発光もせず、暗い所から浮かび上がる
@@ -76,6 +86,10 @@ struct AnimationConfig {
     TypedConfig typed;
     BurstConfig burst;
     BulkConfig bulk;
+    // 色の付け直し: 新しく書かれた文字のうち、同じ更新で同じセルから同じ文字が消えたもの。
+    // 出現の量の分類からは外す(色だけ変わった文字は、新しく出た文字ではない)。
+    // 効果をつけるのは、カーソルの左で打ち終えたキーワード(keywords.h)に色が付いたときだけ
+    RecolorConfig recolor;
     // 再表示: 前からあった文字が、また見えるようになった
     RevealConfig reveal;
 
@@ -116,6 +130,7 @@ struct AnimationConfig {
 enum class AnimKind {
     Typed,    // 出現: 1文字だけ書かれた(キー入力)
     Burst,    // 出現: 1行の中で数文字が書かれた
+    Recolor,  // 色の付け直し: 打ち終えたキーワードに、シンタックスハイライトの色が付いた
     Bulk,     // 出現: 2行以上にわたって書かれた
     Reveal,   // 再表示: 前からあった文字がまた見えるようになった(代替画面からの復帰)
     Move,     // 文字が別のセルへ移った(スクロール・挿入・削除)
@@ -184,6 +199,9 @@ bool AnimateGlyph(AnimKind kind, float t, const AnimState& state,
 
 // 1回の更新で新しく出た文字の数と行数(と、その行が続いているか)から、出現の種別を決める
 AnimKind ClassifyAppear(int newGlyphs, int newRows, bool rowsContiguous = true);
+
+// 種別の名前("typed" など。Count は "-")。記録用
+const char* AnimKindName(AnimKind kind);
 
 // パーティクル(花火の火花など)。生まれた位置・初速と、生まれてからの時間 t だけを持ち、
 // 位置・大きさ・色・不透明度は t から求める(文字の効果と同じく、時間の関数)
@@ -351,7 +369,10 @@ public:
 
     // 直前の Tick で起きたことの集計。調査用(AHRT_ANIMLOG で記録できる)
     struct TickStats {
-        int written = 0;        // 新しく書かれた文字(移動とみなしたものを除く)
+        int written = 0;        // 新しく書かれた文字(移動・色の付け直しとみなしたものを除く)
+        int recolored = 0;      // 色の付け直し(前景色が変わった)とみなした数
+        int keywords = 0;       // そのうち、打ち終えたキーワードとして虹色に光らせた数
+        int restyled = 0;       // 前景色は同じで書き直された(背景色などだけの変化)とみなした数
         int writtenRows = 0;    // その行数
         int rewrittenMoves = 0; // 書き直しを移動とみなした数
         int revealed = 0;       // 再表示

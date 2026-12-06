@@ -31,17 +31,16 @@ void App::Start() {
 void App::LogTick(float dt) {
     FILE* log = AnimLog();
     if(!log) return;
-    static const char* names[] = {"typed", "burst", "bulk", "reveal", "move", "vanish", "-"};
     const auto& s = visual.stats;
     if(packetsSinceTick_ == 0 && s.written == 0 && s.moved == 0 && s.vanished == 0 && s.revealed == 0 &&
-       s.scrolledOut == 0)
+       s.scrolledOut == 0 && s.recolored == 0 && s.restyled == 0)
         return;
     double nowMs = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
     DisplayStats d = display->Stats();
     // draw / glyphs は直前に描いたフレームのもの(垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s recolor=%d keyword=%d restyle=%d | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f\n",
         nowMs, dt, packetsSinceTick_, bytesSinceTick_,
-        s.written, s.writtenRows, names[(int)s.appear], s.rewrittenMoves, s.runShifts, s.moved,
+        s.written, s.writtenRows, AnimKindName(s.appear), s.recolored, s.keywords, s.restyled, s.rewrittenMoves, s.runShifts, s.moved,
         s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
         s.scrolledOut, s.scrolledIn,
         s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,

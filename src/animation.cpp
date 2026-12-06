@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "animation.h"
+#include "keywords.h"
 #include <algorithm>
+#include <cctype>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -67,28 +69,27 @@ static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
     return true;
 }
 
-// 1行の数文字の出現(補完、行の書き換えなど): 少しだけ大きく出て等倍へ戻る。光らない
+// 1行の数文字の出現(補完、行の書き換えなど): 白く短く光って元の色へ戻る
 static bool AnimateBurst(float t, const AnimState&, const AnimationConfig& c,
                          const GlyphLook& base, GlyphLook& out) {
     const BurstConfig& p = c.burst;
     out = base;
-    // if (t >= 120) return false;
-	// if (t <= 40) {
-	// 	out.color = Rgb(255,255,255);
-	// 	out.scale = 1.0f + (40 - t) / 80;
-	// } else {
-   // 	out.color = Lerp(out.color, Rgb(255,255,255), 1.0f - (t - 40) / 80.0f);
-	// }
-    if (t >= 200) return false;
-	//	if (t <= 40) {
-	//		out.color = Rgb(255,255,255);
-	//		out.intensity = 1.0f + 4.0f * (1.0f - t / 40.0f);   // HDR: 出た瞬間は 5倍で光り、1倍へ
-	//	} else if (t <= 120) {
-	//	} else {
-	float k = (t < 120) ? 1.0f : (1.0f - (t - 120) / 80.0f);
-	out.color = Lerp(out.color, Rainbow(t * 3.0f, 1.0f), k);
-	out.intensity = 1.0f + 1.0f * k;   // HDR: 虹色の間も少し光る
-	//	}
+    if(t >= p.flashTicks) return false;
+    float k = 1.0f - t / p.flashTicks;
+    out.color = Lerp(out.color, Rgb(255, 255, 255), k);
+    out.intensity = 1.0f + p.flashIntensity * k;   // HDR: 出た瞬間がいちばん明るい
+    return true;
+}
+
+// 色の付け直し(シンタックスハイライトなど): 虹色に光り、しばらくして新しい色へ戻る
+static bool AnimateRecolor(float t, const AnimState&, const AnimationConfig& c,
+                           const GlyphLook& base, GlyphLook& out) {
+    const RecolorConfig& p = c.recolor;
+    out = base;
+    if(t >= p.holdTicks + p.fadeTicks) return false;
+    float k = (t < p.holdTicks) ? 1.0f : 1.0f - (t - p.holdTicks) / p.fadeTicks;
+    out.color = Lerp(out.color, Rainbow(t * p.hueSpeed, 1.0f), k);
+    out.intensity = 1.0f + 1.0f * k;   // HDR: 虹色の間は少し光る
     return true;
 }
 
@@ -161,11 +162,17 @@ static bool AnimateVanish(float t, const AnimState&, const AnimationConfig& c,
 static const Animation kAnimations[kAnimKindCount] = {
     {"typed",  AnimateTyped},
     {"burst",  AnimateBurst},
+    {"recolor", AnimateRecolor},
     {"bulk",   AnimateBulk},
     {"reveal", AnimateReveal},
     {"move",   AnimateMove},
     {"vanish", AnimateVanish},
 };
+
+const char* AnimKindName(AnimKind kind) {
+    int k = (int)kind;
+    return (k >= 0 && k < kAnimKindCount) ? kAnimations[k].name : "-";
+}
 
 // t がマイナスのあいだは「まだ始まっていない」: 効果なし(out は base のまま)で、続いている扱い。
 // 時間差で始める効果(1行の数文字の出現で、左の文字から順に始めるなど)に使う。
@@ -827,6 +834,151 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         }
     }
 
+    // 色の付け直し: 新しく書かれた文字のうち、同じ更新で同じセルから同じ文字(同じ幅)が消えたもの。
+    // 端末は色が違えば同じ文字でも新しい ID を振るので、emacs の font-lock のようなシンタックス
+    // ハイライトは「新しく書かれた文字」に見える。これを出現の量の分類から外し、消えた文字の表示の状態を
+    // 引き継ぐ(進行中の効果も続く)。
+    //   * 前景色が変わった → 色の付け直し(虹色)。「in」まで打って「t」を打ち、「int」がキーワードの色に
+    //     なったときは、i と n が色の付け直しで、t だけが新しい文字(キー入力)になる
+    //   * 前景色は同じ(背景色だけ変わった: 現在行の強調、対応する括弧の強調、選択など) → 効果なし
+    std::vector<GlyphId> recolored;
+    if(!written.empty()) {
+        auto cellKey = [](int row, int col) { return ((uint64_t)(uint32_t)row << 32) | (uint32_t)col; };
+        std::unordered_map<uint64_t, GlyphId> vanishedAt;   // この更新で消えた文字(セルごと)
+        for(auto& kv : glyphs_) {
+            const VisualGlyph& g = kv.second;
+            if(g.seen || g.Dying()) continue;
+            vanishedAt[cellKey((int)std::lround(g.y / cell_.height), (int)std::lround(g.x / cell_.width))] = kv.first;
+        }
+        if(!vanishedAt.empty()) {
+            std::vector<GlyphId> remaining;
+            std::unordered_set<int> rowsLeft;
+            for(GlyphId id : written) {
+                const VisualGlyph& g = glyphs_[id];
+                int row = (int)std::lround(g.y / cell_.height);
+                auto vt = vanishedAt.find(cellKey(row, (int)std::lround(g.x / cell_.width)));
+                if(vt != vanishedAt.end()) {
+                    const VisualGlyph& old = glyphs_[vt->second];
+                    if(old.ch == g.ch && old.cells == g.cells) {
+                        VisualGlyph next = old;
+                        next.fg = g.fg;
+                        next.x = g.x;
+                        next.y = g.y;
+                        next.seen = true;
+                        bool recolor = old.fg != g.fg;
+                        glyphs_.erase(vt->second);
+                        vanishedAt.erase(vt);
+                        glyphs_[id] = next;
+                        if(recolor) {
+                            recolored.push_back(id);
+                            ++stats.recolored;
+                        } else {
+                            ++stats.restyled;
+                        }
+                        continue;
+                    }
+                }
+                remaining.push_back(id);
+                rowsLeft.insert(row);
+            }
+            written.swap(remaining);
+            writtenRows = (int)rowsLeft.size();
+        }
+    }
+
+    // 色の付け直しのうち、虹色に光らせるのは「いま打ち終えたキーワードに色が付いた」ときだけ。
+    // 色が変わることは、構文が一時的に崩れて戻るとき(閉じていない引用符など)や、表のカーソルの行を
+    // 強調するとき(csvi など)にも起きる。それらは色だけ変えて、効果はつけない。次を全部満たすときだけ光らせる:
+    //   * カーソルのすぐ左(または、その左に1文字はさんだ所。キーワードの後に空白や括弧を打ったとき)で
+    //     終わる単語(英数字と _)の全部の文字が、この更新で色が付け直されたか新しく書かれた
+    //   * その単語がキーワードの一覧(keywords.h)にある
+    //   * この更新で色が付け直された文字が、その単語の外にはほとんど無い(kRecolorOutsideMax まで)
+    // 「in」まで打って「t」を打ち、「int」がキーワードの色になったときは、i と n が虹色に光り、
+    // t はキー入力として出現する
+    std::vector<GlyphId> rainbow;
+    if(!recolored.empty() && screen.ViewOffset() == 0) {
+        const int kRecolorOutsideMax = 2;
+        int cy = screen.CursorY(), cx = screen.CursorX();
+        std::unordered_set<GlyphId> recolorSet(recolored.begin(), recolored.end());
+        std::unordered_set<GlyphId> writtenSet(written.begin(), written.end());
+        auto wordChar = [&](int x) {
+            if(x < 0 || x >= screen.Columns()) return false;
+            const TerminalCell& c = screen.CellAt(x, cy);
+            return c.id != 0 && c.width == 1 && c.ch < 128 && (std::isalnum((int)c.ch) || c.ch == U'_');
+        };
+        int e = cx - 1;
+        if(!wordChar(e)) --e;
+        if(wordChar(e)) {
+            int s = e;
+            while(wordChar(s - 1)) --s;
+            std::string word;
+            bool allChanged = true;
+            int inWord = 0;
+            for(int x = s; x <= e; ++x) {
+                const TerminalCell& c = screen.CellAt(x, cy);
+                word += (char)c.ch;
+                if(recolorSet.count(c.id)) ++inWord;
+                else if(!writtenSet.count(c.id)) allChanged = false;
+            }
+            int outside = (int)recolored.size() - inWord;
+            if(allChanged && inWord > 0 && outside <= kRecolorOutsideMax && IsKeyword(word)) {
+                for(int x = s; x <= e; ++x) {
+                    GlyphId id = screen.CellAt(x, cy).id;
+                    if(recolorSet.count(id)) rainbow.push_back(id);
+                }
+            }
+        }
+    }
+    stats.keywords = (int)rainbow.size();
+
+    // 行の左から右へ波のように時間差で始める(1行の数文字の出現と、色の付け直し)。
+    //   * 波が行を流れ切る時間は、文字数 n の平方根に比例する: T = 12√n tick
+    //     (4文字で約0.1秒、25文字で0.25秒、100文字で0.5秒)。長い行でも間延びしない
+    //   * 左から k 番目(0 から)の文字は t = -(start + T·k/n) から始まる(全角も1文字と数える)
+    //   * fire を渡すと、花火を出す文字を選ぶ: 左端の文字と、そこからおよそ 12tick(1/20秒)おきの文字と、
+    //     右端の文字。2発目を出す時刻は 1〜12tick のランダムにして、同じ文字列を続けて出しても
+    //     花火が毎回同じ所から出ないようにする
+    std::unordered_map<GlyphId, float> delays;
+    auto sweepRows = [&](const std::vector<GlyphId>& ids, float start, std::unordered_set<GlyphId>* fire) {
+        std::vector<std::pair<std::pair<int, float>, GlyphId>> order;   // ((行, x), id)
+        for(GlyphId id : ids) {
+            const VisualGlyph& g = glyphs_[id];
+            order.push_back({{(int)std::lround(g.y / cell_.height), g.x}, id});
+        }
+        std::sort(order.begin(), order.end());
+        const float kSweepPerSqrt = 12.0f;      // T = 12√n
+        const float kFireInterval = 12.0f;      // 花火の間隔(1/20秒 = 60fpsの3フレーム)
+        for(size_t begin = 0; begin < order.size();) {
+            size_t end = begin;
+            while(end < order.size() && order[end].first.first == order[begin].first.first) ++end;
+            int n = (int)(end - begin);
+            float sweep = kSweepPerSqrt * std::sqrt((float)n);
+            float nextFire = fire ? 1.0f + (float)(int)(Random() * 12.0f) : 0.0f;   // 2発目: 1〜12tick
+            for(int k = 0; k < n; ++k) {
+                GlyphId id = order[begin + k].second;
+                float along = sweep * k / n;           // 波の中での時刻
+                delays[id] = start + along;
+                if(!fire) continue;
+                if(k == 0 || k == n - 1) {
+                    fire->insert(id);                  // 左端と右端
+                } else if(along >= nextFire) {
+                    fire->insert(id);                  // 次の発火の時刻を過ぎて最初に始まる文字
+                    while(nextFire <= along) nextFire += kFireInterval;
+                }
+            }
+            begin = end;
+        }
+    };
+    // キーワードの色の付け直し: 波のように始める。花火は出さない(キー入力の花火と重なるため)
+    sweepRows(rainbow, 0.0f, nullptr);
+    for(GlyphId id : rainbow) {
+        VisualGlyph& g = glyphs_[id];
+        g.Anim(AnimKind::Recolor) = AnimState{};
+        StartAnim(g, AnimKind::Recolor, config, 0, 0, delays[id]);
+        g.born = AnimKind::Recolor;
+        g.bornTick = tickCount_;
+    }
+
     // 新しく書かれた文字の量で、出現の種別を決める(1文字 / 1行の数文字 / 2行以上)。
     // 行が続いているか(いちばん上からいちばん下までの行が全部ある)も見る
     bool rowsContiguous = true;
@@ -842,44 +994,10 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         rowsContiguous = (int)rows.size() == bottom - top + 1;
     }
     AnimKind appear = ClassifyAppear((int)written.size(), writtenRows, rowsContiguous);
-    // 1行の数文字の出現(Burst)は、左の文字から順に遅らせて始める(波が左から右へ流れる)。
-    //   * 波が行を流れ切る時間は、文字数 n の平方根に比例する: T = 12√n tick
-    //     (4文字で約0.1秒、25文字で0.25秒、100文字で0.5秒)。長い行でも間延びしない
-    //   * 左から k 番目(0 から)の文字は t = -T·k/n から始まる(全角も1文字と数える)
-    //   * 花火は全部の文字からではなく、左端の文字と、そこからおよそ 12tick(1/20秒)おきの文字と、
-    //     右端の文字からだけ出す(burstFire)。2発目を出す時刻は 1〜12tick のランダムにして、
-    //     同じ文字列を続けて出しても花火が毎回同じ所から出ないようにする
-    std::unordered_map<GlyphId, float> delays;
+    // 1行の数文字の出現(Burst)は、ひと呼吸おいてから、左の文字から順に遅らせて始める(sweepRows)。
+    // 花火は全部の文字からではなく、選んだ文字(burstFire)からだけ出す
     std::unordered_set<GlyphId> burstFire;
-    if(appear == AnimKind::Burst) {
-        std::vector<std::pair<std::pair<int, float>, GlyphId>> order;   // ((行, x), id)
-        for(GlyphId id : written) {
-            const VisualGlyph& g = glyphs_[id];
-            order.push_back({{(int)std::lround(g.y / cell_.height), g.x}, id});
-        }
-        std::sort(order.begin(), order.end());
-        const float kSweepPerSqrt = 12.0f;      // T = 12√n
-        const float kFireInterval = 12.0f;      // 花火の間隔(1/20秒 = 60fpsの3フレーム)
-        for(size_t begin = 0; begin < order.size();) {
-            size_t end = begin;
-            while(end < order.size() && order[end].first.first == order[begin].first.first) ++end;
-            int n = (int)(end - begin);
-            float sweep = kSweepPerSqrt * std::sqrt((float)n);
-            float nextFire = 1.0f + (float)(int)(Random() * 12.0f);   // 2発目: 1〜12tick
-            for(int k = 0; k < n; ++k) {
-                GlyphId id = order[begin + k].second;
-                float along = sweep * k / n;           // 波の中での時刻
-                delays[id] = config.burst.startDelayTicks + along;   // ひと呼吸おいてから始める
-                if(k == 0 || k == n - 1) {
-                    burstFire.insert(id);              // 左端と右端
-                } else if(along >= nextFire) {
-                    burstFire.insert(id);              // 次の発火の時刻を過ぎて最初に始まる文字
-                    while(nextFire <= along) nextFire += kFireInterval;
-                }
-            }
-            begin = end;
-        }
-    }
+    if(appear == AnimKind::Burst) sweepRows(written, config.burst.startDelayTicks, &burstFire);
     for(GlyphId id : written) {
         VisualGlyph& g = glyphs_[id];
         auto d = delays.find(id);
@@ -924,6 +1042,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     stats.written = (int)written.size();
     stats.writtenRows = writtenRows;
     if(!written.empty()) stats.appear = appear;
+    else if(!rainbow.empty()) stats.appear = AnimKind::Recolor;
 
     // 同じ文字の並びの中での挿入・削除を、カーソルの位置で起きたように見せる
     if(config.runEditAtCursor && screen.ViewOffset() == 0) {   // さかのぼって見ている間は、カーソルの行がずれている
@@ -935,16 +1054,22 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //   * 1文字の出現(キー入力): その文字の中心から
     //   * 1行の数文字の出現: 3フレームおきの文字と右端の文字から。時間差で始まる文字は、すぐには出さず、
     //     その文字の効果が始まる(t が 0 になる)ときに出す。行の左から順に発火していく
-    //   * 2行以上の出現: 最初に出た行(いちばん上の行)の、左端と右端の文字から。
-    //     (コマンドの出力と次のプロンプトが同じ更新で届いても、出力の行の両端から出る)
+    //   * 2行以上の出現: カーソルのある行を除いて、いちばん下の行の、左端と右端の文字から。
+    //     出力は上から順に届き、最後に書かれるのは下の行で、目もカーソルのある下のほうを見ている。
+    //     カーソルの行は、たいてい次のプロンプト(コマンドの出力と同じ更新で届くことが多い)なので外す。
+    //     カーソルの行にしか書かれていなければ、その行から
     //   * カラーの絵文字: 1行の数文字の出現では、全部の絵文字から(間引くと、光る絵文字なのに火花が
-    //     出ないものが混ざり、絵文字の色の火花だと気づきにくい)。2行以上の出現では、上の行から順に
-    //     kBulkEmojiFires 個まで(絵文字だらけの出力が流れても、花火だらけにならないように)
+    //     出ないものが混ざり、絵文字の色の火花だと気づきにくい)。2行以上の出現では、下の行から順に
+    //     (同じ行は左から)kBulkEmojiFires 個まで(絵文字だらけの出力が流れても、花火だらけにならないように)
     const size_t kBulkEmojiFires = 6;
     std::vector<VisualGlyph*> bulkEmoji;
     VisualGlyph* left = nullptr;
     VisualGlyph* right = nullptr;
     auto rowOf = [this](const VisualGlyph& g) { return (int)std::lround(g.y / cell_.height); };
+    // 2行以上の出現で花火を出す行の順位: カーソルの行でない行が先、その中では下の行ほど先
+    // (さかのぼって見ている間は、カーソルの行は見ている分だけ下にずれる。画面の外なら、どの行とも合わない)
+    int promptRow = screen.CursorY() + screen.ViewOffset();
+    auto fireRank = [&](const VisualGlyph& g) { int r = rowOf(g); return (r != promptRow ? 100000 : 0) + r; };
     auto fire = [&](VisualGlyph& g) {
         const AnimState& s = g.Anim(g.born);
         if(s.active && s.t < 0.0f) g.fireAtStart = true;   // 効果が始まるときに出す
@@ -961,7 +1086,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             if(burstFire.count(kv.first) || (g.cells == 2 && IsColorEmoji(g.ch))) fire(g);
         } else if(g.born == AnimKind::Bulk) {
             if(g.cells == 2 && IsColorEmoji(g.ch)) bulkEmoji.push_back(&g);
-            if(!left || rowOf(g) < rowOf(*left)) {   // もっと上の行: その行で数え直す
+            if(!left || fireRank(g) > fireRank(*left)) {   // もっと順位の高い行: その行で数え直す
                 left = right = &g;
             } else if(rowOf(g) == rowOf(*left)) {
                 if(g.x < left->x) left = &g;
@@ -972,7 +1097,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     if(left) fire(*left);
     if(right && right != left) fire(*right);
     std::sort(bulkEmoji.begin(), bulkEmoji.end(), [&](const VisualGlyph* a, const VisualGlyph* b) {
-        return rowOf(*a) != rowOf(*b) ? rowOf(*a) < rowOf(*b) : a->x < b->x;
+        // 両端の花火と同じ順位(カーソルの行は後回し、下の行から)。同じ行は左から
+        return rowOf(*a) != rowOf(*b) ? fireRank(*a) > fireRank(*b) : a->x < b->x;
     });
     for(size_t i = 0; i < bulkEmoji.size() && i < kBulkEmojiFires; ++i)
         if(bulkEmoji[i] != left && bulkEmoji[i] != right) fire(*bulkEmoji[i]);
