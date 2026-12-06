@@ -5,6 +5,7 @@
 #   make test     画面の論理テスト(bin/screen_test.exe)をビルドして実行し、中核が windows.h を読んでいないか確かめる
 #   make replay   記録の再生ツール(bin/replay.exe)をビルドする
 #   make dist     配布用に、exe とライセンス・著作権表示を bin/dist/ にまとめる
+#   make zip      bin/dist/ を、Release に添付する zip(bin/ahrt-<版>-win-x64.zip)にする
 #   make clean    作ったもの(bin/)を消す
 #
 # ソースは src/(OS に依らない中核)と src/win32/(Windows の層)、テストは tests/、作ったものはすべて bin/ に置く。
@@ -28,7 +29,7 @@ TEST     := $(BIN)/screen_test.exe
 REPLAY   := $(BIN)/replay.exe
 RES      := $(BIN)/ahrt.res.o
 
-.PHONY: all run test check-core replay dist clean
+.PHONY: all run test check-core replay dist zip clean
 
 all: $(APP)
 
@@ -94,6 +95,17 @@ dist: $(APP)
 	mkdir -p $(DIST)/third_party
 	cp $(APP) LICENSE NOTICE $(DIST)/
 	cp third_party/README.md third_party/COPYING.* $(DIST)/third_party/
+
+# GitHub の Release に添付する zip: bin/ahrt-<版>-win-x64.zip(中は ahrt-<版>/ のフォルダ1つ)。Cygwin の zip を使う
+VERSION  := $(shell sed -n 's/^\#define AHRT_VERSION_\(MAJOR\|MINOR\|PATCH\) *//p' $(SRC)/version.h | paste -sd.)
+ZIPDIR   := ahrt-$(VERSION)
+ZIP      := $(BIN)/$(ZIPDIR)-win-x64.zip
+zip: dist
+	rm -rf $(BIN)/$(ZIPDIR) $(ZIP)
+	cp -r $(DIST) $(BIN)/$(ZIPDIR)
+	cd $(BIN) && zip -qrX $(notdir $(ZIP)) $(ZIPDIR)
+	rm -rf $(BIN)/$(ZIPDIR)
+	@echo "$(ZIP)"
 
 clean:
 	rm -rf $(BIN)
