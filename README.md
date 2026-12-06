@@ -1,4 +1,4 @@
-# AHRT
+# AHRT HDR Terminal Emulator
 
 English | [日本語](README.ja.md)
 
