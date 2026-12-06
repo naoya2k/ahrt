@@ -3,8 +3,13 @@
 #include "win32.h"
 #include "../settings.h"
 
+extern const wchar_t* const kCygwinBash =LR"(C:\cygwin64\bin\bash.exe --login -i)";
+
+// Cygwin の bash があれば bash、無ければ PowerShell(どの Windows にもある)。
+// ダウンロードして試す人の多くは Cygwin を入れていないので、何もしなくても起動できるようにする
 const wchar_t* AppSettings::DefaultShell() {
-    return LR"(C:\cygwin64\bin\bash.exe --login -i)";
+    if(GetFileAttributesW(LR"(C:\cygwin64\bin\bash.exe)") != INVALID_FILE_ATTRIBUTES) return kCygwinBash;
+    return L"powershell.exe -NoLogo";
 }
 
 // 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)

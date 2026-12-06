@@ -113,6 +113,21 @@ Speed, brightness, flare strength, exposure, fonts and the startup size are all 
 Not there yet: bold/underline/italic, combining characters, mouse click reporting, high DPI.
 See the [Japanese README](README.ja.md) for the full list and the design notes.
 
+## Download and run
+
+1. Download `ahrt-<version>-win-x64.zip` from [Releases](https://github.com/naoya2k/ahrt/releases)
+   and extract it anywhere. Nothing needs to be installed; settings go to `%APPDATA%\ahrt\settings.ini`.
+2. Run `ahrt.exe`. The exe is not code-signed, so Windows SmartScreen may say "Windows protected your PC":
+   click **More info** → **Run anyway**.
+3. It starts Cygwin's bash (`C:\cygwin64\bin\bash.exe --login -i`) if Cygwin is installed, and
+   PowerShell otherwise. PowerShell works fine, but the animations shine most with Unix-style terminal
+   programs — emacs, less, top, rogue and other games — so Cygwin or WSL is worth a try.
+   To choose another shell (`pwsh.exe`, `cmd.exe`, `wsl.exe`, …), open the settings window
+   (Alt+Space → 設定, the last item; the UI is in Japanese for now), pick it and press Save,
+   or pass it on the command line: `ahrt.exe wsl.exe ~`.
+
+Requires Windows 10 1809 or later (64-bit) and a GPU with Direct3D 11.
+
 ## Build and run
 
 Requires Windows 10 1809 or later (ConPTY), and Cygwin's `make` with MinGW-w64
@@ -125,8 +140,8 @@ make test     # run the screen logic tests
 make dist     # put the exe, license and third-party notices into bin/dist/
 ```
 
-The default shell is `C:\cygwin64\bin\bash.exe --login -i`. Change it in the settings window, or pass a
-command line: `bin/ahrt.exe pwsh.exe -NoLogo`.
+The default shell is `C:\cygwin64\bin\bash.exe --login -i` if it exists, otherwise `powershell.exe -NoLogo`.
+Change it in the settings window, or pass a command line: `bin/ahrt.exe pwsh.exe -NoLogo`.
 
 The executable is statically linked, so it needs no MinGW DLLs.
 

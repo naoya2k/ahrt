@@ -3,6 +3,9 @@
 #pragma once
 #include "win32.h"   // windows.h の前に _WIN32_WINNT を決める
 #include "../settings.h"
+
+// Cygwin の bash(既定のシェルと、設定画面のシェルの候補に使う。settings_store.cpp)
+extern const wchar_t* const kCygwinBash;
 #include <functional>
 
 struct SettingsDialogHooks {

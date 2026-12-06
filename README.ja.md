@@ -47,6 +47,14 @@ IME の変換中の文字列は、端末の中のカーソルの位置に描き�
 
 <p align="center"><img src="doc/images/ime.gif" alt="IME の変換中の文字列を端末の中に描く" width="640"></p>
 
+## ダウンロードして使う
+
+1. [Releases](https://github.com/naoya2k/ahrt/releases) から `ahrt-<版>-win-x64.zip` をダウンロードし、好きな場所に展開します。インストールは要りません。設定は `%APPDATA%\ahrt\settings.ini` に保存します。
+2. `ahrt.exe` を起動します。exe にコード署名をしていないので、Windows SmartScreen が「Windows によって PC が保護されました」と出すことがあります。そのときは「詳細情報」→「実行」を押します。
+3. Cygwin が入っていれば Cygwin の bash(`C:\cygwin64\bin\bash.exe --login -i`)、無ければ PowerShell で起動します。PowerShell でも動きますが、アニメーションが映えるのは emacs、less、top、rogue などのゲームといった Unix 系の端末アプリなので、Cygwin か WSL があるとより楽しめます。別のシェル(`pwsh.exe`、`cmd.exe`、`wsl.exe` など)にするには、設定画面(Alt+Space →「設定」)の「起動するシェル」で選んで保存するか、引数で指定します(例: `ahrt.exe wsl.exe ~`)。
+
+必要環境は Windows 10 1809 以降(64ビット)と、Direct3D 11 が動く GPU です。
+
 ## ビルドと実行
 
 Cygwin の `make` と MinGW-w64(`x86_64-w64-mingw32-g++`、C++20)が必要です。
@@ -60,7 +68,7 @@ make dist     # 配布用に、exe とライセンス・著作権表示を bin/d
 make clean    # 作ったもの(bin/)を消す
 ```
 
-- 起動するシェルの既定は `C:\cygwin64\bin\bash.exe --login -i` です。設定画面の「起動するシェル」で変えられます(一覧に Cygwin bash、`pwsh.exe`、`powershell.exe`、`cmd.exe`、`wsl.exe` があり、自由に書くこともできる。次に起動したときから使う)。起動時の引数でも指定できます(`bin/ahrt.exe powershell.exe -NoLogo`。設定より優先し、保存はしない)。実行ファイルは PATH からも探し、作業フォルダは `%USERPROFILE%` です。設定のシェルが起動できなかったときは、知らせたうえで次回から既定に戻します。
+- 起動するシェルの既定は、`C:\cygwin64\bin\bash.exe` があれば `C:\cygwin64\bin\bash.exe --login -i`、無ければ `powershell.exe -NoLogo` です(設定に保存したシェルが無いとき、起動のたびに確かめる)。設定画面の「起動するシェル」で変えられます(一覧に Cygwin bash、`pwsh.exe`、`powershell.exe`、`cmd.exe`、`wsl.exe` があり、自由に書くこともできる。次に起動したときから使う)。起動時の引数でも指定できます(`bin/ahrt.exe powershell.exe -NoLogo`。設定より優先し、保存はしない)。実行ファイルは PATH からも探し、作業フォルダは `%USERPROFILE%` です。設定のシェルが起動できなかったときは、知らせたうえで次回から既定に戻します。
 - PowerShell も動きます。ConPTY はどのシェルの出力も同じ形のシーケンスに直して送ってくるので、bash と同じ解釈で描けます(Windows PowerShell 5.1 で、色付けされた入力行、色の出力、折り返し、日本語、行の編集を確かめた)。ConPTY が送ってくる `CSI ? 9001 h`(キー入力を Win32 の形で送ってほしいという要求)と `CSI ? 1004 h`(フォーカスの通知)は無視し、キーはふつうの VT の形で送ります。
 - 必要環境は Windows 10 1809 以降(ConPTY)です。
 - Cygwin bashなど、他のプロセスから起動しても動作します。

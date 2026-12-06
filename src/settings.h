@@ -31,7 +31,7 @@ struct AppSettings {
 
     bool operator==(const AppSettings&) const = default;
 
-    // 既定のシェル(OS の層が決める。Windows: Cygwin の bash)
+    // 既定のシェル(OS の層が決める。Windows: Cygwin の bash があれば bash、無ければ PowerShell)
     static const wchar_t* DefaultShell();
 
     static constexpr float kAnyKeySpeed = 0.5f;
