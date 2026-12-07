@@ -124,7 +124,8 @@ public:
         brightenStrength = look.brightenStrength;
         toneBrightness = look.toneBrightness;
     }
-    // 画面の明るさ(トーンマッピングの前に、背景色を基準にかける倍率。DisplayLook::toneBrightness)
+    // 画面の明るさ(光そのものの強さ。背景色を基準に、ブルームの元を取り出す前にかける倍率。
+    // 明るくすると、ふつうの文字もしきい値を超えてにじむ。DisplayLook::toneBrightness)
     float toneBrightness = 1.0f;
     DisplayStats Stats() const override {
         DisplayStats s;
@@ -208,7 +209,12 @@ private:
     ID3D11RenderTargetView* backBuffer_ = nullptr;
     RenderTexture scene_;                       // HDR の絵(FP16)
     static constexpr int kBloomLevels = 6;
-    RenderTexture bloom_[kBloomLevels];         // 1/2, 1/4, ... に縮小した明るい部分
+    RenderTexture bloom_[kBloomLevels];         // 1/2, 1/4, ... に縮小した明るい部分(光の強さをかけた絵から)
+    // 光の強さをかける前の絵から取り出した明るい部分(露出の測りとレンズフレアの元)。
+    // 画面の明るさが 1 のときは使わず、bloom_ をそのまま使う
+    RenderTexture effect_[kBloomLevels];
+    RenderTexture* effectChain_ = bloom_;       // このフレームで測りとレンズフレアに使う段
+    float passLightScale_ = -1.0f;              // 後処理の1回の描画で使う光の強さ(負なら toneBrightness)
     RenderTexture flareSource_;                 // レンズフレアの元(1/8。明るさの山を残した縮小)
     RenderTexture flare_;                       // レンズフレア(1/4 の大きさ)
     ID3D11VertexShader* fullscreenVs_ = nullptr;

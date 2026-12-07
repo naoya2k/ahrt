@@ -449,6 +449,21 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         int k = std::abs(r.delta);
         return r.delta < 0 ? (row > r.bottom - k && row <= r.bottom) : (row >= r.top && row < r.top + k);
     };
+    // この更新で消えた文字(seen でない文字)の、スクロールした後の行。消えた文字の y はスクロールの前の
+    // 位置のまま(スクロールで動かすのは、まだ見えている文字だけ)なので、同じセルに書かれた文字と
+    // 比べるには、スクロールの分をずらす必要がある。押し出されて範囲の外へ出た文字(下で流れ去らせる)と、
+    // 推定したスクロールの範囲の文字(滑ってきた行が中身を引き継ぐので、下で捨てる)は、どのセルにも
+    // いないので kNoRow を返す。これを見ないと、less のページ送りで、前のページと同じ文字が同じセルに
+    // 来た所(od の「00」、アドレスの変わらない桁)だけが、押し出された文字の状態を引き継いで滑らない
+    constexpr int kNoRow = INT_MIN;
+    auto rowAfterScroll = [&](int row) {
+        for(const ScrollRegion& r : scrollRegions) {
+            if(r.delta == 0 || row < r.top || row > r.bottom) continue;
+            if(r.inferred || inLeavingBand(r, row)) return kNoRow;
+            return row + r.delta;
+        }
+        return row;
+    };
 
     // 書き直しからスクロールを推定する(emacs のページ送りなど。ConPTY はスクロールの命令ではなく、
     // 行ごとに変わった所だけを書き直して送ってくる)。
@@ -711,7 +726,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         std::unordered_map<int, std::vector<GlyphId>> vanishedByRow;
         for(auto& kv : glyphs_) {
             const VisualGlyph& g = kv.second;
-            if(!g.seen && !g.Dying()) vanishedByRow[rowOf(g)].push_back(kv.first);
+            if(g.seen || g.Dying()) continue;
+            int row = rowAfterScroll(rowOf(g));
+            if(row != kNoRow) vanishedByRow[row].push_back(kv.first);
         }
         if(!vanishedByRow.empty()) {
             // 書き直されずに残った文字の場所(行, 列)。同じ文字の並びのずれを、たどるのに使う
@@ -859,15 +876,33 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         for(auto& kv : glyphs_) {
             const VisualGlyph& g = kv.second;
             if(g.seen || g.Dying()) continue;
-            vanishedAt[cellKey((int)std::lround(g.y / cell_.height), (int)std::lround(g.x / cell_.width))] = kv.first;
+            int row = rowAfterScroll((int)std::lround(g.y / cell_.height));
+            if(row == kNoRow) continue;
+            vanishedAt[cellKey(row, (int)std::lround(g.x / cell_.width))] = kv.first;
         }
         if(!vanishedAt.empty()) {
+            // 行ごとに、書かれた文字のうち同じセルの同じ文字が消えたものを数える。色の付け直し
+            // (font-lock、表のカーソルの行)なら、その行で書かれた文字の大半が当てはまる。
+            // 半分以下なら、画面を消して描き直した(emacs の C-l は端末では画面を消してから描き直す)
+            // ときなどの偶然の一致なので、その行では色の付け直しとみなさない。みなすと、偶然同じ文字が
+            // 同じセルに来た所だけが、元の文字を引き継いで止まり、まわりの新しい文字だけが出現する
+            std::unordered_map<int, int> writtenInRow, matchedInRow;
+            for(GlyphId id : written) {
+                const VisualGlyph& g = glyphs_[id];
+                int row = (int)std::lround(g.y / cell_.height);
+                ++writtenInRow[row];
+                auto vt = vanishedAt.find(cellKey(row, (int)std::lround(g.x / cell_.width)));
+                if(vt == vanishedAt.end()) continue;
+                const VisualGlyph& old = glyphs_[vt->second];
+                if(old.ch == g.ch && old.cells == g.cells) ++matchedInRow[row];
+            }
             std::vector<GlyphId> remaining;
             std::unordered_set<int> rowsLeft;
             for(GlyphId id : written) {
                 const VisualGlyph& g = glyphs_[id];
                 int row = (int)std::lround(g.y / cell_.height);
-                auto vt = vanishedAt.find(cellKey(row, (int)std::lround(g.x / cell_.width)));
+                auto vt = matchedInRow[row] * 2 > writtenInRow[row]
+                    ? vanishedAt.find(cellKey(row, (int)std::lround(g.x / cell_.width))) : vanishedAt.end();
                 if(vt != vanishedAt.end()) {
                     const VisualGlyph& old = glyphs_[vt->second];
                     if(old.ch == g.ch && old.cells == g.cells) {
@@ -1358,14 +1393,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 
     // 影のカーソル: 落ち着き待ちの間も、いまのカーソル位置(候補)に薄いカーソルを出して追わせる。
     // 矢印キーの押しっぱなしのように動き続けると、本物のカーソルは落ち着かず止まって見えるため。
-    // ConPTY が更新の途中で一瞬だけ置く位置(1回の更新だけ)には出さない。
-    // 2回以上続けて落ち着いた位置から離れていたら出し、落ち着いたら薄れて消える
+    // 落ち着いた位置から離れたら、待たずにすぐ出し、落ち着いたら薄れて消える。
+    // 影はアニメーションしない(滑らせず、毎フレーム、そのときカーソルが実際に居るセルに出す)ので、
+    // 一瞬しか居ない位置(emacs がモードラインの行番号を書きに行く間など)でも、そのまま出してよい
     bool away = cursorShown && (candCol_ != targetCol_ || candRow_ != targetRow_);
-    awayUpdates_ = away ? awayUpdates_ + 1 : 0;
-    // 影のカーソルは滑らせず、カーソルが実際に居るセルに跳ぶ(途中の位置に出すと、
-    // emacs がモードラインを書きに行ったときなど、どこでもない行の間に影が見えてしまう)
-    const float ghostOpacity = 0.55f;
-    if(awayUpdates_ >= 2) {
+    const float ghostOpacity = 1.0f;   // 描き方(枠は本物と同じ明るさ、中は暗く)は描画の層が決める
+    if(away) {
         ghostAlpha_ = ghostOpacity;
         ghostX_ = (float)(candCol_ * cell_.width);
         ghostY_ = (float)(candRow_ * cell_.height);
@@ -1374,6 +1407,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         ghostAlpha_ = std::max(0.0f, ghostAlpha_ - ghostOpacity * dt / 24.0f);   // 24tick(100ms)で消える
     }
     if(ghostAlpha_ > 0.0f) animating = true;
+    stats.cursorVisible = cursorShown;
+    stats.candCol = candCol_;
+    stats.candRow = candRow_;
+    stats.targetCol = targetCol_;
+    stats.targetRow = targetRow_;
+    stats.ghostAlpha = ghostAlpha_;
 
     return animating;
 }

@@ -388,6 +388,10 @@ public:
         int fireworks = 0;      // 花火を出した数(入力と消去の両方)
         int fireworksSuppressed = 0;   // 同じ所で続けて出そうとして、出さなかった数
         int vanishFireworks = 0;// そのうち消去の花火(0 か 1)
+        // カーソル(調査用): 端末のカーソルが見えているか、候補(いまの位置)、目標(落ち着いた位置)、影の濃さ
+        bool cursorVisible = false;
+        int candCol = 0, candRow = 0, targetCol = 0, targetRow = 0;
+        float ghostAlpha = 0;
         int trailSparks = 0;    // カーソルの軌跡に撒いた火花の数
         int bells = 0;          // この更新で鳴ったベルの数
         int scrolledOut = 0;    // スクロールで範囲の外へ流れ去り始めた文字の数
@@ -439,7 +443,6 @@ private:
     float bellCursorX_ = 0, bellCursorY_ = 0;   // 鳴ったときのカーソルの位置(px)
     LeakBlob leakBlobs_[2];             // 光漏れの光(鳴ったときに決める)
     float leakDrift_[2][2] = {};        // 光漏れが終わりまでに流れる量(px)
-    int awayUpdates_ = 0;               // カーソルが落ち着いた位置から離れている更新の回数
     float ghostAlpha_ = 0;              // 影のカーソルの不透明度
     float ghostX_ = 0, ghostY_ = 0;     // 影のカーソルの描く位置(px)
     uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる

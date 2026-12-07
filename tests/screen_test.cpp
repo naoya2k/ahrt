@@ -231,6 +231,57 @@ int main() {
         }
     }
 
+    Test("ページ送り: 前のページと同じ文字が同じセルに来ても、押し出された文字を引き継がず滑り込む");
+    {
+        // od -tx1z | less のページ送り: 行の多くが「00」で、アドレスも上の桁は変わらない。
+        // 押し出された文字(y はスクロールの前のまま)を、同じセルの色の付け直しとして引き継ぐと、
+        // そこだけ滑らずに止まって見える
+        Term t;
+        VisualTerminal v;
+        auto line = [](int i) {
+            char b[64];
+            snprintf(b, sizeof b, "%07o 00 00 %02x 00", i * 16, i & 0xff);
+            return std::string(b);
+        };
+        for(int i = 0; i < kRows; ++i) t.Feed((i ? "\r\n" : "") + line(i));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        for(int i = kRows; i < kRows * 2 - 1; ++i) t.Feed("\r\n" + line(i));   // 1ページ(kRows-1 行)送る
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.scrollDelta == -(kRows - 1));
+        CHECK(v.stats.restyled == 0 && v.stats.recolored == 0);
+        int still = 0;
+        for(int row = 1; row < kRows; ++row)
+            for(int col : {0, 1, 8, 9, 14, 15}) {   // アドレスの上の桁と「00」
+                const VisualGlyph* g = v.Find(t.At(col, row).id);
+                if(!g || !g->Anim(AnimKind::Move).active || !g->clipped) ++still;
+            }
+        CHECK(still == 0);
+    }
+
+    Test("画面を消して描き直す(emacs の C-l): 偶然同じセルに来た同じ文字だけが止まらない");
+    {
+        // 端末の emacs の C-l は、画面を消してから、ずらした中身を描き直す。行の頭の「// 」のように、
+        // 偶然前と同じ文字が同じセルに来ても、行の大半は新しい文字なので、色の付け直しとはみなさない
+        Term t;
+        VisualTerminal v;
+        // 2種類の行を交互に(一意な行が無いので、スクロールの推定は効かない)。3行ずらすと全部の行が入れ替わる
+        auto line = [](int i) { return "// " + std::string(8, (char)('a' + (i + 30) % 2)); };
+        auto draw = [&](int shift) {
+            std::string s = "\x1b[2J\x1b[H";
+            for(int r = 0; r < kRows; ++r) s += (r ? "\r\n" : "") + line(r - shift);
+            t.Feed(s);
+        };
+        draw(0);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        draw(3);                                              // 3行下へずらして描き直す
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.restyled == 0 && v.stats.recolored == 0);
+        const VisualGlyph* slash = v.Find(t.At(0, 10).id);
+        const VisualGlyph* letter = v.Find(t.At(5, 10).id);
+        CHECK(slash && letter && slash->bornTick == v.TickCount() && letter->bornTick == v.TickCount());
+        CHECK(slash->born == letter->born);
+    }
+
     // アニメーションのテストは、見た目の値(何倍に拡大するか、何色か、何 tick か)を確かめない。
     // 見た目は手で調整していくので、値を確かめるテストは調整のたびに壊れる。代わりに、
     //   * 種別ごとの関数の「約束」(終わったら base のまま、いつか終わる、終わったら戻らない など)
@@ -577,41 +628,49 @@ int main() {
         CHECK(fired <= 6 && fired >= 2);
     }
 
-    Test("影のカーソル: 落ち着かずに動き続ける間は出て、一瞬の移動では出ず、落ち着いたら消える");
+    Test("影のカーソル: 動いたらすぐ出て、毎回いまカーソルが居るセルに居て、落ち着いたら消える");
     {
         Term t;
         VisualTerminal v;   // 落ち着き待ちは既定(10tick)
-        for(int i = 0; i < 20; ++i) v.Tick(t.screen, 4);
+        for(int i = 0; i < 2000; ++i) v.Tick(t.screen, 4);   // 効果とカーソルを落ち着かせる
         CHECK(v.GhostAlpha() == 0);
 
-        // 一瞬だけ別の位置へ飛んで戻る(1回の更新だけ): 影は出ない
-        t.Feed("\x1b[31;37H");
+        // 1回の更新で動いただけでも、待たずに出る
+        t.Feed("\x1b[1;2H");
         v.Tick(t.screen, 4);
-        t.Feed("\x1b[1;1H");
-        v.Tick(t.screen, 4);
-        CHECK(v.GhostAlpha() == 0);
+        CHECK(v.GhostAlpha() > 0 && v.GhostDrawX() == 1 * kCellWidth && v.GhostDrawY() == 0);
 
-        // 押しっぱなしの矢印キー: 更新ごとに1セルずつ動き続ける。本物は落ち着かないが、影が追う
+        // 押しっぱなしの矢印キー(下へ): 1行ずつ動き、そのたびに emacs がモードライン(20行目)の行番号を
+        // 書きに行って戻る(ConPTY は別々の更新で送る)。本物は落ち着かない。影はアニメーションしないので、
+        // モードラインに居るフレームはモードラインに、本文の行に居るフレームは本文の行に出る
+        auto go = [&](int row, int col) {
+            t.Feed("\x1b[" + std::to_string(row) + ";" + std::to_string(col) + "H");
+            v.Tick(t.screen, 4);
+        };
         int x0, y0, x1, y1;
         v.CursorPixel(x0, y0);
-        for(int i = 2; i <= 12; ++i) {
-            t.Feed("\x1b[1;" + std::to_string(i) + "H");
-            v.Tick(t.screen, 4);
+        for(int row = 2; row <= 12; ++row) {
+            go(20, 37);
+            CHECK(v.GhostAlpha() > 0 && v.GhostDrawX() == 36 * kCellWidth && v.GhostDrawY() == 19 * kCellHeight);
+            go(row, 2);
+            CHECK(v.GhostAlpha() > 0 && v.GhostDrawX() == 1 * kCellWidth && v.GhostDrawY() == (row - 1) * kCellHeight);
         }
+        go(1, 12);
         v.CursorPixel(x1, y1);
         CHECK(x1 == x0);                                    // 本物の目標は動いていない
         CHECK(v.GhostAlpha() > 0);                          // 影が出ている
         CHECK(v.GhostDrawX() == 11 * kCellWidth && v.GhostDrawY() == 0);   // 影は今のセルにちょうど居る(滑らない)
-        // 行を飛ぶ移動(emacs がモードラインを書きに行くなど)でも、途中の行には出ず、行き先のセルに居る
-        t.Feed("\x1b[20;12H");
+        // 行を飛ぶ移動でも、途中の行には出ず、行き先のセルに居る
+        t.Feed("\x1b[10;12H");
         v.Tick(t.screen, 1);
-        CHECK(v.GhostDrawX() == 11 * kCellWidth && v.GhostDrawY() == 19 * kCellHeight);
+        CHECK(v.GhostDrawX() == 11 * kCellWidth && v.GhostDrawY() == 9 * kCellHeight);
 
         // 止まると、本物が落ち着いて追いつき、影は消え、アニメーションも止まる
         bool animating = true;
         for(int i = 0; i < 1000 && animating; ++i) animating = v.Tick(t.screen, 4);   // カーソルの明滅(7秒)も待つ
         v.CursorPixel(x1, y1);
         CHECK(x1 == 11 * kCellWidth && v.GhostAlpha() == 0 && !animating);
+
     }
 
     Test("1行の数文字の出現: 左から時間差で始まり(流れ切る時間は √文字数 に比例)、始まるまでは効果なし");
@@ -1713,6 +1772,20 @@ int main() {
         CHECK(t.screen.BracketedPaste());
         t.Feed("\x1b[?2004l");
         CHECK(!t.screen.BracketedPaste());
+    }
+
+    Test("同期出力(CSI ? 2026 h/l): 囲まれている間だけ立ち、h のたびに数え、リセットで消える");
+    {
+        Term t;
+        CHECK(!t.screen.SyncOutput() && t.screen.SyncBegins() == 0);
+        t.Feed("\x1b[?2026hAB");
+        CHECK(t.screen.SyncOutput() && t.screen.SyncBegins() == 1);
+        t.Feed("\x1b[?2026l");
+        CHECK(!t.screen.SyncOutput());
+        t.Feed("\x1b[?2026h\x1b[?2026h");   // 続けて h: 新しい画面の始まりとして数える
+        CHECK(t.screen.SyncOutput() && t.screen.SyncBegins() == 3);
+        t.Feed("\x1b" "c");                  // RIS
+        CHECK(!t.screen.SyncOutput());
     }
 
     Test("ランダム入力でも不変条件が保たれる");

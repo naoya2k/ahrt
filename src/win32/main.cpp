@@ -724,6 +724,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         HANDLE wait = g.renderer.FrameWaitHandle();
         DWORD count = (want && wait) ? 1 : 0;
         DWORD timeout = !want ? INFINITE : (wait ? INFINITE : 16);   // 合図が無い環境では約16msごと
+        // 同期出力を待っている間は描かない。l が来ないまま待ち時間が切れたら起きて描く
+        if(!want && app.SyncWaitMs() >= 0) timeout = (DWORD)app.SyncWaitMs();
         DWORD result = MsgWaitForMultipleObjectsEx(count, count ? &wait : nullptr, timeout,
                                                    QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if((count && result == WAIT_OBJECT_0) || result == WAIT_TIMEOUT) {

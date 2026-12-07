@@ -44,8 +44,17 @@ public:
     // display と cell を決めた後、最初に1回呼ぶ
     void Start();
 
-    // 描くものがあるか(画面の内容が変わった、アニメーション中、描き直しが要る、露出が動いている)
-    bool WantsFrame() const { return dirty_ || animating_ || needsDraw_ || exposureDraw_; }
+    // 描くものがあるか(画面の内容が変わった、アニメーション中、描き直しが要る、露出が動いている)。
+    // アプリが同期出力で1画面分の書き換えを囲んでいる間は、描かない(SyncHeld)
+    bool WantsFrame() const { return !SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_); }
+    // 同期出力(CSI ? 2026 h)で書きかけの画面を待っているか。kSyncTimeout を過ぎたら待たない
+    // (l を送らずに止まったアプリで、画面が固まらないように。ほかの端末も同じように時間で打ち切る)
+    bool SyncHeld() const;
+    // 同期出力を待っている残りの時間(ms)。待っていなければ -1(メッセージループが、その時間で起きて描く)
+    int SyncWaitMs() const;
+    static constexpr std::chrono::milliseconds kSyncTimeout{150};
+    // l を受けた後、ConPTY の次の描画(l より前に書かれた中身の残り)を待つ長さ。ConPTY の描画の周期は約16ms
+    static constexpr std::chrono::milliseconds kSyncTail{20};
     // 1フレーム進めて描く。waited: 「次のフレームを描いてよい」の合図を、呼ぶ側がもう待ったか
     void Frame(bool waited);
     // 窓が描き直しを求めている(OS の再描画の要求)
@@ -113,6 +122,10 @@ private:
     Clock::time_point committedAt_{};
     Clock::time_point enterAt_{};
     bool enterPressed_ = false;  // Enter を押したことがあるか(enterAt_ が意味を持つか)
+    Clock::time_point syncSince_{};   // 同期出力の始まり(h を受けた時刻)
+    Clock::time_point syncEndAt_{};   // 同期出力の終わり(l を受けた時刻)
+    bool syncTail_ = false;           // l を受けた後、ConPTY の次の描画を待っている
+    int syncHeldFrames_ = 0;          // 調査用: 同期出力を待って描かなかった間に届いた出力の回数
     int packetsSinceTick_ = 0;   // 調査用: 前回の Tick から届いたシェルの出力の回数とバイト数
     size_t bytesSinceTick_ = 0;
 };

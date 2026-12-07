@@ -32,19 +32,28 @@ void App::LogTick(float dt) {
     FILE* log = AnimLog();
     if(!log) return;
     const auto& s = visual.stats;
+    // カーソル(影のカーソルの調査用): 落ち着いていない間か、影が出ている間、または見え方が変わったとき
+    static bool lastVisible = true;
+    if(s.candCol != s.targetCol || s.candRow != s.targetRow || s.ghostAlpha > 0 || s.cursorVisible != lastVisible) {
+        double ms = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
+        fprintf(log, "%10.1fms cursor vis=%d cand=%d,%d target=%d,%d ghost=%.2f pk=%d\n", ms,
+                s.cursorVisible, s.candCol, s.candRow, s.targetCol, s.targetRow, s.ghostAlpha,
+                packetsSinceTick_);
+    }
+    lastVisible = s.cursorVisible;
     if(packetsSinceTick_ == 0 && s.written == 0 && s.moved == 0 && s.vanished == 0 && s.revealed == 0 &&
        s.scrolledOut == 0 && s.recolored == 0 && s.restyled == 0)
         return;
     double nowMs = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
     DisplayStats d = display->Stats();
     // draw / glyphs は直前に描いたフレームのもの(垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s recolor=%d keyword=%d restyle=%d | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s recolor=%d keyword=%d restyle=%d | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f | sync=%d\n",
         nowMs, dt, packetsSinceTick_, bytesSinceTick_,
         s.written, s.writtenRows, AnimKindName(s.appear), s.recolored, s.keywords, s.restyled, s.rewrittenMoves, s.runShifts, s.moved,
         s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
         s.scrolledOut, s.scrolledIn,
         s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,
-        d.drawMs, d.endDrawMs, d.glyphs, d.exposure, d.bright, d.luma, d.around);
+        d.drawMs, d.endDrawMs, d.glyphs, d.exposure, d.bright, d.luma, d.around, syncHeldFrames_);
     fflush(log);
 }
 
@@ -84,6 +93,7 @@ void App::Frame(bool waited) {
     if(dirty_ || animating_) {
         animating_ = visual.Tick(screen, dt, realDt);
         LogTick(dt);
+        syncHeldFrames_ = 0;
         packetsSinceTick_ = 0;
         bytesSinceTick_ = 0;
         dirty_ = false;
@@ -109,8 +119,40 @@ void App::FeedUtf8(const std::string& bytes) {
     parser.Feed(text);
 }
 
+// 同期出力を待つのは、h を受けてから l を受けるまで(kSyncTimeout で打ち切る)と、l を受けた後の
+// 「ConPTY の次の描画が届くまで」(kSyncTail で打ち切る)。
+// ConPTY は、アプリの h / l を受けたその場で送ってくるが、画面の中身は自分の描画の周期(約16ms)で送る。
+// そのため、l の前にアプリが書いた中身の一部が、l より後に届く(試したところ、l の 10〜13ms 後)。
+// l を受けてすぐ描くと、1画面が2回に分かれて届いたのと同じになる
+bool App::SyncHeld() const {
+    Clock::time_point now = Clock::now();
+    if(screen.SyncOutput()) return now - syncSince_ < kSyncTimeout;
+    return syncTail_ && now - syncEndAt_ < kSyncTail;
+}
+
+int App::SyncWaitMs() const {
+    Clock::time_point until;
+    if(screen.SyncOutput()) until = syncSince_ + kSyncTimeout;
+    else if(syncTail_) until = syncEndAt_ + kSyncTail;
+    else return -1;
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now());
+    return left.count() > 0 ? (int)left.count() + 1 : -1;
+}
+
 void App::OnOutput(const std::string& bytes) {
+    bool syncWas = screen.SyncOutput();
+    uint64_t beginsWas = screen.SyncBegins();
+    // l の後に、次の出力が届いた: ConPTY の描画が追いついたので、もう待たない(この出力も含めて描く)
+    syncTail_ = false;
     FeedUtf8(bytes);
+    // 同期出力: 新しく h を受けたら(続けて受けたときも)、そこから待ち時間を数える。
+    // この出力で l を受けたら(h と l が同じ出力に入っていたときも)、ConPTY の次の描画を待ち始める
+    if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Clock::now();
+    if(!screen.SyncOutput() && (syncWas || screen.SyncBegins() != beginsWas)) {
+        syncTail_ = true;
+        syncEndAt_ = Clock::now();
+    }
+    if(screen.SyncOutput() || syncTail_) ++syncHeldFrames_;
     ++packetsSinceTick_;
     bytesSinceTick_ += bytes.size();
     dirty_ = true;   // 描画は次のフレームでまとめて反映する

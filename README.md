@@ -88,8 +88,10 @@ picks up values above 1.0. Only momentary events — a new glyph, sparks, the be
 An auto-exposure pass dims the frame briefly when a lot of light is on screen, like your eyes would.
 
 Because the frame is rendered in HDR and tone-mapped at the end, brightness is a single knob:
-**Ctrl+Shift+mouse wheel** scales the whole picture before the tone curve (20–300 %), lifting text without
-lifting the black background, while glows roll off smoothly instead of clipping.
+**Ctrl+Shift+mouse wheel** scales the light itself (20–300 %), in linear light and before bloom, lifting text without
+lifting the black background. Above 100 % ordinary text starts to glow, so it reads as brighter than white:
+an orange line that clips to white at its core keeps its orange halo. Moving the window to a dimmer monitor or a
+projector mid-talk is one flick of the wheel, and anti-aliased edges brighten cleanly instead of fattening.
 **Ctrl+mouse wheel** changes the font size (the window resizes, columns × rows stay).
 
 ### Japanese input, on the spot
@@ -110,6 +112,7 @@ Speed, brightness, spark brightness, how strongly new text changes color, flare 
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
 - Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
+- Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
 - Selection and copy/paste (Ctrl+Shift+C / V, right click, or the system menu)

@@ -94,7 +94,7 @@ private:
     }
 
     // CSI ? Pm h / l (DECSET / DECRST)。画面の反転(5。ベルとして扱う)、カーソルの表示(25)、代替画面(47/1047/1049)、
-    // カーソルの保存(1048)、ブラケットペースト(2004)、カーソルキーのモード(1)、
+    // カーソルの保存(1048)、ブラケットペースト(2004)、同期出力(2026)、カーソルキーのモード(1)、
     // マウスの報告(9 / 1000 / 1002 / 1003、SGR 形式 1006)、代替画面でのホイール(1007)を解釈する
     void ApplyPrivateMode(char32_t command) {
         if(command != U'h' && command != U'l') return;
@@ -109,6 +109,7 @@ private:
             else if(mode == 47 || mode == 1047 || mode == 1049) screen_.SetAlternateScreen(mode, on);
             else if(mode == 1048) { if(on) screen_.SaveCursor(); else screen_.RestoreCursor(); }
             else if(mode == 2004) screen_.SetBracketedPaste(on);
+            else if(mode == 2026) screen_.SetSyncOutput(on);
         }
     }
 

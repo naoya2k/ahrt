@@ -45,9 +45,9 @@ cbuffer Params : register(b0) {
     float haloWidth;        // ハローの輪の半径(UV)
     float chroma;           // 色収差(RGB をずらす量。読み出し元の画素数)
     float aspect;           // 画面の横 / 縦(ハローを真円にするため)
-    float exposure;         // 露出(1 = そのまま。明るい効果が出ている間は下がり、全体が暗いときは上がる。
-                            // 画面の明るさの設定もかかっている)
-    float pad;
+    float exposure;         // 露出(1 = そのまま。明るい効果が出ている間は下がり、全体が暗いときは上がる)
+    float lightScale;       // 画面の明るさの設定(光そのものを強くする倍率。背景色を基準にかける。
+                            // ブルームの元を取り出す前にかけるので、明るくすると、ふつうの文字もにじむ)
     float3 background;      // 既定の背景色。露出はこの色を基準に掛ける(背景の黒は持ち上げない)
     float backgroundLuma;   // その明るさ
     float4 around;          // 明るさを測るカーソルのまわり(中心 xy と、半分の幅・高さ zw。UV)。z = 0 で無し
@@ -76,15 +76,36 @@ float4 Box4(float2 uv) {
     return s * 0.25;
 }
 
+// sRGB のガンマ(この後処理の絵は、ガンマのかかった値のまま。1 を超える HDR の値も、同じ式を延ばして扱う)
+float3 ToLinear(float3 c) {
+    c = max(c, 0);
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+float3 ToGamma(float3 c) {
+    c = max(c, 0);
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
+}
+
+// 光の強さ(画面の明るさの設定)をかけた色。背景色を基準にかける(背景の黒は持ち上げない)。
+// ガンマのかかった値をそのまま倍にすると、光の量では約 2.2 乗(3 倍で約 11 倍)になってしまうので、
+// いったん光の量(リニア)に直してかけ、ガンマに戻す
+float3 Lit(float3 c) {
+    if(lightScale == 1) return c;
+    float3 bg = ToLinear(background);
+    return ToGamma(bg + (ToLinear(c) - bg) * lightScale);
+}
+
 // 明るい部分を取り出して縮小する。アルファには、元の絵の明るさ(背景より明るい分)を入れておく。
-// 縮小の段を下りるとアルファも平均されるので、いちばん小さい段で画面全体の明るさの平均が取れる
+// 縮小の段を下りるとアルファも平均されるので、いちばん小さい段で画面全体の明るさの平均が取れる。
+// 光の強さをかけてから取り出す(露出の測りの段は lightScale = 1 で取り出す)
 float4 PrefilterPS(V i) : SV_Target {
-    float3 c = Box4(i.uv).rgb;
+    float3 raw = Box4(i.uv).rgb;
+    float3 c = Lit(raw);
     float bright = max(c.r, max(c.g, c.b));
     float soft = clamp(bright - threshold + knee, 0, 2 * knee);
     soft = soft * soft / (4 * knee + 1e-5);
     float contribution = max(soft, bright - threshold) / max(bright, 1e-5);
-    return float4(c * contribution, LumaAboveBackground(c));
+    return float4(c * contribution, LumaAboveBackground(raw));
 }
 
 float4 DownsamplePS(V i) : SV_Target {
@@ -194,9 +215,11 @@ float4 MeasurePS(V i) : SV_Target {
     return float4(sum / (w * h), luma / (w * h), local, 1);
 }
 
+// 光の強さは、元の絵にかける(ブルームは、もうかけた絵から作っている)。レンズフレアは明るい効果だけから
+// 作るので、ここで同じ倍率をかける(ふつうの文字はゴーストを作らない)
 float4 CompositePS(V i) : SV_Target {
-    float3 c = src.Sample(linearClamp, i.uv).rgb + extra.Sample(linearClamp, i.uv).rgb * intensity
-             + flare.Sample(linearClamp, i.uv).rgb * flareIntensity;
+    float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, i.uv).rgb * intensity
+             + flare.Sample(linearClamp, i.uv).rgb * flareIntensity * lightScale;
     c = background + (c - background) * exposure;
     return float4(SoftClip(max(c, 0)), 1);
 }
@@ -206,7 +229,7 @@ float4 CompositePS(V i) : SV_Target {
 struct PostParams {
     float texelX, texelY, threshold, knee;
     float intensity, flareIntensity, ghostDispersal, haloWidth;
-    float chroma, aspect, exposure, pad1;
+    float chroma, aspect, exposure, lightScale;
     float bgR, bgG, bgB, bgLuma;
     float aroundX, aroundY, aroundRX, aroundRY;
 };
@@ -480,7 +503,7 @@ bool Renderer::CreateSizeDependent() {
     for(int i = 0; i < kBloomLevels; ++i) {
         w = std::max(1, w / 2);
         h = std::max(1, h / 2);
-        if(!CreateRenderTexture(bloom_[i], w, h)) return false;
+        if(!CreateRenderTexture(bloom_[i], w, h) || !CreateRenderTexture(effect_[i], w, h)) return false;
     }
     // レンズフレアは 1/4 の大きさで描く(ぼやけていてよい)。その元は 1/8(明るさの山を残した縮小)
     if(!CreateRenderTexture(flareSource_, bloom_[2].width, bloom_[2].height) ||
@@ -507,6 +530,7 @@ void Renderer::ReleaseSizeDependent() {
     if(dc_) dc_->SetTarget(nullptr);
     SafeRelease(sceneBitmap_);
     for(auto& level : bloom_) ReleaseRenderTexture(level);
+    for(auto& level : effect_) ReleaseRenderTexture(level);
     ReleaseRenderTexture(flare_);
     ReleaseRenderTexture(flareSource_);
     ReleaseRenderTexture(measure_);
@@ -1193,12 +1217,23 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     // 変換中は、上で文字の後ろに描いたので、ここでは描かない
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
     float cursorW = (float)(visual.CursorCells() * cell_.width);
-    // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に薄く出す
+    // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に出す。本物のカーソルと同じ大きさ・明るさの枠と、
+    // 暗い中身(kGhostFill)。押しっぱなしの矢印キーでは本物は止まっていて、位置を示すのは影だけなので、
+    // 本物と同じくらい目立たせ、中身の暗さで本物と見分ける。濃さ(GhostAlpha)は、落ち着いたら薄れて消える分
     if(!composing && visual.GhostAlpha() > 0.0f) {
+        const float kGhostFill = 0.3f;
+        float k = std::clamp(visual.GhostAlpha(), 0.0f, 1.0f);
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
+        float gw = (float)cell_.width, gh = cursorH;
+        float edge = std::max(1.0f, std::round(2.0f * cell_.Scale()));   // 枠の太さ(既定のセルで 2px)
         brush_->SetColor(ToColor(cursorColor, cursorIntensity));
-        brush_->SetOpacity(std::clamp(visual.GhostAlpha(), 0.0f, 1.0f));
-        dc_->FillRectangle(D2D1::RectF(gx, gy, gx + cell_.width, gy + cursorH), brush_);
+        brush_->SetOpacity(k * kGhostFill);
+        dc_->FillRectangle(D2D1::RectF(gx + edge, gy + edge, gx + gw - edge, gy + gh - edge), brush_);
+        brush_->SetOpacity(k);
+        dc_->FillRectangle(D2D1::RectF(gx, gy, gx + gw, gy + edge), brush_);                     // 上
+        dc_->FillRectangle(D2D1::RectF(gx, gy + gh - edge, gx + gw, gy + gh), brush_);           // 下
+        dc_->FillRectangle(D2D1::RectF(gx, gy + edge, gx + edge, gy + gh - edge), brush_);       // 左
+        dc_->FillRectangle(D2D1::RectF(gx + gw - edge, gy + edge, gx + gw, gy + gh - edge), brush_);   // 右
     }
     // 明るさを測る「見ている所」の中心: カーソルの中心(変換中は変換中の文字列のカーソル)
     around_ = false;
@@ -1246,8 +1281,10 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.haloWidth = flareHaloWidth;
     p.chroma = flareChroma;
     p.aspect = (float)width_ / (float)height_;
-    // 合成で使う露出に、画面の明るさの設定をかける(測りの側には影響しない。目の慣れとは別に効く)
-    p.exposure = exposure_ * gain_ * toneBrightness;
+    // 画面の明るさの設定は光の強さとして、ブルームの元を取り出す前と合成でかける。
+    // 露出の測りの段を作るときだけ 1(passLightScale_)。目の慣れ(露出)とは別に効く
+    p.exposure = exposure_ * gain_;
+    p.lightScale = passLightScale_ >= 0.0f ? passLightScale_ : toneBrightness;
     p.bgR = RedOf(kDefaultBg) / 255.0f;
     p.bgG = GreenOf(kDefaultBg) / 255.0f;
     p.bgB = BlueOf(kDefaultBg) / 255.0f;
@@ -1294,9 +1331,9 @@ void Renderer::MeasureExposure() {
         gainTarget_ = gain_ = 1.0f;
         return;
     }
-    const RenderTexture& smallest = bloom_[kBloomLevels - 1];
+    const RenderTexture& smallest = effectChain_[kBloomLevels - 1];
     FullscreenPass(measurePs_, measure_.rtv, 1, 1, smallest.srv, smallest.width, smallest.height,
-                   bloom_[kAroundLevel].srv);
+                   effectChain_[kAroundLevel].srv);
     d3d_->CopyResource(readback_[readbackNext_], measure_.texture);
     readbackFilled_[readbackNext_] = true;
     readbackNext_ = (readbackNext_ + 1) % kReadbackCount;
@@ -1338,15 +1375,28 @@ void Renderer::PostProcess() {
     d3d_->PSSetSamplers(0, 1, &linear_);
     d3d_->PSSetConstantBuffers(0, 1, &params_);
 
-    FullscreenPass(prefilterPs_, bloom_[0].rtv, bloom_[0].width, bloom_[0].height,
-                   scene_.srv, scene_.width, scene_.height);
-    for(int i = 1; i < kBloomLevels; ++i)
-        FullscreenPass(downsamplePs_, bloom_[i].rtv, bloom_[i].width, bloom_[i].height,
-                       bloom_[i - 1].srv, bloom_[i - 1].width, bloom_[i - 1].height);
+    auto extract = [&](RenderTexture* chain) {
+        FullscreenPass(prefilterPs_, chain[0].rtv, chain[0].width, chain[0].height,
+                       scene_.srv, scene_.width, scene_.height);
+        for(int i = 1; i < kBloomLevels; ++i)
+            FullscreenPass(downsamplePs_, chain[i].rtv, chain[i].width, chain[i].height,
+                           chain[i - 1].srv, chain[i - 1].width, chain[i - 1].height);
+    };
+    // ブルームの元は、画面の明るさの設定(光の強さ)をかけてから取り出す。明るくすると、ふつうの文字もにじむ。
+    // 露出の測りとレンズフレアは、明るい効果(花火・ベルなど)だけを見たいので、かける前の絵から別に取り出す
+    // (かけた絵で測ると、明るくした文字を「まぶしい」と数えて画面を暗くしてしまう)。倍率が 1 なら同じもの
+    extract(bloom_);
+    effectChain_ = bloom_;
+    if(toneBrightness != 1.0f) {
+        passLightScale_ = 1.0f;
+        extract(effect_);
+        passLightScale_ = -1.0f;
+        effectChain_ = effect_;
+    }
     // レンズフレア: 1/2 の明るい部分(足し戻す前)から明るさの山を残して 1/8 に縮め、それから作る
     if(flareIntensity > 0.0f) {
         FullscreenPass(maxDownPs_, flareSource_.rtv, flareSource_.width, flareSource_.height,
-                       bloom_[0].srv, bloom_[0].width, bloom_[0].height);
+                       effectChain_[0].srv, effectChain_[0].width, effectChain_[0].height);
         FullscreenPass(flarePs_, flare_.rtv, flare_.width, flare_.height,
                        flareSource_.srv, flareSource_.width, flareSource_.height);
     }

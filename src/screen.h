@@ -218,6 +218,7 @@ public:
         wrapPending_ = false;
         cursorVisible_ = true;
         bracketedPaste_ = false;
+        syncOutput_ = false;
         screenReverseSeen_ = false;
         mouseTracking_ = 0;
         mouseSgr_ = false;
@@ -426,6 +427,15 @@ public:
     // bash等が要求したブラケットペースト(CSI ? 2004 h)
     bool BracketedPaste() const { return bracketedPaste_; }
     void SetBracketedPaste(bool on) { bracketedPaste_ = on; }
+    // 同期出力(Synchronized Output、CSI ? 2026 h / l)。アプリが1画面分の書き換えを h と l で囲む。
+    // 囲まれている間は、表示側が画面を見に行かない(書きかけの画面を差分に取らない・描かない)。
+    // SyncBegins は h を受けた回数(続けて h が来たとき、新しい画面の始まりとして待ち時間を数え直すため)
+    bool SyncOutput() const { return syncOutput_; }
+    uint64_t SyncBegins() const { return syncBegins_; }
+    void SetSyncOutput(bool on) {
+        if(on) ++syncBegins_;
+        syncOutput_ = on;
+    }
     bool CursorVisible() const { return cursorVisible_; }       // DECTCEM (CSI ? 25 h/l)
 
     // スクロールの記録。from 番目(0 から数えた通し番号)以降の記録を out に足す。
@@ -727,6 +737,8 @@ private:
     bool wrapPending_ = false;
     bool cursorVisible_ = true;
     bool bracketedPaste_ = false;
+    bool syncOutput_ = false;
+    uint64_t syncBegins_ = 0;
     uint32_t bells_ = 0;
     std::vector<ScrollEvent> scrolls_;  // スクロールの記録(古いものは捨てる)
     uint64_t scrollBase_ = 0;           // scrolls_[0] の通し番号
