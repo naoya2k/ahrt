@@ -216,7 +216,18 @@ static bool StartAnim(VisualGlyph& g, AnimKind kind, const AnimationConfig& c,
 GlyphLook VisualTerminal::LookOf(const VisualGlyph& g) const {
     GlyphLook look;
     look.color = g.fg;
+    // 出現の効果の強さ: 出現の種別(Move より前)を重ねたあと、色を元の色から効果の色へ appearStrength だけ
+    // 動かし、明るさの 1 を超える分にも appearStrength をかける。Lerp は線形なので、各種別の
+    // Lerp(元の色, 効果の色, k) の k に appearStrength をかけたのと同じになる(Bulk のように Lerp を
+    // 使わず白にする種別にも、同じように効く)
+    const float strength = std::clamp(config.appearStrength, 0.0f, 1.0f);
+    auto weaken = [&] {
+        if(strength >= 1.0f) return;
+        look.color = Lerp(g.fg, look.color, strength);
+        look.intensity = 1.0f + (look.intensity - 1.0f) * strength;
+    };
     for(int k = 0; k < kAnimKindCount; ++k) {
+        if(k == (int)AnimKind::Move) weaken();
         const AnimState& s = g.anims[k];
         if(!s.active) continue;
         GlyphLook next;
@@ -229,7 +240,7 @@ GlyphLook VisualTerminal::LookOf(const VisualGlyph& g) const {
     if(g.cells == 2 && IsColorEmoji(g.ch)) look.intensity = 1.0f + (look.intensity - 1.0f) * 0.3f;
     if(g.lit) {
         if(const EmojiLight* light = EmojiLightOf(g.ch))
-            look.intensity = std::max(look.intensity, EmojiGlow(*light, g.lightT));
+            look.intensity = std::max(look.intensity, 1.0f + (EmojiGlow(*light, g.lightT) - 1.0f) * strength);
     }
     return look;
 }
@@ -1533,7 +1544,7 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。
 // 空気抵抗(速さが 1tick ごとに drag の割合で減る)と、少しの重力で落ちる。
 // はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
-static ParticleDraw ParticleAt(const Particle& p, float flash) {
+static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness) {
     const float drag = 0.035f;      // 1tick あたりの減速
     const float gravity = p.gravity;   // px/tick²
     float t = p.t;
@@ -1554,13 +1565,14 @@ static ParticleDraw ParticleAt(const Particle& p, float flash) {
     float peak = p.burst != 0 ? 1.2f * flash : 4.8f;
     d.color = Lerp(p.color, Rgb(255, 255, 255), hot);
     d.intensity = p.glow * (1.8f + (peak - 1.8f) * hot);
+    if(p.burst != 0) d.intensity *= brightness;   // 花火の明るさ(設定)。軌跡は変えない
     return d;
 }
 
 void VisualTerminal::CollectParticles(std::vector<ParticleDraw>& out) const {
     out.clear();
     out.reserve(particles_.size());
-    for(const Particle& p : particles_) out.push_back(ParticleAt(p, config.sparkFlash));
+    for(const Particle& p : particles_) out.push_back(ParticleAt(p, config.sparkFlash, config.sparkBrightness));
 }
 
 void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {

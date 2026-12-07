@@ -46,11 +46,14 @@ constexpr int kBright = AppSettings::kBrightnessStep, kSpeed = AppSettings::kSpe
 const TrackRow kTrackRows[] = {
     {L"文字の大きさ", &AppSettings::fontSize, AppSettings::kFontSizeMin, AppSettings::kFontSizeMax, 1, 2, L"px"},
     {L"行間", &AppSettings::lineGap, AppSettings::kLineGapMin, AppSettings::kLineGapMax, 1, 1, L"px"},
+    {L"画面の明るさ", &AppSettings::toneBrightness, AppSettings::kToneMin, AppSettings::kToneMax, AppSettings::kToneStep, 20, L"%"},
+    {L"花火の明るさ", &AppSettings::sparkBrightness, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
     {L"花火の白い玉の明るさ", &AppSettings::sparkFlash, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
     {L"レンズフレアの強さ", &AppSettings::flareStrength, AppSettings::kFlareMin, AppSettings::kFlareMax, kBright, kBright, L"%"},
     {L"カーソルの明るさ", &AppSettings::cursorBrightness, AppSettings::kCursorMin, AppSettings::kCursorMax, kBright, kBright, L"%"},
     {L"目の慣れ(明るい時に暗く)", &AppSettings::exposureStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
     {L"目の慣れ(暗い時に明るく)", &AppSettings::brightenStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
+    {L"文字が出たときの色の変化", &AppSettings::appearStrength, AppSettings::kAppearMin, AppSettings::kAppearMax, AppSettings::kAppearStep, AppSettings::kAppearStep, L"%"},
     {L"アニメーションの速さ", &AppSettings::animationSpeed, AppSettings::kSpeedMin, AppSettings::kSpeedMax, kSpeed, kSpeed, L"%"},
     {L"キーを押している間の速さ", &AppSettings::slowSpeed, AppSettings::kSlowMin, AppSettings::kSlowMax, kSpeed, kSpeed, L"%"},
 };
@@ -62,7 +65,8 @@ int Snap(const TrackRow& r, int v) {
 }
 constexpr int kRowCount = (int)(sizeof(kTrackRows) / sizeof(kTrackRows[0]));
 constexpr int kFontRows = 2;       // 先頭のこの数の行はフォントの行(この後ろに少し間を空ける)
-constexpr int kSlowSpeedRow = 8;   // この行の前に「ゆっくりにするキー」を置く
+constexpr int kSlowSpeedRow = 11;  // この行の前に「ゆっくりにするキー」を置く
+static_assert(kSlowSpeedRow < kRowCount);
 
 const wchar_t* const kSlowKeyNames[] = {L"右 Ctrl", L"左 Ctrl", L"なし(ゆっくりにしない)"};
 
@@ -355,6 +359,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
 }
 
 }  // namespace
+
+void RefreshSettingsDialog() {
+    if(g_dialog.hwnd) SyncControls();
+}
 
 void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks hooks) {
     if(g_dialog.hwnd) {

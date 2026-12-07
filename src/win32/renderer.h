@@ -122,7 +122,10 @@ public:
         cursorIntensity = look.cursorIntensity;
         exposureStrength = look.exposureStrength;
         brightenStrength = look.brightenStrength;
+        toneBrightness = look.toneBrightness;
     }
+    // 画面の明るさ(トーンマッピングの前に、背景色を基準にかける倍率。DisplayLook::toneBrightness)
+    float toneBrightness = 1.0f;
     DisplayStats Stats() const override {
         DisplayStats s;
         s.drawMs = lastDrawMs;

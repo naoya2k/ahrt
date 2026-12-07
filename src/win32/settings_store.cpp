@@ -36,7 +36,10 @@ void AppSettings::Load() {
     auto read = [&](const wchar_t* key, int fallback) {
         return (int)GetPrivateProfileIntW(L"settings", key, fallback, path.c_str());
     };
+    toneBrightness = read(L"toneBrightness", toneBrightness);
+    sparkBrightness = read(L"sparkBrightness", sparkBrightness);
     sparkFlash = read(L"sparkFlash", sparkFlash);
+    appearStrength = read(L"appearStrength", appearStrength);
     flareStrength = read(L"flareStrength", flareStrength);
     cursorBrightness = read(L"cursorBrightness", cursorBrightness);
     exposureStrength = read(L"exposureStrength", exposureStrength);
@@ -67,7 +70,10 @@ void AppSettings::Save() const {
     auto write = [&](const wchar_t* key, int value) {
         WritePrivateProfileStringW(L"settings", key, std::to_wstring(value).c_str(), path.c_str());
     };
+    write(L"toneBrightness", toneBrightness);
+    write(L"sparkBrightness", sparkBrightness);
     write(L"sparkFlash", sparkFlash);
+    write(L"appearStrength", appearStrength);
     write(L"flareStrength", flareStrength);
     write(L"cursorBrightness", cursorBrightness);
     write(L"exposureStrength", exposureStrength);

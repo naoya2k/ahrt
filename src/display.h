@@ -14,6 +14,9 @@ struct DisplayLook {
     float cursorIntensity = 1.0f;    // カーソルの明るさ(HDR の倍率)
     float exposureStrength = 2.6f;   // 目の慣れ(明るい時に暗く。0 で無効)
     float brightenStrength = 0.3f;   // 目の慣れ(暗い時に明るく。0 で無効)
+    // 画面の明るさ: トーンマッピングの前に、背景色を基準にかける倍率(背景の黒は持ち上げない)。
+    // 1 を超えると、文字は明るく、光る効果はトーンカーブの肩でなめらかに飽和する(HDR の中間値を使う)
+    float toneBrightness = 1.0f;
 };
 
 // 調査用の集計(AHRT_ANIMLOG で記録する)

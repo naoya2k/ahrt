@@ -87,6 +87,11 @@ Ordinary text is never touched: tone mapping leaves everything below 0.8 exactly
 picks up values above 1.0. Only momentary events — a new glyph, sparks, the bell — go past white and glow.
 An auto-exposure pass dims the frame briefly when a lot of light is on screen, like your eyes would.
 
+Because the frame is rendered in HDR and tone-mapped at the end, brightness is a single knob:
+**Ctrl+Shift+mouse wheel** scales the whole picture before the tone curve (20–300 %), lifting text without
+lifting the black background, while glows roll off smoothly instead of clipping.
+**Ctrl+mouse wheel** changes the font size (the window resizes, columns × rows stay).
+
 ### Japanese input, on the spot
 
 IME composition is drawn inside the terminal at the cursor, not in a floating window.
@@ -98,7 +103,7 @@ and the clause being converted pulses.
 ### Slow motion
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
-Speed, brightness, flare strength, exposure, fonts and the startup size are all in the settings window
+Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
 (system menu → Settings, or Alt+Space). Changes apply immediately and are written to disk only when you press Save.
 
 ### Terminal basics

@@ -45,7 +45,8 @@ cbuffer Params : register(b0) {
     float haloWidth;        // ハローの輪の半径(UV)
     float chroma;           // 色収差(RGB をずらす量。読み出し元の画素数)
     float aspect;           // 画面の横 / 縦(ハローを真円にするため)
-    float exposure;         // 露出(1 = そのまま。明るい効果が出ている間は下がり、全体が暗いときは上がる)
+    float exposure;         // 露出(1 = そのまま。明るい効果が出ている間は下がり、全体が暗いときは上がる。
+                            // 画面の明るさの設定もかかっている)
     float pad;
     float3 background;      // 既定の背景色。露出はこの色を基準に掛ける(背景の黒は持ち上げない)
     float backgroundLuma;   // その明るさ
@@ -1245,7 +1246,8 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.haloWidth = flareHaloWidth;
     p.chroma = flareChroma;
     p.aspect = (float)width_ / (float)height_;
-    p.exposure = exposure_ * gain_;
+    // 合成で使う露出に、画面の明るさの設定をかける(測りの側には影響しない。目の慣れとは別に効く)
+    p.exposure = exposure_ * gain_ * toneBrightness;
     p.bgR = RedOf(kDefaultBg) / 255.0f;
     p.bgG = GreenOf(kDefaultBg) / 255.0f;
     p.bgB = BlueOf(kDefaultBg) / 255.0f;

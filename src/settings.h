@@ -8,7 +8,10 @@ enum class SlowKey { RightCtrl = 0, LeftCtrl = 1, None = 2 };
 
 // 値はすべて整数の百分率(設定画面のつまみの位置そのまま)
 struct AppSettings {
+    int toneBrightness = 100;     // 画面の明るさ(後処理のトーンカーブの前にかける倍率。20〜300%。Ctrl+Shift+ホイールでも変わる)
+    int sparkBrightness = 100;    // 花火の火花全体の明るさ(0〜400%)
     int sparkFlash = 100;         // 花火が出た瞬間の白い玉の明るさ(0〜400%。最初の版の 1/16)
+    int appearStrength = 100;     // 文字が出たときの色の変化と光の強さ(0〜100%。0 で色は変わらない)
     int flareStrength = 100;      // レンズフレアの強さ(0〜400%。100% が最初の版の強さ)
     int cursorBrightness = 100;   // カーソルの明るさ(50〜400%。100% を超えるとブルームで光る)
     int exposureStrength = 100;   // 目の慣れ(明るい効果が出ている間、全体を暗くする強さ。0〜400%、0 で無効)
@@ -38,7 +41,9 @@ struct AppSettings {
     static constexpr float kEnterSlowSpeed = 0.1f;
     static constexpr float kEnterSlowSeconds = 1.0f / 15.0f;
 
+    static constexpr int kToneMin = 20, kToneMax = 300, kToneStep = 10;
     static constexpr int kSparkFlashMin = 0, kSparkFlashMax = 400;
+    static constexpr int kAppearMin = 0, kAppearMax = 100, kAppearStep = 10;
     static constexpr int kFlareMin = 0, kFlareMax = 400;
     static constexpr int kCursorMin = 50, kCursorMax = 400;
     static constexpr int kExposureMin = 0, kExposureMax = 400;
@@ -52,7 +57,10 @@ struct AppSettings {
     static constexpr int kBrightnessStep = 25, kSpeedStep = 10;
 
     void Clamp() {
+        toneBrightness = std::clamp(toneBrightness, kToneMin, kToneMax);
+        sparkBrightness = std::clamp(sparkBrightness, kSparkFlashMin, kSparkFlashMax);
         sparkFlash = std::clamp(sparkFlash, kSparkFlashMin, kSparkFlashMax);
+        appearStrength = std::clamp(appearStrength, kAppearMin, kAppearMax);
         flareStrength = std::clamp(flareStrength, kFlareMin, kFlareMax);
         cursorBrightness = std::clamp(cursorBrightness, kCursorMin, kCursorMax);
         exposureStrength = std::clamp(exposureStrength, kExposureMin, kExposureMax);

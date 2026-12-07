@@ -133,9 +133,8 @@ void SnapSizingRect(WPARAM edge, RECT& r) {
     else r.bottom = r.top + h;
 }
 
-// リサイズ中に、桁数×行数を小さな札(ツールチップ)で、ドラッグ中のウィンドウの中央に出す。
-// window はドラッグ中の矩形(画面座標。セルの整数倍にそろえた後のもの)
-void ShowSizeTip(HWND hwnd, const RECT& window) {
+// 小さな札(ツールチップ)を、矩形 around(画面座標)の中央に出す。text が空なら隠す
+void ShowTip(HWND hwnd, const wchar_t* message, const RECT& around) {
     static HWND tip = nullptr;
     static wchar_t text[64];
     TTTOOLINFOW info{};
@@ -150,25 +149,43 @@ void ShowSizeTip(HWND hwnd, const RECT& window) {
         if(!tip) return;
         SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&info);
     }
-    if(window.right <= window.left) {   // 隠す
+    if(!message || !*message) {   // 隠す
         SendMessageW(tip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&info);
         return;
     }
-    RECT frame = WindowFrame();
-    int cols = std::max(kMinColumns, (int)(window.right - window.left - (frame.right - frame.left)) / g.app.cell.width);
-    int rows = std::max(kMinRows, (int)(window.bottom - window.top - (frame.bottom - frame.top)) / g.app.cell.height);
-    swprintf(text, std::size(text), L"%d × %d", cols, rows);
+    wcsncpy(text, message, std::size(text) - 1);
     SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
     SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info);
     RECT tipRect;
     GetWindowRect(tip, &tipRect);
-    int x = (window.left + window.right - (tipRect.right - tipRect.left)) / 2;
-    int y = (window.top + window.bottom - (tipRect.bottom - tipRect.top)) / 2;
+    int x = (around.left + around.right - (tipRect.right - tipRect.left)) / 2;
+    int y = (around.top + around.bottom - (tipRect.bottom - tipRect.top)) / 2;
     SendMessageW(tip, TTM_TRACKPOSITION, 0, MAKELPARAM(x, y));
 }
 
+// リサイズ中に、桁数×行数を札で、ドラッグ中のウィンドウの中央に出す。
+// window はドラッグ中の矩形(画面座標。セルの整数倍にそろえた後のもの)
+void ShowSizeTip(HWND hwnd, const RECT& window) {
+    RECT frame = WindowFrame();
+    int cols = std::max(kMinColumns, (int)(window.right - window.left - (frame.right - frame.left)) / g.app.cell.width);
+    int rows = std::max(kMinRows, (int)(window.bottom - window.top - (frame.bottom - frame.top)) / g.app.cell.height);
+    wchar_t text[64];
+    swprintf(text, std::size(text), L"%d × %d", cols, rows);
+    ShowTip(hwnd, text, window);
+}
+
 void HideSizeTip(HWND hwnd) {
-    ShowSizeTip(hwnd, RECT{0, 0, 0, 0});
+    ShowTip(hwnd, nullptr, RECT{});
+}
+
+// Ctrl+ホイールなどで値を変えたとき: 値を札でウィンドウの中央に出し、kValueTipMs 後に消す
+constexpr UINT_PTR kTimerHideTip = 1;
+constexpr UINT kValueTipMs = 1200;
+void ShowValueTip(HWND hwnd, const wchar_t* text) {
+    RECT window;
+    GetWindowRect(hwnd, &window);
+    ShowTip(hwnd, text, window);
+    SetTimer(hwnd, kTimerHideTip, kValueTipMs, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +454,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         HideSizeTip(hwnd);
         return 0;
 
+    case WM_TIMER:
+        if(wParam == kTimerHideTip) {
+            KillTimer(hwnd, kTimerHideTip);
+            if(!g.inSizeMove) HideSizeTip(hwnd);
+            return 0;
+        }
+        break;
+
     case WM_ERASEBKGND:
         return 1;
 
@@ -507,6 +532,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.wheelRemainder -= notches * WHEEL_DELTA;
         if(notches != 0) {
             WORD keys = GET_KEYSTATE_WPARAM(wParam);
+            // Ctrl+Shift+ホイール: 画面の明るさ(トーンカーブの前の倍率)。Ctrl+ホイール: 文字の大きさ。
+            // どちらもこの起動の間だけ(保存は設定画面の「保存」で)
+            if(keys & MK_CONTROL) {
+                AppSettings& s = app.settings;
+                wchar_t text[64];
+                if(keys & MK_SHIFT) {
+                    s.toneBrightness += notches * AppSettings::kToneStep;
+                    s.Clamp();
+                    app.ApplySettings();
+                    swprintf(text, std::size(text), L"画面の明るさ %d%%", s.toneBrightness);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    s.fontSize += notches;
+                    s.Clamp();
+                    ApplyFont(hwnd);
+                    swprintf(text, std::size(text), L"文字の大きさ %dpx", s.fontSize);
+                }
+                ShowValueTip(hwnd, text);
+                RefreshSettingsDialog();
+                return 0;
+            }
             POINT p{(short)LOWORD(lParam), (short)HIWORD(lParam)};   // ホイールは画面座標で届く
             ScreenToClient(hwnd, &p);
             int col, row;

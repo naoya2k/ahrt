@@ -206,6 +206,31 @@ int main() {
         CHECK(placed);
     }
 
+    Test("出現の効果の強さ: 0 なら色も明るさも変わらない(1 なら変わる)");
+    {
+        // 打った1文字・数文字・複数行の出現を、強さ 0 と 1 で比べる
+        auto run = [](float strength, const char* text) {
+            Term t;
+            VisualTerminal v;
+            v.config.appearStrength = strength;
+            v.Tick(t.screen, 4);
+            t.Feed(text);
+            bool changed = false;
+            std::vector<GlyphDraw> list;
+            for(int i = 0; i < 200; ++i) {
+                v.Tick(t.screen, 4);
+                v.CollectGlyphs(list);
+                for(const GlyphDraw& d : list)
+                    if(d.look.color != kDefaultFg || d.look.intensity != 1.0f) changed = true;
+            }
+            return changed;
+        };
+        for(const char* text : {"a", "abcd", "abc\r\ndef\r\nghi"}) {
+            CHECK(!run(0.0f, text));
+            CHECK(run(1.0f, text));
+        }
+    }
+
     // アニメーションのテストは、見た目の値(何倍に拡大するか、何色か、何 tick か)を確かめない。
     // 見た目は手で調整していくので、値を確かめるテストは調整のたびに壊れる。代わりに、
     //   * 種別ごとの関数の「約束」(終わったら base のまま、いつか終わる、終わったら戻らない など)

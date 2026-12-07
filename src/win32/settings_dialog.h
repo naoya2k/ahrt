@@ -20,5 +20,8 @@ struct SettingsDialogHooks {
 // 変えた値はすぐに反映するが、ファイルに保存するのは「保存」を押したときだけ
 void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks hooks);
 
+// 設定画面の外(Ctrl+ホイールなど)で設定を変えたとき: 開いていれば、つまみと「未保存」の表示を合わせる
+void RefreshSettingsDialog();
+
 // メッセージループから呼ぶ: 設定画面のキー操作(Tab、Esc など)なら処理して true
 bool SettingsDialogMessage(MSG* message);
