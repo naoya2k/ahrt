@@ -7,7 +7,7 @@ Every character you type, every line a program prints, every scroll and every ed
 rendered in high dynamic range, with bloom, lens flares and particle fireworks.
 
 <p align="center">
-  <img src="doc/images/hero.gif" alt="AHRT: typing a command, fireworks on each keystroke, output rippling in from the left" width="800">
+  <img src="doc/images/hero.gif" alt="AHRT: typing a command, fireworks on each keystroke, output rippling in from the left" width="640">
 </p>
 
 It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY, and full-screen apps

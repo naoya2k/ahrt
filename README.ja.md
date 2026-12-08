@@ -8,7 +8,7 @@
 - ConPTYでCygwin bashを起動し、VT/xtermパーサのエスケープシーケンスを解釈して、Direct2DとDirectWriteで文字を描画し、Direct3Dでポストエフェクトを行います。
 
 <p align="center">
-  <img src="doc/images/hero.gif" alt="AHRT: コマンドを打つと1文字ごとに花火が出て、出力が左から波のように現れる" width="800">
+  <img src="doc/images/hero.gif" alt="AHRT: コマンドを打つと1文字ごとに花火が出て、出力が左から波のように現れる" width="640">
 </p>
 
 ## 見た目
