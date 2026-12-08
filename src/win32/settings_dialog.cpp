@@ -167,6 +167,29 @@ void SyncControls() {
     UpdateSaveState();
 }
 
+// つまみの上のホイール: 1段で1刻み、奥へ回すと増える(端末の窓の Ctrl+Shift+ホイールと同じ向き)。
+// 標準の動きは刻みより細かく動かすので、刻みにそろえる処理(WM_HSCROLL)が元の値へ戻してしまい、
+// 片方向にしか動かない、またはまったく動かない
+LRESULT CALLBACK TrackProc(HWND track, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR) {
+    if(message == WM_MOUSEWHEEL) {
+        static HWND last = nullptr;
+        static int remainder = 0;   // 細かく回るホイールは、1段ぶん溜まってから
+        if(track != last) remainder = 0;
+        last = track;
+        remainder += GET_WHEEL_DELTA_WPARAM(wParam);
+        int notches = remainder / WHEEL_DELTA;
+        remainder -= notches * WHEEL_DELTA;
+        if(notches != 0) {
+            const TrackRow& r = kTrackRows[GetDlgCtrlID(track) - kIdFirstTrack];
+            int pos = (int)SendMessageW(track, TBM_GETPOS, 0, 0);
+            SendMessageW(track, TBM_SETPOS, TRUE, std::clamp(pos + notches * r.step, r.min, r.max));
+            SendMessageW(GetParent(track), WM_HSCROLL, TB_ENDTRACK, (LPARAM)track);
+        }
+        return 0;
+    }
+    if(message == WM_NCDESTROY) RemoveWindowSubclass(track, TrackProc, id);
+    return DefSubclassProc(track, message, wParam, lParam);
+}
 int CreateControls() {
     int y = kMargin;
     auto addTrackRow = [&](int i) {
@@ -174,6 +197,7 @@ int CreateControls() {
         Child(L"STATIC", Tr(r.label, r.labelEn), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
         HWND track = Child(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_BOTTOM,
                            kMargin + kLabelWidth, y, kTrackWidth, 30, kIdFirstTrack + i);
+        SetWindowSubclass(track, TrackProc, 1, 0);
         SendMessageW(track, TBM_SETRANGE, TRUE, MAKELPARAM(r.min, r.max));
         SendMessageW(track, TBM_SETLINESIZE, 0, r.step);         // 矢印キーで1刻み
         SendMessageW(track, TBM_SETPAGESIZE, 0, r.step * 4);     // PageUp/Down で4刻み

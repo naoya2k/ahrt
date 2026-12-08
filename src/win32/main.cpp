@@ -12,9 +12,10 @@
 #include "settings_dialog.h"
 #include "lang.h"
 
-constexpr UINT kSysCommandSettings = 0x0010;   // システムメニューの「設定」(下位4ビットは使えない)
-constexpr UINT kSysCommandCopy = 0x0020;       // システムメニューの「コピー」
-constexpr UINT kSysCommandPaste = 0x0030;      // システムメニューの「貼り付け」
+// システムメニューに足す項目と、右クリックのメニューの項目(システムメニューでは下位4ビットは使えない)
+constexpr UINT kSysCommandSettings = 0x0010;   // 「設定」
+constexpr UINT kSysCommandCopy = 0x0020;       // 「コピー」
+constexpr UINT kSysCommandPaste = 0x0030;      // 「貼り付け」
 
 struct Win32State {
     App app;
@@ -22,8 +23,13 @@ struct Win32State {
     Renderer renderer;
     std::wstring shellOverride;  // 起動時の引数で指定したシェル(空なら設定のシェル)
     wchar_t highSurrogate = 0;   // WM_CHAR で届いたサロゲートペアの前半
+    bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     bool inSizeMove = false;     // 窓をドラッグで動かす・大きさを変えている最中
     UINT dpi = USER_DEFAULT_SCREEN_DPI;   // 窓のある画面の DPI(96 = 拡大率 100%)
+    // 拡大率の違う画面へ移る途中(WM_GETDPISCALEDSIZE から WM_DPICHANGED まで)。この間に届く WM_SIZE は、
+    // 新しい拡大率の大きさなのに、セルはまだ古い。桁数・行数を決め直さず、移る前のものを覚えておく
+    bool dpiPending = false;
+    int dpiColumns = 0, dpiRows = 0;
 } g;
 
 // WM_CHAR で届く UTF-16 の1単位をコードポイントにする。
@@ -115,9 +121,9 @@ constexpr int kMinColumns = App::kMinColumns;
 constexpr int kMinRows = App::kMinRows;
 
 // 枠(タイトルバー・境界)の大きさ。クライアント領域 0×0 のウィンドウの矩形
-RECT WindowFrame() {
+RECT WindowFrame(UINT dpi = g.dpi) {
     RECT frame{0, 0, 0, 0};
-    AdjustWindowRectExForDpi(&frame, kWindowStyle, FALSE, 0, g.dpi);   // 枠の太さも画面の DPI で変わる
+    AdjustWindowRectExForDpi(&frame, kWindowStyle, FALSE, 0, dpi);   // 枠の太さも画面の DPI で変わる
     return frame;
 }
 
@@ -231,10 +237,10 @@ void PlaceImeWindows(HWND hwnd);
 // 設定のフォントから、セルの大きさを測る。設定の文字の大きさと行間は拡大率 100%(96 DPI)のときの px なので、
 // 窓のある画面の DPI に合わせた px にしてから測る(150% の画面なら 1.5 倍の px で、くっきり描く)。
 // 効果の大きさはセルの大きさに合わせて伸び縮みする(CellMetrics::Scale())ので、DPI にもそのまま付いてくる
-CellMetrics CellFromSettings() {
+CellMetrics CellFromSettings(UINT dpi = g.dpi) {
     const AppSettings& s = g.app.settings;
-    return Renderer::MeasureCell(s.fontName, s.wideFontName, MulDiv(s.fontSize, (int)g.dpi, USER_DEFAULT_SCREEN_DPI),
-                                 MulDiv(s.lineGap, (int)g.dpi, USER_DEFAULT_SCREEN_DPI));
+    return Renderer::MeasureCell(s.fontName, s.wideFontName, MulDiv(s.fontSize, (int)dpi, USER_DEFAULT_SCREEN_DPI),
+                                 MulDiv(s.lineGap, (int)dpi, USER_DEFAULT_SCREEN_DPI));
 }
 
 // 設定のフォント(または画面の DPI)が変わっていたら、描画・表示に渡し、桁数・行数はそのままでウィンドウの大きさを変える。
@@ -242,6 +248,10 @@ CellMetrics CellFromSettings() {
 // suggested: 拡大率の違う画面へ移ったときに Windows が勧める位置(その左上に置く)
 void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
     int cols = g.app.screen.Columns(), rows = g.app.screen.Rows();
+    if(g.dpiPending) {
+        cols = g.dpiColumns;
+        rows = g.dpiRows;
+    }
     if(!g.app.SetCell(CellFromSettings()) && !suggested) return;
     const CellMetrics& cell = g.app.cell;
 
@@ -254,7 +264,11 @@ void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
         else GetWindowRect(hwnd, &window);
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
-        if(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        HMONITOR screen = suggested ? MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST)
+                                    : MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        // ドラッグで画面の境をまたいでいる間は、はみ出していてもそのまま。ここで寄せると、
+        // 元の画面へ押し戻して、拡大率の変更が何度も行き来する
+        if(!(suggested && g.inSizeMove) && GetMonitorInfoW(screen, &monitor)) {
             // 画面に収まるように、はみ出す分は桁数・行数を減らす(セルの整数倍にそろえたまま)
             const RECT& work = monitor.rcWork;
             int maxW = work.right - work.left, maxH = work.bottom - work.top;
@@ -387,14 +401,46 @@ void PlaceImeWindows(HWND hwnd) {
     ImmReleaseContext(hwnd, imc);
 }
 
-// システムメニューに足した項目の言葉を、いまの言語にする(設定画面で言語を変えたら、次に開いたときから)
-void SetSystemMenuTexts(HMENU menu) {
+// メニューに「コピー」「貼り付け」「設定」を足す(システムメニューと、右クリックのメニュー)。言葉は開くときに入れる
+void AppendMenuItems(HMENU menu) {
+    AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
+    AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
+}
+
+// メニューを開くとき: 言葉をいまの言語にし、選択が無ければ「コピー」、クリップボードに文字が無ければ「貼り付け」を灰色に
+void UpdateMenuItems(HMENU menu) {
     ModifyMenuW(menu, kSysCommandCopy, MF_BYCOMMAND | MF_STRING, kSysCommandCopy,
                 Tr(L"コピー(&C)\tCtrl+Shift+C", L"&Copy\tCtrl+Shift+C"));
     ModifyMenuW(menu, kSysCommandPaste, MF_BYCOMMAND | MF_STRING, kSysCommandPaste,
                 Tr(L"貼り付け(&P)\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
     ModifyMenuW(menu, kSysCommandSettings, MF_BYCOMMAND | MF_STRING, kSysCommandSettings,
                 Tr(L"設定(&S)…", L"&Settings…"));
+    EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (g.app.selection.active ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(menu, kSysCommandPaste, MF_BYCOMMAND |
+                   (IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED));
+}
+
+bool RunMenuCommand(HWND hwnd, UINT command) {
+    switch(command) {
+    case kSysCommandSettings: ShowSettings(hwnd); return true;
+    case kSysCommandCopy: CopySelectionToClipboard(hwnd); return true;
+    case kSysCommandPaste: PasteFromClipboard(hwnd); return true;
+    }
+    return false;
+}
+
+// 右クリックのメニュー。p はクライアント座標
+void ShowContextMenu(HWND hwnd, POINT p) {
+    HMENU menu = CreatePopupMenu();
+    if(!menu) return;
+    AppendMenuItems(menu);
+    UpdateMenuItems(menu);
+    ClientToScreen(hwnd, &p);
+    UINT command = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, nullptr);
+    DestroyMenu(menu);
+    RunMenuCommand(hwnd, command);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -435,32 +481,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // システムメニュー(タイトルバーの右クリック、Alt+Space)に「コピー」「貼り付け」「設定」を足す
         if(HMENU menu = GetSystemMenu(hwnd, FALSE)) {
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
-            AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
-            SetSystemMenuTexts(menu);
+            AppendMenuItems(menu);
+            UpdateMenuItems(menu);
         }
         return 0;
 
     case WM_INITMENUPOPUP:
-        // システムメニューを開くとき: 言葉をいまの言語にし、
-        // 選択が無ければ「コピー」、クリップボードに文字が無ければ「貼り付け」を灰色に
-        if(HIWORD(lParam)) {
-            HMENU menu = (HMENU)wParam;
-            SetSystemMenuTexts(menu);
-            EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (app.selection.active ? MF_ENABLED : MF_GRAYED));
-            EnableMenuItem(menu, kSysCommandPaste, MF_BYCOMMAND |
-                           (IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED));
-        }
+        if(HIWORD(lParam)) UpdateMenuItems((HMENU)wParam);   // システムメニュー
         break;
 
     case WM_SYSCOMMAND:
-        switch(wParam & 0xFFF0) {
-        case kSysCommandSettings: ShowSettings(hwnd); return 0;
-        case kSysCommandCopy: CopySelectionToClipboard(hwnd); return 0;
-        case kSysCommandPaste: PasteFromClipboard(hwnd); return 0;
-        }
+        if(RunMenuCommand(hwnd, (UINT)(wParam & 0xFFF0))) return 0;
         break;
 
     case WM_TERMINAL_DATA: {
@@ -480,6 +511,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_EXITSIZEMOVE:
         g.inSizeMove = false;
+        if(g.dpiPending) {   // WM_DPICHANGED が来ないまま終わった: いまの大きさで決め直す
+            g.dpiPending = false;
+            RECT client;
+            GetClientRect(hwnd, &client);
+            app.ResizeToClient(client.right, client.bottom);
+        }
         HideSizeTip(hwnd);
         return 0;
 
@@ -510,7 +547,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 fflush(log);
             }
         }
-        app.ResizeToClient(LOWORD(lParam), HIWORD(lParam));
+        if(!g.dpiPending) app.ResizeToClient(LOWORD(lParam), HIWORD(lParam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
@@ -518,11 +555,45 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
+    case WM_GETDPISCALEDSIZE: {
+        // 拡大率の違う画面へ移る直前: 移った後の窓の大きさを答える。答えないと Windows が単純な比率で決めるが、
+        // セルの大きさは px に丸まるので、桁数×行数ぶんの大きさと合わない
+        if(IsZoomed(hwnd)) break;
+        if(!g.dpiPending) {
+            g.dpiPending = true;
+            g.dpiColumns = app.screen.Columns();
+            g.dpiRows = app.screen.Rows();
+        }
+        CellMetrics cell = CellFromSettings((UINT)wParam);
+        RECT frame = WindowFrame((UINT)wParam);
+        auto* size = reinterpret_cast<SIZE*>(lParam);
+        size->cx = g.dpiColumns * cell.width + (frame.right - frame.left);
+        size->cy = g.dpiRows * cell.height + (frame.bottom - frame.top);
+        return TRUE;
+    }
+
     case WM_DPICHANGED:
         // 拡大率の違う画面へ移った(または拡大率の設定が変わった): 文字をその DPI で測り直し、
         // 桁数×行数はそのままで窓の大きさを変える(勧められた位置の左上に置く)
         g.dpi = HIWORD(wParam);
         ApplyFont(hwnd, reinterpret_cast<const RECT*>(lParam));
+        if(g.dpiPending) {
+            g.dpiPending = false;
+            RECT client;
+            GetClientRect(hwnd, &client);
+            app.ResizeToClient(client.right, client.bottom);
+        }
+        if(FILE* log = App::AnimLog()) {   // 調査用: 勧められた位置と、実際にした大きさ
+            const RECT& s = *reinterpret_cast<const RECT*>(lParam);
+            RECT w, c;
+            GetWindowRect(hwnd, &w);
+            GetClientRect(hwnd, &c);
+            fprintf(log, "resize dpi=%u(window %u) drag=%d suggested=%ld,%ld %ldx%ld window=%ld,%ld %ldx%ld client=%ldx%ld "
+                    "cell=%dx%d screen=%dx%d\n", g.dpi, GetDpiForWindow(hwnd), g.inSizeMove, s.left, s.top,
+                    s.right - s.left, s.bottom - s.top, w.left, w.top, w.right - w.left, w.bottom - w.top,
+                    c.right, c.bottom, app.cell.width, app.cell.height, app.screen.Columns(), app.screen.Rows());
+            fflush(log);
+        }
         return 0;
 
     case WM_CHAR: {
@@ -598,13 +669,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
-    // マウス: ドラッグで範囲選択、ダブルクリックで語を選択、右クリックでコピー/ペースト
+    // マウス: ドラッグで範囲選択、ダブルクリックで語を選択、Shift+クリックで選択を伸ばす。
+    // ボタンを離したときにコピーする。中クリックで貼り付け、右クリックでメニュー(mintty の既定と同じ)
     case WM_LBUTTONDOWN: {
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         bool hadSelection = app.selection.active;
         SetCapture(hwnd);
-        app.selection.Begin(col, row);
+        g.selecting = true;
+        if(hadSelection && (wParam & MK_SHIFT)) {
+            app.selection.Update(col, row);
+            app.selection.dragging = true;
+        } else {
+            app.selection.Begin(col, row);
+        }
         if(hadSelection) InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
@@ -613,6 +691,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         SelectWordAt(app.screen, col, row, app.selection);
+        g.selecting = true;
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
@@ -632,15 +711,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_LBUTTONUP:
         if(GetCapture() == hwnd) ReleaseCapture();
         app.selection.dragging = false;
+        if(g.selecting && app.selection.active) CopySelectionToClipboard(hwnd);   // 選択は残す
+        g.selecting = false;
+        return 0;
+
+    case WM_MBUTTONDOWN:
+        PasteFromClipboard(hwnd);
         return 0;
 
     case WM_RBUTTONUP:
-        if(app.selection.active) {
-            CopySelectionToClipboard(hwnd);
-            app.ClearSelection();
-        } else {
-            PasteFromClipboard(hwnd);
-        }
+        ShowContextMenu(hwnd, POINT{(short)LOWORD(lParam), (short)HIWORD(lParam)});
         return 0;
 
     case WM_PAINT: {

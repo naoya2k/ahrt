@@ -127,7 +127,8 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
-- Selection and copy/paste (Ctrl+Shift+C / V, right click, or the system menu)
+- Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
+  right click opens a menu (also Ctrl+Shift+C / V, or the system menu)
 - 10,000 lines of scrollback
 
 Not there yet: bold/underline/italic, combining characters, mouse click reporting.
