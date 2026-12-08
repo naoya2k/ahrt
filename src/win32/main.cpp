@@ -676,16 +676,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand) {
     App& app = g.app;
+    // 引数があれば、それを起動するシェルにする(設定より優先。保存はしない)。例: ahrt.exe pwsh.exe -NoLogo
+    // 先頭の --defaults は、設定ファイルを読み書きせず既定の設定で動かす印(その後ろがシェル)
+    if(commandLine) {
+        std::wstring args = commandLine;
+        size_t first = args.find_first_not_of(L" \t");
+        const std::wstring flag = L"--defaults";
+        if(first != std::wstring::npos && args.compare(first, flag.size(), flag) == 0 &&
+           (first + flag.size() == args.size() || args[first + flag.size()] == L' ' ||
+            args[first + flag.size()] == L'\t')) {
+            AppSettings::useFile = false;
+            first = args.find_first_not_of(L" \t", first + flag.size());
+        }
+        if(first != std::wstring::npos) g.shellOverride = args.substr(first);
+    }
     app.settings.Load();
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};   // リサイズ中の札(ツールチップ)
     InitCommonControlsEx(&controls);
     app.cell = CellFromSettings();   // 窓の大きさを決めるため、窓を作る前に測る
-    // 引数があれば、それを起動するシェルにする(設定より優先。保存はしない)。例: ahrt.exe pwsh.exe -NoLogo
-    if(commandLine) {
-        std::wstring args = commandLine;
-        size_t first = args.find_first_not_of(L" \t");
-        if(first != std::wstring::npos) g.shellOverride = args.substr(first);
-    }
 
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);

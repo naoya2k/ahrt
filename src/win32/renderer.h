@@ -74,6 +74,14 @@ public:
     float bloomThreshold = 1.0f;    // これより明るい所が光る(HDR の明るさ。ふつうの白は約 0.93)
     float bloomKnee = 0.15f;        // しきい値の手前から、なめらかに光り始める幅
     float bloomIntensity = 1.8f;    // 光のにじみの強さ
+    // 光の量(リニア)で計算するときの値。しきい値は同じ(1.0 は光の量でも 1.0)。明るさの倍率は光の量に
+    // 掛けるので、白の超えた分はガンマのときと同じ。ただ、光の量で足したにじみの薄い裾は、最後にガンマを
+    // かけると明るく見える(光の量の 0.05 は、ガンマで約 0.25)ので、強さを下げる。
+    // しきい値の手前の幅は、ふつうの白い文字(光の量で約 0.85)がにじまない幅にする
+    float linearBloomKnee = 0.12f;
+    float linearBloomIntensity = 0.5f;
+    float linearFlareScale = 0.5f;      // レンズフレアの強さにかける
+    float linearExposureScale = 1.0f;   // 目の慣れ(暗くする強さ)にかける
 
     // レンズフレアの調整。明るい部分を、画面の中心を挟んだ反対側に「ゴースト」として映し、
     // 中心を囲む「ハロー」の輪と、色収差(虹色のふち)をつける。0 で無効
@@ -123,7 +131,11 @@ public:
         exposureStrength = look.exposureStrength;
         brightenStrength = look.brightenStrength;
         toneBrightness = look.toneBrightness;
+        linearLight = look.linearLight;
     }
+    // 光をリニア(光の量)で計算するか(DisplayLook::linearLight)。描く色を光の量に直して描き、
+    // 後処理も光の量で行い、最後に sRGB のガンマをかけて出す。外すと、ガンマのかかった値のまま計算する
+    bool linearLight = true;
     // 画面の明るさ(光そのものの強さ。背景色を基準に、ブルームの元を取り出す前にかける倍率。
     // 明るくすると、ふつうの文字もしきい値を超えてにじむ。DisplayLook::toneBrightness)
     float toneBrightness = 1.0f;
@@ -151,7 +163,8 @@ private:
     // 一度だけ画像に描いておき、色の行列のエフェクトで明るさ(HDR の倍率)と不透明度をかけて描く。
     // 打った瞬間の2倍の拡大でもぼやけないよう、kEmojiSupersample 倍の解像度で描く
     struct EmojiSprite {
-        ID2D1Bitmap1* bitmap = nullptr;
+        ID2D1Bitmap1* bitmap = nullptr;          // ガンマのかかった値(B8G8R8A8)
+        ID2D1Bitmap1* linearBitmap = nullptr;    // 光の量(リニア、FP16)に直した絵
         float margin = 0;           // 絵の、セルの外側の余白(px。インクのはみ出しのため)
         int colorCount = 0;         // 主な色(花火の色)
         Color colors[4] = {};
@@ -191,6 +204,13 @@ private:
                         ID3D11ShaderResourceView* src2 = nullptr, bool additive = false,
                         ID3D11ShaderResourceView* src3 = nullptr);
 
+    // 描く色(linearLight なら光の量に直す)。intensity は HDR の明るさの倍率(ガンマのかかった値に掛ける)
+    D2D1_COLOR_F Col(Color c, float intensity = 1.0f) const;
+    float BellBoost() const;
+    static constexpr float kLinearBellBoost = 4.0f;   // ベルの玉と縁の光(光の量の絵のとき)
+    static constexpr float kLeakIntensity = 2.7f;     // ベルの光漏れの芯の明るさ(倍率)
+    void FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, int layers);
+    static constexpr float kGlowPeak = 0.6f;   // 芯の縁での淡い光の濃さ(光の量の絵のとき)
     const GlyphShape& Shape(char32_t ch, int cells);
     static FontKind KindOf(char32_t ch, int cells);
     static float EmSizeForHeight(IDWriteFactory* dwrite, const wchar_t* family, float height);
@@ -257,6 +277,19 @@ private:
     ID3D11SamplerState* linear_ = nullptr;
     ID3D11BlendState* additiveBlend_ = nullptr;
     ID3D11Buffer* params_ = nullptr;
+    // ベルの光漏れ(LeakPS が HDR の絵に足す)。DrawScene で決め、PostProcess の初めに描く。シェーダーの Leak と同じ並び
+    struct LeakParams {
+        float shape[2][4] = {};     // 中心 x, y(px)、半径 rx, ry(px)
+        float misc[2][4] = {};      // 傾きの cos, sin、ノイズの種、(空き)
+        float color[2][4] = {};     // 芯の色(描く絵の表し方で。強さを掛けたもの)
+        float time = 0;             // 進み(0〜1。形がゆっくり流れる)
+        float active = 0;           // 0 なら描かない
+        float pad[2] = {};
+    };
+    static_assert(sizeof(LeakParams) == 112, "LeakParams must match the shader's cbuffer Leak");
+    LeakParams leak_;
+    ID3D11PixelShader* leakPs_ = nullptr;
+    ID3D11Buffer* leakBuffer_ = nullptr;
 
     // Direct2D と DirectWrite
     ID2D1Factory1* factory_ = nullptr;
@@ -265,6 +298,8 @@ private:
     ID2D1Bitmap1* sceneBitmap_ = nullptr;       // scene テクスチャを Direct2D の描画先にしたもの
     ID2D1SolidColorBrush* brush_ = nullptr;
     IDWriteFactory* dwrite_ = nullptr;
+    IDWriteRenderingParams* defaultTextParams_ = nullptr;   // 文字の補正: システムの既定(ガンマのかかった絵)
+    IDWriteRenderingParams* linearTextParams_ = nullptr;    // 文字の補正: gamma 1.0・強調なし(光の量の絵)
     IDWriteTextFormat* formats_[FontKindCount] = {};
     float baseline_ = 0;            // セルの上端から、半角フォントのベースラインまで
     std::unordered_map<uint64_t, GlyphShape> shapes_;   // key = ch | kind << 32

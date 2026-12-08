@@ -69,7 +69,7 @@ Shift+PageUp/PageDown) slides the whole screen.
 A terminal bell is a burst of light at the cursor that sets off a lens flare, plus a warm,
 film-camera-style light leak from a random corner.
 
-<p align="center"><img src="doc/images/bell.gif" alt="The bell: lens flare ghosts and a warm light leak" width="640"></p>
+<p align="center"><img src="doc/images/bell.gif" alt="The bell: lens flare ghosts and a warm light leak" width="600"></p>
 
 ### Emoji that glow
 
@@ -92,6 +92,13 @@ Because the frame is rendered in HDR and tone-mapped at the end, brightness is a
 lifting the black background. Above 100 % ordinary text starts to glow, so it reads as brighter than white:
 an orange line that clips to white at its core keeps its orange halo. Moving the window to a dimmer monitor or a
 projector mid-talk is one flick of the wheel, and anti-aliased edges brighten cleanly instead of fattening.
+
+The whole pipeline works in linear light: glyph anti-aliasing, fades, additive sparks and the cursor, bloom,
+lens flare and exposure all mix as light, and sRGB gamma is applied once at the end. Glyphs are rasterized
+with DirectWrite's gamma correction off (gamma 1.0, no contrast boost), because blending is already linear and
+the default correction would thicken every edge a second time. Effect brightness is
+"times the light of that color", so a glowing orange stays orange. Untick *linear light* in the settings to
+compare with the 0.2.0 gamma-space rendering.
 **Ctrl+mouse wheel** changes the font size (the window resizes, columns × rows stay).
 
 ### Japanese input, on the spot
@@ -150,6 +157,8 @@ make dist     # put the exe, license and third-party notices into bin/dist/
 
 The default shell is `C:\cygwin64\bin\bash.exe --login -i` if it exists, otherwise `powershell.exe -NoLogo`.
 Change it in the settings window, or pass a command line: `bin/ahrt.exe pwsh.exe -NoLogo`.
+Put `--defaults` first (`bin/ahrt.exe --defaults`, or `bin/ahrt.exe --defaults wsl.exe ~`) to start with the default settings:
+the settings file is neither read nor written, which is handy for comparing looks or taking screenshots.
 
 The executable is statically linked, so it needs no MinGW DLLs.
 

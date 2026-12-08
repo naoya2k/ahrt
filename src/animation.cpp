@@ -1351,6 +1351,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         // 光漏れ: 毎回ちがう隅から、暖色の大きな光を2つにじませる。
         //   1つ目: 選んだ隅の少し外に中心を置いた、大きな楕円。隅に沿って流れる
         //   2つ目: その隅の隣の辺の、どこか外側に置いた、小さめの楕円。1つ目と逆へ流れる
+        const float kLeakSpread = 1.5f;   // 光漏れの広がり(楕円の半径に掛ける)
         static const Color warm[] = {Rgb(255, 120, 40), Rgb(255, 70, 110), Rgb(255, 180, 70), Rgb(255, 80, 50),
                                         Rgb(230, 90, 200)};
         const int warmCount = (int)(sizeof(warm) / sizeof(warm[0]));
@@ -1361,10 +1362,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         LeakBlob& a = leakBlobs_[0];
         a.x = cornerX + sx * w * 0.08f;
         a.y = cornerY + sy * h * 0.05f;
-        a.rx = w * (0.5f + 0.2f * Random());
-        a.ry = h * (0.35f + 0.15f * Random());
+        a.rx = w * (0.5f + 0.2f * Random()) * kLeakSpread;
+        a.ry = h * (0.35f + 0.15f * Random()) * kLeakSpread;
         a.angle = sx * sy * (20.0f + 25.0f * Random());   // 隅から斜めに差し込む
         a.color = warm[std::min(warmCount - 1, (int)(Random() * warmCount))];
+        a.seed = Random() * 64.0f;
         leakDrift_[0][0] = -sx * w * 0.12f;                // 隅から内側へ、辺に沿って流れる
         leakDrift_[0][1] = 0;
         LeakBlob& b = leakBlobs_[1];
@@ -1376,10 +1378,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             b.x = cornerX - sx * w * (0.35f + 0.3f * Random());
             b.y = cornerY + sy * h * 0.08f;
         }
-        b.rx = w * (0.25f + 0.15f * Random());
-        b.ry = h * (0.25f + 0.15f * Random());
+        b.rx = w * (0.25f + 0.15f * Random()) * kLeakSpread;
+        b.ry = h * (0.25f + 0.15f * Random()) * kLeakSpread;
         b.angle = (Random() - 0.5f) * 60.0f;
         b.color = warm[std::min(warmCount - 1, (int)(Random() * warmCount))];
+        b.seed = Random() * 64.0f;
         leakDrift_[1][0] = sideVertical ? 0 : sx * w * 0.08f;
         leakDrift_[1][1] = sideVertical ? sy * h * 0.1f : 0;
     } else if(bellActive_) {
@@ -1418,17 +1421,21 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 }
 
 // ---------------------------------------------------------------------------
-// ベル: 白い玉がレンズフレアを起こし、画面の縁が光り、隅から光が漏れる(96tick = 0.4秒)
+// ベル: 白い玉がレンズフレアを起こし、画面の縁が光り、隅から光が漏れる(240tick = 1.0秒。玉と縁は 0.4 秒ほどで消え、
+// 光漏れがその後もゆっくり残る)
 // ---------------------------------------------------------------------------
 bool BellAt(float t, BellDraw& out) {
     out = BellDraw{};
-    const float duration = 96.0f;
+    const float duration = 240.0f;
     if(t < 0.0f || t >= duration) return false;
     out.progress = t / duration;
     // 縁: 4tick で立ち上がり、すぐ引く
     out.edge = t < 4.0f ? t / 4.0f : std::exp(-(t - 4.0f) / 14.0f);
-    // 光漏れ: 6tick でにじみ込み、ゆっくり引く(玉や縁より長く残る)
-    out.leak = t < 6.0f ? t / 6.0f : std::exp(-(t - 6.0f) / 30.0f);
+    // 光漏れ: 6tick でにじみ込み、終わり(1.0 秒)でちょうど 0 になるよう (1 - u)³ で引く。
+    // 指数で引いて終わりで打ち切ると、薄い光が残ったまま急に消えて見えた(光の量の絵では、薄い光もガンマで持ち上がる)
+    const float leakRise = 6.0f;
+    float u = std::clamp((t - leakRise) / (duration - leakRise), 0.0f, 1.0f);
+    out.leak = t < leakRise ? t / leakRise : (1.0f - u) * (1.0f - u) * (1.0f - u);
     const float peak = 12.0f;   // 明るさの山(花火の火花のふつうの明るさは 1.8)
     // 2tick で立ち上がり、指数で引く(0.3秒ほどでほぼ消える)
     float rise = std::min(1.0f, t / 2.0f);

@@ -248,6 +248,7 @@ struct LeakBlob {
     float rx = 0, ry = 0;           // 半径(px)
     float angle = 0;                // 傾き(度)
     Color color = 0;
+    float seed = 0;                 // 形のゆがみ(ノイズ)の種。鳴るたびに変える
 };
 struct BellDraw {
     bool active = false;

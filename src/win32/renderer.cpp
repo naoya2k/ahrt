@@ -15,10 +15,43 @@ template<class T> static void SafeRelease(T*& p) {
 static const CLSID kClsidColorMatrix = {0x921F03D6, 0x641C, 0x47DF, {0x85, 0x2D, 0xB4, 0xBB, 0x61, 0x53, 0xAE, 0x11}};
 constexpr UINT32 kColorMatrixPropMatrix = 0;   // D2D1_COLORMATRIX_PROP_COLOR_MATRIX
 
-// Color に明るさの倍率をかけた色。倍率が 1 を超えると HDR の明るさ(1.0 超え)になる
+// Color に明るさの倍率をかけた色。倍率が 1 を超えると HDR の明るさ(1.0 超え)になる。
+// ガンマのかかった値(sRGB の 0〜255 を 255 で割っただけ)
 static D2D1_COLOR_F ToColor(Color c, float intensity = 1.0f) {
     return D2D1::ColorF(RedOf(c) / 255.0f * intensity, GreenOf(c) / 255.0f * intensity,
                         BlueOf(c) / 255.0f * intensity, 1.0f);
+}
+
+// sRGB のガンマのかかった値を、光の量(リニア)にする。1 を超える HDR の値も、同じ式を延ばして扱う
+static float SrgbToLinear(float v) {
+    if(v <= 0.0f) return 0.0f;
+    return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+// 光の量(リニア)で描くときの色。明るさの倍率は「その色の光の何倍か」として、光の量に掛ける。
+// 白なら、しきい値(1.0)を超える分は、ガンマのかかった値に掛けたときと同じ(k - 1)になるので、
+// これまで手で決めてきたブルームやレンズフレアの強さの元が、そのまま保たれる。色のついた光は、
+// 明るくしても色合いが変わらない(ガンマのかかった値に掛けると、色の比率が光の量では k^2.2 でずれる)。
+// 「ガンマのかかった値に掛けた後の色を光の量にする」と、1 を超える分が k^2.4 で増え、ベルの玉(12)などは
+// 光の量で数百倍になって、ブルームとレンズフレアが強くなりすぎた(複数行の白い光で、文字の塊のゴーストが出た)
+static D2D1_COLOR_F ToLinearColor(Color c, float intensity = 1.0f) {
+    return D2D1::ColorF(SrgbToLinear(RedOf(c) / 255.0f) * intensity, SrgbToLinear(GreenOf(c) / 255.0f) * intensity,
+                        SrgbToLinear(BlueOf(c) / 255.0f) * intensity, 1.0f);
+}
+
+// float を 16ビットの浮動小数(half)にする(絵文字の絵を光の量で持つため)。範囲の外は最大値に
+static uint16_t FloatToHalf(float f) {
+    if(!(f > 0.0f)) return 0;
+    if(f >= 65504.0f) return 0x7BFF;
+    int exponent;
+    float mantissa = std::frexp(f, &exponent);   // f = mantissa * 2^exponent、0.5 <= mantissa < 1
+    int e = exponent + 14;                       // half の指数(バイアス 15、1.m の形)
+    if(e <= 0)                                   // 非正規化数
+        return (uint16_t)std::lround(std::ldexp(f, 24));
+    int m = (int)std::lround((mantissa * 2.0f - 1.0f) * 1024.0f);
+    if(m == 1024) { m = 0; ++e; }
+    if(e >= 31) return 0x7BFF;
+    return (uint16_t)((e << 10) | m);
 }
 
 // ---------------------------------------------------------------------------
@@ -51,10 +84,38 @@ cbuffer Params : register(b0) {
     float3 background;      // 既定の背景色。露出はこの色を基準に掛ける(背景の黒は持ち上げない)
     float backgroundLuma;   // その明るさ
     float4 around;          // 明るさを測るカーソルのまわり(中心 xy と、半分の幅・高さ zw。UV)。z = 0 で無し
+    float linearLight;      // 1: 絵は光の量(リニア)。最後にガンマをかけて出す。0: 絵はガンマのかかった値のまま
+    float3 pad2;
+};
+// ベルの光漏れ(LeakPS)。renderer.h の LeakParams と同じ並び
+cbuffer Leak : register(b1) {
+    float4 leakShape[2];    // 中心 xy(px)、半径 zw(px)
+    float4 leakMisc[2];     // 傾きの cos, sin、ノイズの種
+    float4 leakColor[2];    // 芯の色(強さを掛けたもの)
+    float leakTime;         // 進み(0〜1)
+    float leakActive;
+    float2 leakPad;
 };
 
-// 明るさ(輝度)。背景より明るい分だけを数え、1 で抑える(光る効果を「画面が明るい」に数えすぎないように)
+// sRGB のガンマ。1 を超える HDR の値も、同じ式を延ばして扱う
+float3 ToLinear(float3 c) {
+    c = max(c, 0);
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+float3 ToGamma(float3 c) {
+    c = max(c, 0);
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
+}
+
+// 背景色(絵と同じ表し方: 光の量か、ガンマのかかった値か)
+float3 Background() {
+    return linearLight > 0 ? ToLinear(background) : background;
+}
+
+// 明るさ(輝度)。背景より明るい分だけを数え、1 で抑える(光る効果を「画面が明るい」に数えすぎないように)。
+// 目の慣れの基準(kBrightenReference など)はガンマのかかった値で決めたので、光の量の絵でもガンマに直して測る
 float LumaAboveBackground(float3 c) {
+    if(linearLight > 0) c = ToGamma(c);
     return clamp(dot(c, float3(0.2126, 0.7152, 0.0722)) - backgroundLuma, 0, 1);
 }
 
@@ -76,22 +137,13 @@ float4 Box4(float2 uv) {
     return s * 0.25;
 }
 
-// sRGB のガンマ(この後処理の絵は、ガンマのかかった値のまま。1 を超える HDR の値も、同じ式を延ばして扱う)
-float3 ToLinear(float3 c) {
-    c = max(c, 0);
-    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
-}
-float3 ToGamma(float3 c) {
-    c = max(c, 0);
-    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
-}
-
 // 光の強さ(画面の明るさの設定)をかけた色。背景色を基準にかける(背景の黒は持ち上げない)。
 // ガンマのかかった値をそのまま倍にすると、光の量では約 2.2 乗(3 倍で約 11 倍)になってしまうので、
-// いったん光の量(リニア)に直してかけ、ガンマに戻す
+// 光の量でかける(ガンマのかかった絵なら、いったん光の量に直してかけ、ガンマに戻す)
 float3 Lit(float3 c) {
     if(lightScale == 1) return c;
     float3 bg = ToLinear(background);
+    if(linearLight > 0) return max(bg + (c - bg) * lightScale, 0);
     return ToGamma(bg + (ToLinear(c) - bg) * lightScale);
 }
 
@@ -215,12 +267,57 @@ float4 MeasurePS(V i) : SV_Target {
     return float4(sum / (w * h), luma / (w * h), local, 1);
 }
 
+// グラディエントノイズ(-0.7〜0.7 くらい)と、その重ね合わせ(fBm)
+float2 Hash2(float2 p) {
+    p = float2(dot(p, float2(127.1, 311.7)), dot(p, float2(269.5, 183.3)));
+    return frac(sin(p) * 43758.5453) * 2 - 1;
+}
+float Noise(float2 p) {
+    float2 i = floor(p), f = frac(p);
+    float2 u = f * f * (3 - 2 * f);
+    return lerp(lerp(dot(Hash2(i), f), dot(Hash2(i + float2(1, 0)), f - float2(1, 0)), u.x),
+                lerp(dot(Hash2(i + float2(0, 1)), f - float2(0, 1)), dot(Hash2(i + 1), f - 1), u.x), u.y);
+}
+float Fbm(float2 p) {
+    float s = 0, a = 0.5;
+    [unroll] for(int k = 0; k < 4; ++k) { s += a * Noise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return s;
+}
+
+// ベルの光漏れ: 楕円の中の位置を、ノイズでゆがめて(ドメインワープ)、むにょっとした形の光にする。
+// 明るさは中心から外へ (1 - r²) でなめらかに 0 へ(段を作らない。2 乗より裾が長く、広く薄く広がる)。さらに別のノイズで濃淡のむらをつける。
+// 進み(leakTime)とともに、ゆがみがゆっくり流れて形が変わる。HDR の絵に足す(ブルームと露出の前)
+float4 LeakPS(V i) : SV_Target {
+    float3 sum = 0;
+    [unroll] for(int k = 0; k < 2; ++k) {
+        float4 s = leakShape[k];
+        if(s.z <= 0) continue;
+        float2 d = i.pos.xy - s.xy;
+        float c = leakMisc[k].x, sn = leakMisc[k].y, seed = leakMisc[k].z;
+        float2 p = float2(d.x * c + d.y * sn, -d.x * sn + d.y * c) / s.zw;   // 楕円の中で、縁が 1
+        float t = leakTime;
+        float2 w = float2(Fbm(p * 1.3 + seed + float2(t * 0.8, 0)),
+                          Fbm(p * 1.3 + seed + 5.2 + float2(0, t * 0.8)));
+        float2 q = p + w * 0.6;
+        float2 w2 = float2(Fbm(q * 2.4 + seed + 11.3 - t * 0.5), Fbm(q * 2.4 + seed + 3.7 + t * 0.5));
+        q += w2 * 0.22;
+        float f = saturate(1 - dot(q, q));
+        float mottle = max(0, 0.85 + 0.6 * Fbm(q * 3.1 + seed + 23.1 + t * 0.4));
+        sum += leakColor[k].rgb * f * mottle;
+    }
+    return float4(sum, 0);
+}
+
 // 光の強さは、元の絵にかける(ブルームは、もうかけた絵から作っている)。レンズフレアは明るい効果だけから
 // 作るので、ここで同じ倍率をかける(ふつうの文字はゴーストを作らない)
 float4 CompositePS(V i) : SV_Target {
     float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, i.uv).rgb * intensity
              + flare.Sample(linearClamp, i.uv).rgb * flareIntensity * lightScale;
-    c = background + (c - background) * exposure;
+    float3 bg = Background();
+    c = bg + (c - bg) * exposure;
+    // 光の量の絵は、ここで sRGB のガンマをかけて出す。トーンカーブ(SoftClip)はガンマのかかった値で決めたので、
+    // ガンマをかけた後にかける(どちらの絵でも、100% のときの文字の見た目が同じになる)
+    if(linearLight > 0) c = ToGamma(c);
     return float4(SoftClip(max(c, 0)), 1);
 }
 )";
@@ -232,7 +329,30 @@ struct PostParams {
     float chroma, aspect, exposure, lightScale;
     float bgR, bgG, bgB, bgLuma;
     float aroundX, aroundY, aroundRX, aroundRY;
+    float linearLight, pad2, pad3, pad4;
 };
+
+D2D1_COLOR_F Renderer::Col(Color c, float intensity) const {
+    return linearLight ? ToLinearColor(c, intensity) : ToColor(c, intensity);
+}
+
+// ベルの玉と縁の光の倍率。光の量の絵では、明るさの倍率は「光の何倍か」なので、ガンマのかかった値に掛けていた
+// ころ(玉の 12 は光の量で約 240 倍)より、ずっと控えめになる。目がくらむ光源らしさを戻すため、光の量のときだけ強める
+float Renderer::BellBoost() const { return linearLight ? kLinearBellBoost : 1.0f; }
+
+// 芯のまわりの淡い光(光の量の絵で使う)。いまのブラシの色で、芯の縁(inner)で peak、外の縁(outer)で 0 になるよう、
+// 外側ほど薄れる光を同心の円の足し合わせで描く(加算合成の中で呼ぶ)。
+// 縁のくっきりした平らな円 1 枚だと、光の量の絵ではガンマをかけたときに淡い所が持ち上がって、円の縁が目立つ
+void Renderer::FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, int layers) {
+    if(outer <= inner || peak <= 0.0f) return;
+    auto falloff = [&](float t) { return peak * (1.0f - t) * (1.0f - t); };   // t: 芯の縁 0 → 外の縁 1
+    for(int i = 0; i < layers; ++i) {
+        float t0 = (float)i / layers, t1 = (float)(i + 1) / layers;
+        float r = inner + (outer - inner) * t1;              // この円の内側すべてに、この層の分が足される
+        brush_->SetOpacity(std::clamp(falloff(t0) - falloff(t1), 0.0f, 1.0f));
+        dc_->FillEllipse(D2D1::Ellipse(c, r, r), brush_);
+    }
+}
 
 // 16ビットの浮動小数(half)を float にする(露出の測りを CPU で読むため)
 static float HalfToFloat(uint16_t h) {
@@ -300,7 +420,10 @@ bool Renderer::CreateFonts() {
 void Renderer::ReleaseFonts() {
     for(auto& kv : shapes_) SafeRelease(kv.second.layout);
     shapes_.clear();
-    for(auto& kv : sprites_) SafeRelease(kv.second.bitmap);
+    for(auto& kv : sprites_) {
+        SafeRelease(kv.second.bitmap);
+        SafeRelease(kv.second.linearBitmap);
+    }
     sprites_.clear();
     for(auto& f : formats_) SafeRelease(f);
 }
@@ -325,8 +448,12 @@ void Renderer::Release() {
     SafeRelease(linear_);
     SafeRelease(additiveBlend_);
     SafeRelease(params_);
+    SafeRelease(leakPs_);
+    SafeRelease(leakBuffer_);
     SafeRelease(brush_);
     SafeRelease(colorMatrix_);
+    SafeRelease(defaultTextParams_);
+    SafeRelease(linearTextParams_);
     SafeRelease(dc_);
     SafeRelease(d2dDevice_);
     if(frameWait_) CloseHandle(frameWait_);
@@ -390,6 +517,21 @@ bool Renderer::CreateDevice() {
         dc_->SetDpi(96.0f, 96.0f);   // DIP = px
         // 描画先が浮動小数なので ClearType は使えない
         dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        // 文字のアンチエイリアスの補正。DirectWrite の既定(システムの設定。gamma 1.8〜2.2 とコントラストの強調)は、
+        // ガンマのかかった値の描き先で混ぜる前提で、縁の濃さを「光の量で混ぜたように見える」よう補正する。
+        // 光の量の絵では、混ぜ合わせがもう光の量なので、補正を重ねないよう gamma 1.0・強調なしのものを使う
+        SafeRelease(defaultTextParams_);
+        SafeRelease(linearTextParams_);
+        if(SUCCEEDED(dwrite_->CreateRenderingParams(&defaultTextParams_))) {
+            IDWriteFactory1* dwrite1 = nullptr;
+            if(SUCCEEDED(dwrite_->QueryInterface(__uuidof(IDWriteFactory1), reinterpret_cast<void**>(&dwrite1)))) {
+                IDWriteRenderingParams1* params = nullptr;
+                if(SUCCEEDED(dwrite1->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                        defaultTextParams_->GetRenderingMode(), &params)))
+                    linearTextParams_ = params;
+                dwrite1->Release();
+            }
+        }
         ok = SUCCEEDED(dc_->CreateSolidColorBrush(ToColor(kDefaultFg), &brush_));
         // エフェクトの途中の絵を浮動小数で持つ(絵文字に 1 を超える明るさをかけても、途中で切り詰めない)
         D2D1_RENDERING_CONTROLS controls{};
@@ -432,7 +574,7 @@ bool Renderer::CompileShaders() {
     ok = ok && pixel("PrefilterPS", &prefilterPs_) && pixel("DownsamplePS", &downsamplePs_) &&
          pixel("UpsamplePS", &upsamplePs_) && pixel("MaxDownPS", &maxDownPs_) &&
          pixel("FlarePS", &flarePs_) && pixel("MeasurePS", &measurePs_) &&
-         pixel("CompositePS", &compositePs_);
+         pixel("CompositePS", &compositePs_) && pixel("LeakPS", &leakPs_);
     if(!ok) return false;
 
     D3D11_SAMPLER_DESC sampler{};
@@ -456,7 +598,9 @@ bool Renderer::CompileShaders() {
     buffer.ByteWidth = sizeof(PostParams);
     buffer.Usage = D3D11_USAGE_DEFAULT;
     buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    return SUCCEEDED(device_->CreateBuffer(&buffer, nullptr, &params_));
+    if(FAILED(device_->CreateBuffer(&buffer, nullptr, &params_))) return false;
+    buffer.ByteWidth = sizeof(LeakParams);
+    return SUCCEEDED(device_->CreateBuffer(&buffer, nullptr, &leakBuffer_));
 }
 
 bool Renderer::CreateRenderTexture(RenderTexture& rt, int width, int height) {
@@ -803,9 +947,10 @@ Renderer::EmojiSprite* Renderer::Sprite(char32_t ch, int cells) {
     dc_->GetTarget(&previous);
     dc_->SetTarget(sprite.bitmap);
     dc_->BeginDraw();
+    dc_->SetTextRenderingParams(defaultTextParams_);   // この絵はガンマのかかった値(8 ビット)
     dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
     dc_->SetTransform(D2D1::Matrix3x2F::Scale(k, k));
-    brush_->SetColor(ToColor(kDefaultFg));
+    brush_->SetColor(ToColor(kDefaultFg));   // 絵文字は自分の色で描かれる(この絵はガンマのかかった値で持つ)
     brush_->SetOpacity(1.0f);
     dc_->DrawTextLayout(D2D1::Point2F(sprite.margin, sprite.margin + shape.originY), shape.layout, brush_,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
@@ -825,6 +970,26 @@ Renderer::EmojiSprite* Renderer::Sprite(char32_t ch, int cells) {
            SUCCEEDED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) {
             sprite.colorCount = DominantColors(mapped.bits, mapped.pitch, (int)w, (int)h, sprite.colors,
                                                sprite.shares, 4);
+            // 光の量(リニア)で描くときの絵: 不透明度で割り戻した色を光の量に直し、また掛ける(FP16)
+            std::vector<uint16_t> pixels((size_t)w * h * 4);
+            for(UINT32 y = 0; y < h; ++y) {
+                const uint8_t* row = mapped.bits + (size_t)y * mapped.pitch;
+                for(UINT32 x = 0; x < w; ++x) {
+                    const uint8_t* p = row + x * 4;   // B, G, R, A(不透明度を掛けた値)
+                    float a = p[3] / 255.0f;
+                    uint16_t* out = &pixels[((size_t)y * w + x) * 4];
+                    out[3] = FloatToHalf(a);
+                    for(int c = 0; c < 3; ++c) {
+                        float v = a > 0.0f ? SrgbToLinear(p[2 - c] / 255.0f / a) * a : 0.0f;
+                        out[c] = FloatToHalf(v);   // R, G, B の順
+                    }
+                }
+            }
+            D2D1_BITMAP_PROPERTIES1 linearProps = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+            if(FAILED(dc_->CreateBitmap(D2D1::SizeU(w, h), pixels.data(), w * 8, linearProps,
+                                        &sprite.linearBitmap)))
+                sprite.linearBitmap = nullptr;
             readable->Unmap();
         }
         readable->Release();
@@ -884,8 +1049,10 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                          const Selection& selection) {
     dc_->SetTarget(sceneBitmap_);
     dc_->BeginDraw();
+    // 文字の補正: 光の量の絵では補正なし(gamma 1.0)、ガンマのかかった絵ではシステムの既定
+    dc_->SetTextRenderingParams(linearLight && linearTextParams_ ? linearTextParams_ : defaultTextParams_);
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
-    dc_->Clear(ToColor(kDefaultBg));
+    dc_->Clear(Col(kDefaultBg));
 
     // セルの背景と選択(静的)
     for(int y = 0; y < screen.Rows(); ++y) {
@@ -893,7 +1060,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             const TerminalCell& cell = screen.CellAt(x, y);
             bool selected = selection.ContainsCell(screen, x, y);
             if(cell.bg == kDefaultBg && !selected) continue;
-            brush_->SetColor(ToColor(selected ? kSelectionBg : cell.bg));
+            brush_->SetColor(Col(selected ? kSelectionBg : cell.bg));
             brush_->SetOpacity(1.0f);
             dc_->FillRectangle(D2D1::RectF((float)(x * cell_.width), (float)(y * cell_.height),
                 (float)((x + 1) * cell_.width), (float)((y + 1) * cell_.height)), brush_);
@@ -976,7 +1143,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 d.y += (newRow - row) * cell_.height;
             }
         }
-        brush_->SetColor(ToColor(d.look.color, d.look.intensity));
+        brush_->SetColor(Col(d.look.color, d.look.intensity));
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
         // スクロールで流れ去る・滑り込む文字は、スクロールした範囲で切り抜く(範囲の縁から出入りする)
         if(d.clipped) {
@@ -992,10 +1159,12 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         if(sprite) {
             // カラーの絵文字: 絵に、明るさ(HDR の倍率。1 を超えるとブルームとレンズフレアで光る)と
             // 不透明度(消去のフェードを含む)を色の行列でかけて描く。色は絵文字自身の色のまま
+            // 光の量で描くときは、光の量に直した絵を使う(明るさの倍率は、ふつうの文字と同じく光の量に掛ける)
+            const bool lin = linearLight && sprite->linearBitmap;
             float k = d.look.intensity;
             float a = std::clamp(d.look.alpha * d.look.fade, 0.0f, 1.0f);
             D2D1_MATRIX_5X4_F m = D2D1::Matrix5x4F(k, 0, 0, 0,  0, k, 0, 0,  0, 0, k, 0,  0, 0, 0, a,  0, 0, 0, 0);
-            colorMatrix_->SetInput(0, sprite->bitmap);
+            colorMatrix_->SetInput(0, lin ? sprite->linearBitmap : sprite->bitmap);
             colorMatrix_->SetValue(kColorMatrixPropMatrix, D2D1_PROPERTY_TYPE_MATRIX_5X4,
                                    reinterpret_cast<const BYTE*>(&m), sizeof(m));
             dc_->SetTransform(D2D1::Matrix3x2F::Scale(1.0f / kEmojiSupersample, 1.0f / kEmojiSupersample) *
@@ -1023,9 +1192,13 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         for(const ParticleDraw& p : particles_) {
             if(p.alpha <= 0.0f || p.radius <= 0.0f) continue;
             D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
-            brush_->SetColor(ToColor(p.color, p.intensity));
-            brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
-            dc_->FillEllipse(D2D1::Ellipse(c, p.radius * p.halo, p.radius * p.halo), brush_);
+            brush_->SetColor(Col(p.color, p.intensity));
+            if(linearLight)
+                FillGlow(c, p.radius, p.radius * p.halo, p.alpha * kGlowPeak, 8);
+            else {
+                brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
+                dc_->FillEllipse(D2D1::Ellipse(c, p.radius * p.halo, p.radius * p.halo), brush_);
+            }
             brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
             dc_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
         }
@@ -1034,30 +1207,32 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
 
     // ベル(すべて加算合成。HDR の明るさで描くので、ブルームで光る)
     BellDraw bell = visual.Bell();
+    leak_ = LeakParams{};
     if(bell.active) {
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
         float w = (float)width_, h = (float)height_;
 
-        // 光漏れ: 暖色の大きな楕円を、外側ほど大きく薄い層として重ね、中心へなめらかに濃くなる光にする
-        // (グラデーションのブラシを使わず、同心の楕円を足し合わせる)
+        // 光漏れ: ここでは描かず、後処理の初めに LeakPS が HDR の絵へ足す(ノイズでゆがめた、なめらかな光)。
+        // 以前は同心の楕円を 16 枚重ねていたが、段差が見え(光の量の絵では特に)、形も楕円のままだった
         if(bell.leak > 0.0f) {
-            const int layers = 16;
-            for(const LeakBlob& b : bell.blobs) {
+            for(int i = 0; i < 2; ++i) {
+                const LeakBlob& b = bell.blobs[i];
                 if(b.rx <= 0.0f || b.ry <= 0.0f) continue;
-                dc_->SetTransform(D2D1::Matrix3x2F::Rotation(b.angle, D2D1::Point2F(b.x, b.y)));
-                brush_->SetColor(ToColor(b.color, 1.4f));
-                brush_->SetOpacity(std::clamp(bell.leak * 0.06f, 0.0f, 1.0f));
-                for(int i = 0; i < layers; ++i) {
-                    float s = 1.0f - (float)i / layers;   // 外側の層から
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(b.x, b.y), b.rx * s, b.ry * s), brush_);
-                }
+                float rad = b.angle * 3.14159265f / 180.0f;
+                D2D1_COLOR_F c = Col(b.color, kLeakIntensity * bell.leak);
+                leak_.shape[i][0] = b.x;  leak_.shape[i][1] = b.y;
+                leak_.shape[i][2] = b.rx; leak_.shape[i][3] = b.ry;
+                leak_.misc[i][0] = std::cos(rad); leak_.misc[i][1] = std::sin(rad);
+                leak_.misc[i][2] = b.seed;
+                leak_.color[i][0] = c.r; leak_.color[i][1] = c.g; leak_.color[i][2] = c.b;
+                leak_.active = 1.0f;
             }
-            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            leak_.time = bell.progress;
         }
 
         // 画面の縁: 外側ほど濃い細い帯を重ねて、内側へなめらかに薄れる光にする
         if(bell.edge > 0.0f) {
-            brush_->SetColor(ToColor(Rgb(170, 200, 255), 3.0f));
+            brush_->SetColor(Col(Rgb(170, 200, 255), 3.0f * BellBoost()));
             const int bands = 12;
             const float bandWidth = 2.0f;
             for(int i = 0; i < bands; ++i) {
@@ -1074,9 +1249,15 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         // 白い玉(カーソルの位置と、中央へ寄った所): 淡く大きな光と明るい芯を重ねる。
         // 明るさが 1 を大きく超えるので、ブルームとレンズフレア(色つきのゴーストとハロー)が起きる
         if(bell.radius > 0.0f && bell.intensity > 0.0f) {
-            brush_->SetColor(ToColor(Rgb(255, 255, 255), bell.intensity));
+            brush_->SetColor(Col(Rgb(255, 255, 255), bell.intensity * BellBoost()));
             D2D1_POINT_2F centers[] = {D2D1::Point2F(bell.cursorX, bell.cursorY), D2D1::Point2F(bell.cx, bell.cy)};
             for(const D2D1_POINT_2F& c : centers) {
+                if(linearLight) {
+                    FillGlow(c, bell.radius, bell.radius * 3.0f, kGlowPeak, 16);
+                    brush_->SetOpacity(1.0f);
+                    dc_->FillEllipse(D2D1::Ellipse(c, bell.radius, bell.radius), brush_);
+                    continue;
+                }
                 brush_->SetOpacity(0.12f);
                 dc_->FillEllipse(D2D1::Ellipse(c, bell.radius * 3.0f, bell.radius * 3.0f), brush_);
                 brush_->SetOpacity(0.35f);
@@ -1094,7 +1275,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         float h = (float)height_;
         float top = h * (screen.HistorySize() - screen.ViewOffset()) / total;
         float bottom = top + std::max(8.0f, h * screen.Rows() / total);
-        brush_->SetColor(ToColor(Rgb(150, 170, 220)));
+        brush_->SetColor(Col(Rgb(150, 170, 220)));
         brush_->SetOpacity(0.15f);
         dc_->FillRectangle(D2D1::RectF((float)width_ - 5, 0, (float)width_, h), brush_);
         brush_->SetOpacity(0.7f);
@@ -1121,14 +1302,14 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         const size_t n = comp.text.size();
         const float cw = (float)cell_.width, ch = (float)cell_.height;
         brush_->SetOpacity(1.0f);
-        brush_->SetColor(ToColor(kCompositionBg));
+        brush_->SetColor(Col(kCompositionBg));
         for(size_t i = 0; i < n; ++i) {
             const CompositionCell& c = compCells_[i];
             float x = c.col * cw, y = c.row * ch;
             dc_->FillRectangle(D2D1::RectF(x, y, x + c.cells * cw, y + ch), brush_);
         }
         if(hasTarget) {
-            brush_->SetColor(ToColor(kCompositionTargetBg));
+            brush_->SetColor(Col(kCompositionTargetBg));
             ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
                 [&](float c0, float c1, int row, float, float) {
                     dc_->FillRectangle(D2D1::RectF(c0 * cw, row * ch, c1 * cw, (row + 1) * ch), brush_);
@@ -1140,10 +1321,10 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             float cx = c.col * cw, cy = c.row * ch, w = c.cells * cw;
             float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
             float insetY = visual.CursorLarge() ? 0.0f : smallInsetY;
-            brush_->SetColor(ToColor(cursorColor, cursorIntensity));
+            brush_->SetColor(Col(cursorColor, cursorIntensity));
             dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + w - insetX, cy + cursorH - insetY), brush_);
         }
-        brush_->SetColor(ToColor(kDefaultFg));
+        brush_->SetColor(Col(kDefaultFg));
         for(size_t i = 0; i < n; ++i) {
             const CompositionCell& c = compCells_[i];
             float x = (float)(c.col * cell_.width), y = (float)(c.row * cell_.height);
@@ -1190,10 +1371,10 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                     for(float x = left; x < right; x += slice) {
                         float along = s0 * cw + (x - c0 * cw) + slice * 0.5f;
                         float d = (along - readingGlint) / glintWidth;
-                        brush_->SetColor(ToColor(kDefaultFg, 1.6f + 4.4f * std::exp(-d * d)));
+                        brush_->SetColor(Col(kDefaultFg, 1.6f + 4.4f * std::exp(-d * d)));
                         dc_->FillRectangle(D2D1::RectF(x, top, std::min(x + slice, right), top + thinLine), brush_);
                     }
-                    brush_->SetColor(ToColor(kDefaultFg));
+                    brush_->SetColor(Col(kDefaultFg));
                 });
         }
         // 太い下線(変換中の文節): 全体が、明るさ 1〜2.6 倍の間をゆっくり(1.2 秒の周期で)明滅する。
@@ -1201,13 +1382,13 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         if(hasTarget) {
             const float kPulsePeriod = 1.2f;
             float wave = 0.5f - 0.5f * std::cos(pulse_ * 6.2831853f / kPulsePeriod);
-            brush_->SetColor(ToColor(kDefaultFg, 1.0f + 1.6f * wave));
+            brush_->SetColor(Col(kDefaultFg, 1.0f + 1.6f * wave));
             ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
                 [&](float c0, float c1, int row, float, float) {
                     float top = row * ch + lineBottom - thickLine;
                     dc_->FillRectangle(D2D1::RectF(c0 * cw, top, c1 * cw, top + thickLine), brush_);
                 });
-            brush_->SetColor(ToColor(kDefaultFg));
+            brush_->SetColor(Col(kDefaultFg));
         }
     }
     // カーソル(ブロック): 範囲選択の背景のような色の矩形を、文字の上に加算合成で重ねる。
@@ -1226,7 +1407,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
         float gw = (float)cell_.width, gh = cursorH;
         float edge = std::max(1.0f, std::round(2.0f * cell_.Scale()));   // 枠の太さ(既定のセルで 2px)
-        brush_->SetColor(ToColor(cursorColor, cursorIntensity));
+        brush_->SetColor(Col(cursorColor, cursorIntensity));
         brush_->SetOpacity(k * kGhostFill);
         dc_->FillRectangle(D2D1::RectF(gx + edge, gy + edge, gx + gw - edge, gy + gh - edge), brush_);
         brush_->SetOpacity(k);
@@ -1251,7 +1432,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
         float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
         float insetY = visual.CursorLarge() ? 0.0f : smallInsetY;
-        brush_->SetColor(ToColor(cursorColor, cursorIntensity));
+        brush_->SetColor(Col(cursorColor, cursorIntensity));
         brush_->SetOpacity(1.0f);
         dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + cursorW - insetX, cy + cursorH - insetY),
                            brush_);
@@ -1271,19 +1452,22 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.texelX = 1.0f / srcWidth;
     p.texelY = 1.0f / srcHeight;
     p.threshold = bloomThreshold;
-    p.knee = bloomKnee;
-    p.intensity = bloomIntensity;
+    p.knee = linearLight ? linearBloomKnee : bloomKnee;
+    p.intensity = linearLight ? linearBloomIntensity : bloomIntensity;
+    p.linearLight = linearLight ? 1.0f : 0.0f;
     // ゴーストは明るい部分を拡大・縮小して写したものなので、光の量は光源の面積に比例する。
     // 光源(カーソル・花火・ベルの玉)は文字の大きさに比例するので、倍率 s の 2 乗で割って光の量を保つ
     // (ゴーストは大きく、そのぶん薄くなる)
-    p.flareIntensity = flareIntensity * std::pow(cell_.Scale(), -flareAreaExponent);
+    p.flareIntensity = flareIntensity * std::pow(cell_.Scale(), -flareAreaExponent) *
+                       (linearLight ? linearFlareScale : 1.0f);
     p.ghostDispersal = flareGhostDispersal;
     p.haloWidth = flareHaloWidth;
     p.chroma = flareChroma;
     p.aspect = (float)width_ / (float)height_;
     // 画面の明るさの設定は光の強さとして、ブルームの元を取り出す前と合成でかける。
     // 露出の測りの段を作るときだけ 1(passLightScale_)。目の慣れ(露出)とは別に効く
-    p.exposure = exposure_ * gain_;
+    // 光の量の絵では、目の慣れの倍率も光の量に直す(ガンマのかかった値で k 倍の見た目は、光の量で約 k^2.2 倍)
+    p.exposure = linearLight ? std::pow(exposure_ * gain_, 2.2f) : exposure_ * gain_;
     p.lightScale = passLightScale_ >= 0.0f ? passLightScale_ : toneBrightness;
     p.bgR = RedOf(kDefaultBg) / 255.0f;
     p.bgG = GreenOf(kDefaultBg) / 255.0f;
@@ -1350,7 +1534,8 @@ void Renderer::MeasureExposure() {
     }
 
     // 明るさの量の平方根で暗くする(小さな花火には少し、ベルのように画面の広い所が光ると大きく)
-    exposureTarget_ = std::max(kMinExposure, 1.0f / (1.0f + exposureStrength * std::sqrt(measured_)));
+    const float strength = exposureStrength * (linearLight ? linearExposureScale : 1.0f);
+    exposureTarget_ = std::max(kMinExposure, 1.0f / (1.0f + strength * std::sqrt(measured_)));
     if(exposureTarget_ < exposure_) exposure_ = exposureTarget_;   // 暗くなるのは一瞬
     else exposure_ += (exposureTarget_ - exposure_) * (1.0f - std::exp(-dt / kRecoverSeconds));
     if(std::fabs(exposureTarget_ - exposure_) < 0.002f) exposure_ = exposureTarget_;
@@ -1374,6 +1559,13 @@ void Renderer::PostProcess() {
     d3d_->VSSetShader(fullscreenVs_, nullptr, 0);
     d3d_->PSSetSamplers(0, 1, &linear_);
     d3d_->PSSetConstantBuffers(0, 1, &params_);
+
+    // ベルの光漏れを HDR の絵に足す(ブルーム・露出・画面の明るさの設定が、ほかの光と同じに効く)
+    if(leak_.active > 0.0f) {
+        d3d_->UpdateSubresource(leakBuffer_, 0, nullptr, &leak_, 0, 0);
+        d3d_->PSSetConstantBuffers(1, 1, &leakBuffer_);
+        FullscreenPass(leakPs_, scene_.rtv, width_, height_, nullptr, 1, 1, nullptr, true);
+    }
 
     auto extract = [&](RenderTexture* chain) {
         FullscreenPass(prefilterPs_, chain[0].rtv, chain[0].width, chain[0].height,

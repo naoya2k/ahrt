@@ -31,6 +31,7 @@ static std::wstring FilePath(bool create) {
 }
 
 void AppSettings::Load() {
+    if(!useFile) return;
     std::wstring path = FilePath(false);
     if(path.empty()) return;
     auto read = [&](const wchar_t* key, int fallback) {
@@ -49,6 +50,7 @@ void AppSettings::Load() {
     slowKey = (SlowKey)read(L"slowKey", (int)slowKey);
     anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
     enterSlow = read(L"enterSlow", enterSlow) != 0;
+    linearLight = read(L"linearLight", linearLight) != 0;
     wchar_t text[1024];
     GetPrivateProfileStringW(L"settings", L"shell", shell.c_str(), text, (DWORD)std::size(text), path.c_str());
     shell = text;
@@ -65,6 +67,7 @@ void AppSettings::Load() {
 }
 
 void AppSettings::Save() const {
+    if(!useFile) return;
     std::wstring path = FilePath(true);
     if(path.empty()) return;
     auto write = [&](const wchar_t* key, int value) {
@@ -83,6 +86,7 @@ void AppSettings::Save() const {
     write(L"slowKey", (int)slowKey);
     write(L"anyKeySlow", anyKeySlow ? 1 : 0);
     write(L"enterSlow", enterSlow ? 1 : 0);
+    write(L"linearLight", linearLight ? 1 : 0);
     WritePrivateProfileStringW(L"settings", L"shell", shell.c_str(), path.c_str());
     write(L"fontSize", fontSize);
     write(L"lineGap", lineGap);

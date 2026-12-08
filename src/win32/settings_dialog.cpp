@@ -22,6 +22,7 @@ enum : int {
     kIdRowsSpin = 311,
     kIdCurrentSize = 312,
     kIdSave = 313,
+    kIdLinearLight = 314,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -121,6 +122,11 @@ std::wstring SelectedFont(int id) {
 
 // 保存していない変更があれば「保存」を押せるようにし、題名にも出す
 void UpdateSaveState() {
+    if(!AppSettings::useFile) {   // --defaults で起動した: ファイルには書かない
+        EnableWindow(GetDlgItem(g_dialog.hwnd, kIdSave), FALSE);
+        SetWindowTextW(g_dialog.hwnd, L"設定(既定の設定で起動中。変更は保存されず、この起動の間だけ有効)");
+        return;
+    }
     bool unsaved = !(*g_dialog.settings == g_dialog.saved);
     EnableWindow(GetDlgItem(g_dialog.hwnd, kIdSave), unsaved);
     SetWindowTextW(g_dialog.hwnd, unsaved ? L"設定(未保存の変更があります。この起動の間だけ有効)" : L"設定");
@@ -142,6 +148,7 @@ void SyncControls() {
     EnableWindow(GetDlgItem(g_dialog.hwnd, kIdFirstTrack + kSlowSpeedRow), slowOn);
     CheckDlgButton(g_dialog.hwnd, kIdAnyKeySlow, g_dialog.settings->anyKeySlow ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
     SetDlgItemInt(g_dialog.hwnd, kIdRows, (UINT)g_dialog.settings->rows, FALSE);
@@ -195,6 +202,9 @@ int CreateControls() {
     y += 28;
     Child(L"BUTTON", L"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)", WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdEnterSlow);
+    y += 28;
+    Child(L"BUTTON", L"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)", WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdLinearLight);
     y += 28;
     y += 8;
     Child(L"STATIC", L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)", SS_LEFT,
@@ -321,10 +331,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         case kIdAnyKeySlow:
         case kIdEnterSlow:
+        case kIdLinearLight:
             if(HIWORD(wParam) == BN_CLICKED) {
                 bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
-                else g_dialog.settings->enterSlow = on;
+                else if(LOWORD(wParam) == kIdEnterSlow) g_dialog.settings->enterSlow = on;
+                else g_dialog.settings->linearLight = on;
                 Changed();
             }
             return 0;

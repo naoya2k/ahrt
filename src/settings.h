@@ -21,6 +21,9 @@ struct AppSettings {
     SlowKey slowKey = SlowKey::RightCtrl;
     bool anyKeySlow = false;      // どのキーでも、押している間は kAnyKeySpeed の速さにする
     bool enterSlow = false;       // Enter を押した直後の kEnterSlowSeconds 秒は kEnterSlowSpeed の速さにする
+    // 光をリニア(光の量)で計算する: 文字のアンチエイリアス、重ね合わせ、加算、ブルームを物理的に正しく混ぜる。
+    // 外すと、ガンマのかかった値のまま計算する(0.2.0 までの描き方。見比べ用)
+    bool linearLight = true;
     // 起動するシェル(コマンドライン。PATH から探す)。変えたら次に起動したときから使う
     std::wstring shell = DefaultShell();
     // フォント。変えるとその場で描き直し、桁数・行数はそのままでウィンドウの大きさを変える
@@ -80,4 +83,6 @@ struct AppSettings {
     // 保存と読み込み。保存先と形式は OS の層が決める(Windows: %APPDATA%\ahrt\settings.ini。win32/settings_store.cpp)
     void Load();
     void Save() const;
+    // false なら、ファイルを読みも書きもしない(起動時の --defaults。既定の設定で動かして見比べる・撮るため)
+    static inline bool useFile = true;
 };
