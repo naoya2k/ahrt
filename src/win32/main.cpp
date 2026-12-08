@@ -10,6 +10,7 @@
 #include "conpty.h"
 #include "renderer.h"
 #include "settings_dialog.h"
+#include "lang.h"
 
 constexpr UINT kSysCommandSettings = 0x0010;   // システムメニューの「設定」(下位4ビットは使えない)
 constexpr UINT kSysCommandCopy = 0x0020;       // システムメニューの「コピー」
@@ -22,6 +23,7 @@ struct Win32State {
     std::wstring shellOverride;  // 起動時の引数で指定したシェル(空なら設定のシェル)
     wchar_t highSurrogate = 0;   // WM_CHAR で届いたサロゲートペアの前半
     bool inSizeMove = false;     // 窓をドラッグで動かす・大きさを変えている最中
+    UINT dpi = USER_DEFAULT_SCREEN_DPI;   // 窓のある画面の DPI(96 = 拡大率 100%)
 } g;
 
 // WM_CHAR で届く UTF-16 の1単位をコードポイントにする。
@@ -115,7 +117,7 @@ constexpr int kMinRows = App::kMinRows;
 // 枠(タイトルバー・境界)の大きさ。クライアント領域 0×0 のウィンドウの矩形
 RECT WindowFrame() {
     RECT frame{0, 0, 0, 0};
-    AdjustWindowRectEx(&frame, kWindowStyle, FALSE, 0);
+    AdjustWindowRectExForDpi(&frame, kWindowStyle, FALSE, 0, g.dpi);   // 枠の太さも画面の DPI で変わる
     return frame;
 }
 
@@ -226,17 +228,21 @@ void PasteFromClipboard(HWND hwnd) {
 // ---------------------------------------------------------------------------
 void PlaceImeWindows(HWND hwnd);
 
-// 設定のフォントから、セルの大きさを測る
+// 設定のフォントから、セルの大きさを測る。設定の文字の大きさと行間は拡大率 100%(96 DPI)のときの px なので、
+// 窓のある画面の DPI に合わせた px にしてから測る(150% の画面なら 1.5 倍の px で、くっきり描く)。
+// 効果の大きさはセルの大きさに合わせて伸び縮みする(CellMetrics::Scale())ので、DPI にもそのまま付いてくる
 CellMetrics CellFromSettings() {
     const AppSettings& s = g.app.settings;
-    return Renderer::MeasureCell(s.fontName, s.wideFontName, s.fontSize, s.lineGap);
+    return Renderer::MeasureCell(s.fontName, s.wideFontName, MulDiv(s.fontSize, (int)g.dpi, USER_DEFAULT_SCREEN_DPI),
+                                 MulDiv(s.lineGap, (int)g.dpi, USER_DEFAULT_SCREEN_DPI));
 }
 
-// 設定のフォントが変わっていたら、描画・表示に渡し、桁数・行数はそのままでウィンドウの大きさを変える。
-// 最大化中、または画面に収まらないときは、ウィンドウの大きさに合わせて桁数・行数のほうが変わる
-void ApplyFont(HWND hwnd) {
+// 設定のフォント(または画面の DPI)が変わっていたら、描画・表示に渡し、桁数・行数はそのままでウィンドウの大きさを変える。
+// 最大化中、または画面に収まらないときは、ウィンドウの大きさに合わせて桁数・行数のほうが変わる。
+// suggested: 拡大率の違う画面へ移ったときに Windows が勧める位置(その左上に置く)
+void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
     int cols = g.app.screen.Columns(), rows = g.app.screen.Rows();
-    if(!g.app.SetCell(CellFromSettings())) return;
+    if(!g.app.SetCell(CellFromSettings()) && !suggested) return;
     const CellMetrics& cell = g.app.cell;
 
     if(!IsZoomed(hwnd)) {
@@ -244,7 +250,8 @@ void ApplyFont(HWND hwnd) {
         int w = cols * cell.width + (frame.right - frame.left);
         int h = rows * cell.height + (frame.bottom - frame.top);
         RECT window;
-        GetWindowRect(hwnd, &window);
+        if(suggested) window = *suggested;
+        else GetWindowRect(hwnd, &window);
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
         if(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
@@ -270,8 +277,13 @@ void ApplyFont(HWND hwnd) {
 void ShowSettings(HWND hwnd) {
     SettingsDialogHooks hooks;
     hooks.changed = [hwnd] {
+        // 設定画面は DPI を気にしない窓なので、その中から呼ばれると座標が 96 DPI に読み替えられてしまう。
+        // 端末の窓の大きさは画面の px で決めるので、この間だけ画面ごとの DPI の扱いに戻す
+        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        g_language = g.app.settings.language;
         g.app.ApplySettings();
         ApplyFont(hwnd);
+        if(previous) SetThreadDpiAwarenessContext(previous);
     };
     hooks.resetTerminal = [] { g.app.ResetTerminal(); };
     hooks.listFonts = Renderer::ListFonts;
@@ -375,12 +387,23 @@ void PlaceImeWindows(HWND hwnd) {
     ImmReleaseContext(hwnd, imc);
 }
 
+// システムメニューに足した項目の言葉を、いまの言語にする(設定画面で言語を変えたら、次に開いたときから)
+void SetSystemMenuTexts(HMENU menu) {
+    ModifyMenuW(menu, kSysCommandCopy, MF_BYCOMMAND | MF_STRING, kSysCommandCopy,
+                Tr(L"コピー(&C)\tCtrl+Shift+C", L"&Copy\tCtrl+Shift+C"));
+    ModifyMenuW(menu, kSysCommandPaste, MF_BYCOMMAND | MF_STRING, kSysCommandPaste,
+                Tr(L"貼り付け(&P)\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
+    ModifyMenuW(menu, kSysCommandSettings, MF_BYCOMMAND | MF_STRING, kSysCommandSettings,
+                Tr(L"設定(&S)…", L"&Settings…"));
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     App& app = g.app;
     switch(message) {
     case WM_CREATE:
         if(!g.renderer.Init(hwnd, app.cell)) {
-            MessageBoxW(hwnd, L"Direct3D 11 / Direct2D / DirectWrite を初期化できませんでした。",
+            MessageBoxW(hwnd, Tr(L"Direct3D 11 / Direct2D / DirectWrite を初期化できませんでした。",
+                                 L"Could not initialize Direct3D 11 / Direct2D / DirectWrite."),
                 L"Terminal", MB_ICONERROR);
             return -1;
         }
@@ -393,9 +416,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         {
             const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;
             if(!g.conpty.Start(hwnd, app.screen.Columns(), app.screen.Rows(), shell)) {
-                std::wstring text = L"シェルを起動できませんでした。\n\n" + shell +
-                    L"\n\nコマンドを確かめてください(設定画面の「シェル」、または起動時の引数)。"
-                    L"ConPTY には Windows 10 1809 以降が必要です。";
+                std::wstring text = std::wstring(Tr(L"シェルを起動できませんでした。\n\n", L"Could not start the shell.\n\n")) +
+                    shell +
+                    Tr(L"\n\nコマンドを確かめてください(設定画面の「シェル」、または起動時の引数)。"
+                       L"ConPTY には Windows 10 1809 以降が必要です。",
+                       L"\n\nCheck the command (\"Shell\" in the settings, or the command-line argument). "
+                       L"ConPTY needs Windows 10 1809 or later.");
                 MessageBoxW(hwnd, text.c_str(), L"Terminal", MB_ICONERROR);
                 // 設定のシェルが悪いと二度と起動できなくなるので、次回は既定に戻す
                 if(g.shellOverride.empty()) {
@@ -409,17 +435,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // システムメニュー(タイトルバーの右クリック、Alt+Space)に「コピー」「貼り付け」「設定」を足す
         if(HMENU menu = GetSystemMenu(hwnd, FALSE)) {
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"コピー(&C)\tCtrl+Shift+C");
-            AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"貼り付け(&P)\tCtrl+Shift+V");
+            AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
+            AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"設定(&S)…");
+            AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
+            SetSystemMenuTexts(menu);
         }
         return 0;
 
     case WM_INITMENUPOPUP:
-        // システムメニューを開くとき: 選択が無ければ「コピー」、クリップボードに文字が無ければ「貼り付け」を灰色に
+        // システムメニューを開くとき: 言葉をいまの言語にし、
+        // 選択が無ければ「コピー」、クリップボードに文字が無ければ「貼り付け」を灰色に
         if(HIWORD(lParam)) {
             HMENU menu = (HMENU)wParam;
+            SetSystemMenuTexts(menu);
             EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (app.selection.active ? MF_ENABLED : MF_GRAYED));
             EnableMenuItem(menu, kSysCommandPaste, MF_BYCOMMAND |
                            (IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED));
@@ -489,6 +518,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
+    case WM_DPICHANGED:
+        // 拡大率の違う画面へ移った(または拡大率の設定が変わった): 文字をその DPI で測り直し、
+        // 桁数×行数はそのままで窓の大きさを変える(勧められた位置の左上に置く)
+        g.dpi = HIWORD(wParam);
+        ApplyFont(hwnd, reinterpret_cast<const RECT*>(lParam));
+        return 0;
+
     case WM_CHAR: {
         bool controlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -541,13 +577,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     s.toneBrightness += notches * AppSettings::kToneStep;
                     s.Clamp();
                     app.ApplySettings();
-                    swprintf(text, std::size(text), L"画面の明るさ %d%%", s.toneBrightness);
+                    swprintf(text, std::size(text), Tr(L"画面の明るさ %d%%", L"Brightness %d%%"), s.toneBrightness);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else {
                     s.fontSize += notches;
                     s.Clamp();
                     ApplyFont(hwnd);
-                    swprintf(text, std::size(text), L"文字の大きさ %dpx", s.fontSize);
+                    swprintf(text, std::size(text), Tr(L"文字の大きさ %dpx", L"Font size %dpx"), s.fontSize);
                 }
                 ShowValueTip(hwnd, text);
                 RefreshSettingsDialog();
@@ -691,8 +727,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         if(first != std::wstring::npos) g.shellOverride = args.substr(first);
     }
     app.settings.Load();
+    g_language = app.settings.language;
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};   // リサイズ中の札(ツールチップ)
     InitCommonControlsEx(&controls);
+    // 窓が出る画面はまだ分からないので、主の画面の DPI で測っておく(違う画面に出たら、作った後で測り直す)
+    g.dpi = GetDpiForSystem();
     app.cell = CellFromSettings();   // 窓の大きさを決めるため、窓を作る前に測る
 
     WNDCLASSEXW windowClass{};
@@ -720,6 +759,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         app.settings.rows * app.cell.height + (frame.bottom - frame.top),
         nullptr, nullptr, instance, nullptr);
     if(!hwnd) return 1;
+    // 主の画面とは拡大率の違う画面に出たら、その DPI で測り直す(桁数×行数はそのまま)
+    if(UINT dpi = GetDpiForWindow(hwnd); dpi && dpi != g.dpi) {
+        g.dpi = dpi;
+        ApplyFont(hwnd);
+    }
 
     ShowWindow(hwnd, showCommand);
     UpdateWindow(hwnd);

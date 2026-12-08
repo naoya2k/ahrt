@@ -2,6 +2,7 @@
 // settings_dialog.cpp — 設定画面。リソースを使わず、コントロールをコードで並べる
 #include "settings_dialog.h"
 #include <commctrl.h>
+#include "lang.h"
 
 namespace {
 
@@ -23,6 +24,7 @@ enum : int {
     kIdCurrentSize = 312,
     kIdSave = 313,
     kIdLinearLight = 314,
+    kIdLanguage = 315,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -37,6 +39,7 @@ const wchar_t* const kShellPresets[] = {
 // つまみの行
 struct TrackRow {
     const wchar_t* label;
+    const wchar_t* labelEn;
     int AppSettings::*value;
     int min, max;
     int step;   // 刻み。値はこの倍数にそろえる(100% に戻しやすいように)
@@ -45,18 +48,18 @@ struct TrackRow {
 };
 constexpr int kBright = AppSettings::kBrightnessStep, kSpeed = AppSettings::kSpeedStep;
 const TrackRow kTrackRows[] = {
-    {L"文字の大きさ", &AppSettings::fontSize, AppSettings::kFontSizeMin, AppSettings::kFontSizeMax, 1, 2, L"px"},
-    {L"行間", &AppSettings::lineGap, AppSettings::kLineGapMin, AppSettings::kLineGapMax, 1, 1, L"px"},
-    {L"画面の明るさ", &AppSettings::toneBrightness, AppSettings::kToneMin, AppSettings::kToneMax, AppSettings::kToneStep, 20, L"%"},
-    {L"花火の明るさ", &AppSettings::sparkBrightness, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
-    {L"花火の白い玉の明るさ", &AppSettings::sparkFlash, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
-    {L"レンズフレアの強さ", &AppSettings::flareStrength, AppSettings::kFlareMin, AppSettings::kFlareMax, kBright, kBright, L"%"},
-    {L"カーソルの明るさ", &AppSettings::cursorBrightness, AppSettings::kCursorMin, AppSettings::kCursorMax, kBright, kBright, L"%"},
-    {L"目の慣れ(明るい時に暗く)", &AppSettings::exposureStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
-    {L"目の慣れ(暗い時に明るく)", &AppSettings::brightenStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
-    {L"文字が出たときの色の変化", &AppSettings::appearStrength, AppSettings::kAppearMin, AppSettings::kAppearMax, AppSettings::kAppearStep, AppSettings::kAppearStep, L"%"},
-    {L"アニメーションの速さ", &AppSettings::animationSpeed, AppSettings::kSpeedMin, AppSettings::kSpeedMax, kSpeed, kSpeed, L"%"},
-    {L"キーを押している間の速さ", &AppSettings::slowSpeed, AppSettings::kSlowMin, AppSettings::kSlowMax, kSpeed, kSpeed, L"%"},
+    {L"文字の大きさ", L"Font size", &AppSettings::fontSize, AppSettings::kFontSizeMin, AppSettings::kFontSizeMax, 1, 2, L"px"},
+    {L"行間", L"Line spacing", &AppSettings::lineGap, AppSettings::kLineGapMin, AppSettings::kLineGapMax, 1, 1, L"px"},
+    {L"画面の明るさ", L"Screen brightness", &AppSettings::toneBrightness, AppSettings::kToneMin, AppSettings::kToneMax, AppSettings::kToneStep, 20, L"%"},
+    {L"花火の明るさ", L"Spark brightness", &AppSettings::sparkBrightness, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
+    {L"花火の白い玉の明るさ", L"Spark flash brightness", &AppSettings::sparkFlash, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
+    {L"レンズフレアの強さ", L"Lens flare strength", &AppSettings::flareStrength, AppSettings::kFlareMin, AppSettings::kFlareMax, kBright, kBright, L"%"},
+    {L"カーソルの明るさ", L"Cursor brightness", &AppSettings::cursorBrightness, AppSettings::kCursorMin, AppSettings::kCursorMax, kBright, kBright, L"%"},
+    {L"目の慣れ(明るい時に暗く)", L"Adapt: darken when bright", &AppSettings::exposureStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
+    {L"目の慣れ(暗い時に明るく)", L"Adapt: brighten when dark", &AppSettings::brightenStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
+    {L"文字が出たときの色の変化", L"Color change on new text", &AppSettings::appearStrength, AppSettings::kAppearMin, AppSettings::kAppearMax, AppSettings::kAppearStep, AppSettings::kAppearStep, L"%"},
+    {L"アニメーションの速さ", L"Animation speed", &AppSettings::animationSpeed, AppSettings::kSpeedMin, AppSettings::kSpeedMax, kSpeed, kSpeed, L"%"},
+    {L"キーを押している間の速さ", L"Speed while key is held", &AppSettings::slowSpeed, AppSettings::kSlowMin, AppSettings::kSlowMax, kSpeed, kSpeed, L"%"},
 };
 
 // 値を刻みの倍数にそろえる(範囲の中で)
@@ -70,6 +73,10 @@ constexpr int kSlowSpeedRow = 11;  // この行の前に「ゆっくりにする
 static_assert(kSlowSpeedRow < kRowCount);
 
 const wchar_t* const kSlowKeyNames[] = {L"右 Ctrl", L"左 Ctrl", L"なし(ゆっくりにしない)"};
+const wchar_t* const kSlowKeyNamesEn[] = {L"Right Ctrl", L"Left Ctrl", L"None (no slow motion)"};
+// 言語の一覧(AppSettings::language の順)
+const wchar_t* const kLanguageNames[] = {L"自動(Windows の表示言語)", L"日本語", L"English"};
+const wchar_t* const kLanguageNamesEn[] = {L"Auto (Windows display language)", L"日本語", L"English"};
 
 struct DialogState {
     HWND hwnd = nullptr;
@@ -81,10 +88,10 @@ struct DialogState {
 };
 DialogState g_dialog;
 
-// 配置(ピクセル。アプリは DPI を気にしないので、Windows が拡大する)
+// 配置(96 DPI のピクセル。この窓は DPI を気にしない窓として作るので、Windows が拡大する。OpenSettingsDialog)
 constexpr int kMargin = 16;
 constexpr int kLabelWidth = 190;
-constexpr int kTrackWidth = 220;
+constexpr int kTrackWidth = 240;
 constexpr int kValueWidth = 56;
 constexpr int kRowHeight = 36;
 constexpr int kClientWidth = kMargin + kLabelWidth + kTrackWidth + 8 + kValueWidth + kMargin;
@@ -124,12 +131,15 @@ std::wstring SelectedFont(int id) {
 void UpdateSaveState() {
     if(!AppSettings::useFile) {   // --defaults で起動した: ファイルには書かない
         EnableWindow(GetDlgItem(g_dialog.hwnd, kIdSave), FALSE);
-        SetWindowTextW(g_dialog.hwnd, L"設定(既定の設定で起動中。変更は保存されず、この起動の間だけ有効)");
+        SetWindowTextW(g_dialog.hwnd, Tr(L"設定(既定の設定で起動中。変更は保存されず、この起動の間だけ有効)",
+                                         L"Settings (started with defaults; changes are not saved)"));
         return;
     }
     bool unsaved = !(*g_dialog.settings == g_dialog.saved);
     EnableWindow(GetDlgItem(g_dialog.hwnd, kIdSave), unsaved);
-    SetWindowTextW(g_dialog.hwnd, unsaved ? L"設定(未保存の変更があります。この起動の間だけ有効)" : L"設定");
+    SetWindowTextW(g_dialog.hwnd, unsaved ? Tr(L"設定(未保存の変更があります。この起動の間だけ有効)",
+                                               L"Settings (unsaved changes, active until you quit)")
+                                          : Tr(L"設定", L"Settings"));
 }
 
 // 画面の値を、いまの設定に合わせる
@@ -148,6 +158,7 @@ void SyncControls() {
     EnableWindow(GetDlgItem(g_dialog.hwnd, kIdFirstTrack + kSlowSpeedRow), slowOn);
     CheckDlgButton(g_dialog.hwnd, kIdAnyKeySlow, g_dialog.settings->anyKeySlow ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
@@ -160,7 +171,7 @@ int CreateControls() {
     int y = kMargin;
     auto addTrackRow = [&](int i) {
         const TrackRow& r = kTrackRows[i];
-        Child(L"STATIC", r.label, SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+        Child(L"STATIC", Tr(r.label, r.labelEn), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
         HWND track = Child(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_BOTTOM,
                            kMargin + kLabelWidth, y, kTrackWidth, 30, kIdFirstTrack + i);
         SendMessageW(track, TBM_SETRANGE, TRUE, MAKELPARAM(r.min, r.max));
@@ -183,31 +194,44 @@ int CreateControls() {
         for(const std::wstring& name : names) SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name.c_str());
         y += kRowHeight;
     };
-    addFontRow(L"半角フォント(等幅)", kIdFont, mono);
-    addFontRow(L"全角フォント(日本語)", kIdWideFont, japanese);
+    // 言語: 変えると、この画面を作り直して、すぐその言葉で出す
+    {
+        Child(L"STATIC", Tr(L"言語 (Language)", L"Language (言語)"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+        HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                           kMargin + kLabelWidth + 6, y + 2, kTrackWidth - 12, 200, kIdLanguage);
+        for(int i = 0; i < 3; ++i)
+            SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kLanguageNames[i], kLanguageNamesEn[i]));
+        y += kRowHeight;
+    }
+    addFontRow(Tr(L"半角フォント(等幅)", L"Font (monospace)"), kIdFont, mono);
+    addFontRow(Tr(L"全角フォント(日本語)", L"Wide font (Japanese)"), kIdWideFont, japanese);
     for(int i = 0; i < kRowCount; ++i) {
         if(i == kFontRows) y += 8;
         if(i == kSlowSpeedRow) {
-            Child(L"STATIC", L"ゆっくりにするキー", SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+            Child(L"STATIC", Tr(L"ゆっくりにするキー", L"Slow-motion key"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
             HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                                kMargin + kLabelWidth + 6, y + 2, kTrackWidth - 12, 200, kIdSlowKey);
-            for(const wchar_t* name : kSlowKeyNames) SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name);
+            for(int k = 0; k < 3; ++k)
+                SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kSlowKeyNames[k], kSlowKeyNamesEn[k]));
             y += kRowHeight;
         }
         addTrackRow(i);
     }
     const int checkW = kClientWidth - kMargin * 2;
-    Child(L"BUTTON", L"どのキーでも、押している間はゆっくり(1/2 の速さ)", WS_TABSTOP | BS_AUTOCHECKBOX,
+    Child(L"BUTTON", Tr(L"どのキーでも、押している間はゆっくり(1/2 の速さ)", L"Any key: slow motion while held (1/2 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdAnyKeySlow);
     y += 28;
-    Child(L"BUTTON", L"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)", WS_TABSTOP | BS_AUTOCHECKBOX,
+    Child(L"BUTTON", Tr(L"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)",
+                        L"Slow motion for 1/15 s after Enter (1/10 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdEnterSlow);
     y += 28;
-    Child(L"BUTTON", L"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)", WS_TABSTOP | BS_AUTOCHECKBOX,
+    Child(L"BUTTON", Tr(L"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)",
+                        L"Compute light linearly (untick for the 0.2.0 look)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdLinearLight);
     y += 28;
     y += 8;
-    Child(L"STATIC", L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)", SS_LEFT,
+    Child(L"STATIC", Tr(L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)",
+                        L"Shell (from the next launch; pick one or type a command)"), SS_LEFT,
           kMargin, y, checkW, 20, -1);
     y += 22;
     HWND shell = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
@@ -217,7 +241,7 @@ int CreateControls() {
     y += 8;
     // 起動したときの大きさ: [桁] 桁 × [行] 行 [いまの大きさ]
     {
-        Child(L"STATIC", L"起動したときの大きさ", SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+        Child(L"STATIC", Tr(L"起動したときの大きさ", L"Size at startup"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
         int x = kMargin + kLabelWidth + 6;
         auto addNumber = [&](int editId, int spinId, int min, int max, const wchar_t* unit, int unitW) {
             HWND edit = Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_RIGHT, x, y + 3, 56, 24, editId);
@@ -229,22 +253,47 @@ int CreateControls() {
             Child(L"STATIC", unit, SS_LEFT, x, y + 6, unitW, 20, -1);
             x += unitW;
         };
-        addNumber(kIdColumns, kIdColumnsSpin, AppSettings::kColumnsMin, AppSettings::kColumnsMax, L"桁 ×", 36);
-        addNumber(kIdRows, kIdRowsSpin, AppSettings::kRowsMin, AppSettings::kRowsMax, L"行", 24);
-        Child(L"BUTTON", L"いまの大きさ", WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - 100, y + 2, 100, 26,
+        addNumber(kIdColumns, kIdColumnsSpin, AppSettings::kColumnsMin, AppSettings::kColumnsMax, Tr(L"桁 ×", L"cols ×"), 44);
+        addNumber(kIdRows, kIdRowsSpin, AppSettings::kRowsMin, AppSettings::kRowsMax, Tr(L"行", L"rows"), 32);
+        Child(L"BUTTON", Tr(L"いまの大きさ", L"Current size"), WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - 100, y + 2, 100, 26,
               kIdCurrentSize);
         y += kRowHeight;
     }
     y += 12;
     const int buttonW = 110, buttonH = 28;
-    Child(L"BUTTON", L"端末のリセット…", WS_TABSTOP | BS_PUSHBUTTON, kMargin, y, buttonW, buttonH, kIdReset);
-    Child(L"BUTTON", L"既定に戻す", WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - buttonW * 3 - 16, y,
+    Child(L"BUTTON", Tr(L"端末のリセット…", L"Reset terminal…"), WS_TABSTOP | BS_PUSHBUTTON, kMargin, y, buttonW, buttonH, kIdReset);
+    Child(L"BUTTON", Tr(L"既定に戻す", L"Defaults"), WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - buttonW * 3 - 16, y,
           buttonW, buttonH, kIdDefaults);
-    Child(L"BUTTON", L"保存", WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - buttonW * 2 - 8, y,
+    Child(L"BUTTON", Tr(L"保存", L"Save"), WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - buttonW * 2 - 8, y,
           buttonW, buttonH, kIdSave);
-    Child(L"BUTTON", L"閉じる", WS_TABSTOP | BS_DEFPUSHBUTTON, kClientWidth - kMargin - buttonW, y, buttonW,
+    Child(L"BUTTON", Tr(L"閉じる", L"Close"), WS_TABSTOP | BS_DEFPUSHBUTTON, kClientWidth - kMargin - buttonW, y, buttonW,
           buttonH, IDCANCEL);
     return y + buttonH + kMargin;   // クライアント領域の高さ
+}
+
+constexpr DWORD kDialogStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+constexpr DWORD kDialogExStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+constexpr UINT kMsgRebuild = WM_APP + 1;   // 言語を変えたとき: コントロールを作り直す
+
+// 窓の大きさを中身(クライアント領域の高さ clientH)に合わせる
+void FitWindow(int clientH, bool move, int x, int y) {
+    RECT r{0, 0, kClientWidth, clientH};
+    AdjustWindowRectEx(&r, kDialogStyle, FALSE, kDialogExStyle);
+    SetWindowPos(g_dialog.hwnd, nullptr, x, y, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | (move ? 0 : SWP_NOMOVE));
+}
+
+// コントロールを全部作り直す(いまの言語の言葉で)。位置はそのまま
+void Rebuild() {
+    for(HWND c = GetWindow(g_dialog.hwnd, GW_CHILD); c;) {
+        HWND next = GetWindow(c, GW_HWNDNEXT);
+        DestroyWindow(c);
+        c = next;
+    }
+    int clientH = CreateControls();
+    SyncControls();
+    FitWindow(clientH, false, 0, 0);
+    SetFocus(GetDlgItem(g_dialog.hwnd, kIdLanguage));
 }
 
 void Changed() {
@@ -271,6 +320,17 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_COMMAND:
         switch(LOWORD(wParam)) {
+        case kIdLanguage:
+            if(HIWORD(wParam) == CBN_SELCHANGE) {
+                int sel = (int)SendDlgItemMessageW(hwnd, kIdLanguage, CB_GETCURSEL, 0, 0);
+                if(sel >= 0 && sel != g_dialog.settings->language) {
+                    g_dialog.settings->language = sel;
+                    g_language = sel;
+                    Changed();
+                    PostMessageW(hwnd, kMsgRebuild, 0, 0);   // 一覧の知らせの中では消せないので、後で作り直す
+                }
+            }
+            return 0;
         case kIdSlowKey:
             if(HIWORD(wParam) == CBN_SELCHANGE) {
                 int sel = (int)SendDlgItemMessageW(hwnd, kIdSlowKey, CB_GETCURSEL, 0, 0);
@@ -340,14 +400,19 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                 Changed();
             }
             return 0;
-        case kIdDefaults:
+        case kIdDefaults: {
+            int language = g_dialog.settings->language;
             *g_dialog.settings = AppSettings{};
+            g_language = g_dialog.settings->language;
             SyncControls();
             Changed();
+            if(g_dialog.settings->language != language) PostMessageW(hwnd, kMsgRebuild, 0, 0);
             return 0;
+        }
         case kIdReset:
-            if(MessageBoxW(hwnd, L"端末をリセットしますか?\n画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
-                           L"端末のリセット", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK) {
+            if(MessageBoxW(hwnd, Tr(L"端末をリセットしますか?\n画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
+                                  L"Reset the terminal?\nThis clears the screen and the scrollback, and restores colors and modes."),
+                           Tr(L"端末のリセット", L"Reset terminal"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK) {
                 if(g_dialog.hooks.resetTerminal) g_dialog.hooks.resetTerminal();
             }
             return 0;
@@ -357,6 +422,9 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         break;
+    case kMsgRebuild:
+        Rebuild();
+        return 0;
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
@@ -381,6 +449,14 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
         SetForegroundWindow(g_dialog.hwnd);
         return;
     }
+    // 設定画面の配置は 96 DPI の px で決めてあるので、この窓だけは DPI を気にしない窓として作り、
+    // 拡大は Windows に任せる(GDI で描く文字とコントロールは、引き伸ばさずに大きな DPI でくっきり描かれる)。
+    // 端末の窓は画面ごとの DPI で自分で描く(マニフェストの PerMonitorV2)
+    DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED);
+    struct Restore {
+        DPI_AWARENESS_CONTEXT context;
+        ~Restore() { if(context) SetThreadDpiAwarenessContext(context); }
+    } restore{previous};
     static bool registered = false;
     if(!registered) {
         INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS};
@@ -407,22 +483,19 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
     g_dialog.font = CreateFontIndirectW(&metrics.lfMessageFont);
 
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    const DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
-    g_dialog.hwnd = CreateWindowExW(exStyle, L"AhrtSettings", L"設定", style, 0, 0, 100, 100, owner, nullptr,
-                                    GetModuleHandleW(nullptr), nullptr);
+    g_dialog.hwnd = CreateWindowExW(kDialogExStyle, L"AhrtSettings", Tr(L"設定", L"Settings"), kDialogStyle,
+                                    0, 0, 100, 100, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     if(!g_dialog.hwnd) return;
     int clientH = CreateControls();
     SyncControls();
 
     // 大きさを中身に合わせ、端末の窓の中央に置く
     RECT r{0, 0, kClientWidth, clientH};
-    AdjustWindowRectEx(&r, style, FALSE, exStyle);
+    AdjustWindowRectEx(&r, kDialogStyle, FALSE, kDialogExStyle);
     int w = r.right - r.left, h = r.bottom - r.top;
     RECT ownerRect;
     GetWindowRect(owner, &ownerRect);
-    int x = (ownerRect.left + ownerRect.right - w) / 2, y = (ownerRect.top + ownerRect.bottom - h) / 2;
-    SetWindowPos(g_dialog.hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
+    FitWindow(clientH, true, (ownerRect.left + ownerRect.right - w) / 2, (ownerRect.top + ownerRect.bottom - h) / 2);
     ShowWindow(g_dialog.hwnd, SW_SHOW);
     SetFocus(GetDlgItem(g_dialog.hwnd, kIdFont));
 }

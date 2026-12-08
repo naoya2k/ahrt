@@ -100,6 +100,9 @@ the default correction would thicken every edge a second time. Effect brightness
 "times the light of that color", so a glowing orange stays orange. Untick *linear light* in the settings to
 compare with the 0.2.0 gamma-space rendering.
 **Ctrl+mouse wheel** changes the font size (the window resizes, columns × rows stay).
+High-DPI screens are drawn sharp: the font size is the size at 100% scaling, and on a 150% screen the text is
+rendered at 1.5× the pixels (effects follow, as they scale with the cell). Dragging the window to a screen with
+a different scale keeps columns × rows and resizes the window.
 
 ### Japanese input, on the spot
 
@@ -114,6 +117,8 @@ and the clause being converted pulses.
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
 Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
 (system menu → Settings, or Alt+Space). Changes apply immediately and are written to disk only when you press Save.
+The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;
+*Language* at the top of the settings window switches it.
 
 ### Terminal basics
 
@@ -125,7 +130,7 @@ Speed, brightness, spark brightness, how strongly new text changes color, flare 
 - Selection and copy/paste (Ctrl+Shift+C / V, right click, or the system menu)
 - 10,000 lines of scrollback
 
-Not there yet: bold/underline/italic, combining characters, mouse click reporting, high DPI.
+Not there yet: bold/underline/italic, combining characters, mouse click reporting.
 See the [Japanese README](README.ja.md) for the full list and the design notes.
 
 ## Download and run
@@ -138,7 +143,7 @@ See the [Japanese README](README.ja.md) for the full list and the design notes.
    PowerShell otherwise. PowerShell works fine, but the animations shine most with Unix-style terminal
    programs — emacs, less, top, rogue and other games — so Cygwin or WSL is worth a try.
    To choose another shell (`pwsh.exe`, `cmd.exe`, `wsl.exe`, …), open the settings window
-   (Alt+Space → 設定, the last item; the UI is in Japanese for now), pick it and press Save,
+   (Alt+Space → Settings, the last item), pick it and press Save,
    or pass it on the command line: `ahrt.exe wsl.exe ~`.
 
 Requires Windows 10 1809 or later (64-bit) and a GPU with Direct3D 11.

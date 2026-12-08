@@ -63,6 +63,7 @@ void AppSettings::Load() {
     wideFontName = text;
     columns = read(L"columns", columns);
     rows = read(L"rows", rows);
+    language = read(L"language", language);
     Clamp();
 }
 
@@ -94,4 +95,5 @@ void AppSettings::Save() const {
     WritePrivateProfileStringW(L"settings", L"wideFontName", wideFontName.c_str(), path.c_str());
     write(L"columns", columns);
     write(L"rows", rows);
+    write(L"language", language);
 }

@@ -34,6 +34,9 @@ struct AppSettings {
     // 起動したときのウィンドウの大きさ(桁数・行数)
     int columns = kColumns;
     int rows = kRows;
+    // 画面に出す言葉(設定画面・メニュー・札・知らせ)。kLanguageAuto なら OS の表示言語に合わせる
+    int language = kLanguageAuto;
+    static constexpr int kLanguageAuto = 0, kLanguageJapanese = 1, kLanguageEnglish = 2;
 
     bool operator==(const AppSettings&) const = default;
 
@@ -78,6 +81,7 @@ struct AppSettings {
         if(wideFontName.empty()) wideFontName = CellMetrics{}.wideFont;
         columns = std::clamp(columns, kColumnsMin, kColumnsMax);
         rows = std::clamp(rows, kRowsMin, kRowsMax);
+        if(language < kLanguageAuto || language > kLanguageEnglish) language = kLanguageAuto;
     }
 
     // 保存と読み込み。保存先と形式は OS の層が決める(Windows: %APPDATA%\ahrt\settings.ini。win32/settings_store.cpp)
