@@ -184,6 +184,29 @@ int main() {
         CHECK(x == 9 * kCellWidth && y == 9 * kCellHeight);
     }
 
+    Test("カーソルアニメ: フレームの間に動いて戻ったら、落ち着いたことにしない");
+    {
+        Term t;
+        VisualTerminal v;
+        v.config.cursorSettleTicks = 10;
+        v.Tick(t.screen, 20);
+        v.Tick(t.screen, 20);   // (1,1) に落ち着く
+        // モードラインへ寄って、そこで1フレーム見られる
+        t.Feed("\x1b[24;1H");
+        v.Tick(t.screen, 20);
+        // 次のフレームまでに本文へ戻り、またモードラインへ寄った(見える位置は前のフレームと同じ)
+        t.Feed("\x1b[1;1H\x1b[24;1H");
+        v.Tick(t.screen, 20);
+        int x, y;
+        v.CursorPixel(x, y);
+        CHECK(x == 0 && y == 0);   // モードラインには落ち着かない
+        // 本当に止まったら落ち着く
+        v.Tick(t.screen, 20);
+        v.Tick(t.screen, 200);
+        v.CursorPixel(x, y);
+        CHECK(y == 23 * kCellHeight);
+    }
+
     Test("セルの大きさ: 設定したセルで位置が決まる");
     {
         Term t;
@@ -469,6 +492,16 @@ int main() {
         t.Feed("\x1b[1;1Hfoo");
         v.Tick(t.screen, 4);
         CHECK(v.stats.recolored == 0 && v.stats.written == 3 && bornNow(0, 0, AnimKind::Burst));
+    }
+
+    Test("花火: 明るさ 0 なら火花を作らない(描くものも、動かし続けるものも無い)");
+    {
+        Term t;
+        VisualTerminal v;
+        v.config.sparkBrightness = 0;
+        t.Feed("a");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.fireworks == 0 && v.ParticleCount() == 0);
     }
 
     Test("花火: 1文字の入力でだけ文字の中心から出て、いつか消え、アニメーションが止まる");

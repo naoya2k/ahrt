@@ -1192,9 +1192,13 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         for(const ParticleDraw& p : particles_) {
             if(p.alpha <= 0.0f || p.radius <= 0.0f) continue;
             D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
-            brush_->SetColor(Col(p.color, p.intensity));
+            // 光の量の絵では、花火の火花を強め、まわりの淡い光を広く濃くする(ブルームが光の量では
+            // 0.5 倍と控えめなので、そのままでは粒が点になり、出た瞬間の白い玉のにじみも小さい)
+            bool boost = linearLight && p.firework;
+            brush_->SetColor(Col(p.color, boost ? p.intensity * kLinearSparkBoost : p.intensity));
             if(linearLight)
-                FillGlow(c, p.radius, p.radius * p.halo, p.alpha * kGlowPeak, 8);
+                FillGlow(c, p.radius, p.radius * p.halo * (boost ? kLinearSparkHalo : 1.0f),
+                         p.alpha * kGlowPeak * (boost ? kLinearSparkGlow : 1.0f), 8);
             else {
                 brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
                 dc_->FillEllipse(D2D1::Ellipse(c, p.radius * p.halo, p.radius * p.halo), brush_);
@@ -1221,7 +1225,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 float rad = b.angle * 3.14159265f / 180.0f;
                 D2D1_COLOR_F c = Col(b.color, kLeakIntensity * bell.leak);
                 leak_.shape[i][0] = b.x;  leak_.shape[i][1] = b.y;
-                leak_.shape[i][2] = b.rx; leak_.shape[i][3] = b.ry;
+                leak_.shape[i][2] = b.rx * bell.leakScale; leak_.shape[i][3] = b.ry * bell.leakScale;
                 leak_.misc[i][0] = std::cos(rad); leak_.misc[i][1] = std::sin(rad);
                 leak_.misc[i][2] = b.seed;
                 leak_.color[i][0] = c.r; leak_.color[i][1] = c.g; leak_.color[i][2] = c.b;

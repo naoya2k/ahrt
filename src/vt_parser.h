@@ -8,7 +8,15 @@ public:
     explicit VtParser(TerminalScreen& screen) : screen_(screen) {}
 
     void Feed(const std::vector<char32_t>& text) {
-        for(char32_t ch : text) FeedChar(ch);
+        for(char32_t ch : text) {
+            FeedChar(ch);
+            // カーソルが動いたら数える(フレームとフレームの間に、動いて元の位置へ戻ったことも分かるように)
+            if(screen_.CursorX() != lastX_ || screen_.CursorY() != lastY_) {
+                lastX_ = screen_.CursorX();
+                lastY_ = screen_.CursorY();
+                screen_.NoteCursorMoved();
+            }
+        }
     }
 
 private:
@@ -138,6 +146,7 @@ private:
 
     TerminalScreen& screen_;
     State state_ = State::Ground;
+    int lastX_ = 0, lastY_ = 0;   // 前の文字を処理した後のカーソルの位置
     std::vector<int> params_;
     int number_ = -1;
     bool privateSeq_ = false;

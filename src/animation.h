@@ -235,6 +235,7 @@ struct ParticleDraw {
     float alpha = 1;
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
     float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
+    bool firework = false;          // 花火の火花(カーソルの軌跡ではない)
 };
 
 // ベル(BEL や emacs の visible-bell)の光り方。3つを重ねる:
@@ -258,6 +259,7 @@ struct BellDraw {
     float cursorX = 0, cursorY = 0; // カーソルの位置の玉の中心(px)
     float edge = 0;                 // 画面の縁の光の強さ(0〜1)
     float leak = 0;                 // 光漏れの強さ(0〜1)
+    float leakScale = 1;            // 光漏れの広がり(楕円の半径に掛ける)。鳴った瞬間は画面のほとんどを覆い、引きながら縮む
     float progress = 0;             // 始まりから終わりまでの進み(0〜1。光漏れが流れる量)
     LeakBlob blobs[2];
 };
@@ -458,6 +460,7 @@ private:
     int targetCol_ = 0, targetRow_ = 0; // 落ち着いたカーソルのセル位置
     int candCol_ = 0, candRow_ = 0;     // 新しい位置の候補
     float candAge_ = 0;                 // 候補が同じ位置に居続けた時間(tick)
+    uint64_t candMoves_ = 0;            // 候補を決めたときの、カーソルが動いた回数(TerminalScreen::CursorMoves)
     float hidden_ = 0;                  // カーソルが非表示になっている時間(tick)
     bool cursorDrawn_ = true;
     int cursorCells_ = 1;               // カーソルの幅(セル数)

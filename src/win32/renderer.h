@@ -210,7 +210,9 @@ private:
     static constexpr float kLinearBellBoost = 4.0f;   // ベルの玉と縁の光(光の量の絵のとき)
     static constexpr float kLeakIntensity = 2.7f;     // ベルの光漏れの芯の明るさ(倍率)
     void FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, int layers);
-    static constexpr float kGlowPeak = 0.6f;   // 芯の縁での淡い光の濃さ(光の量の絵のとき)
+    static constexpr float kGlowPeak = 0.6f;
+    // 花火の火花(光の量の絵のとき): 明るさの倍率、淡い光の半径の倍率、淡い光の濃さの倍率
+    static constexpr float kLinearSparkBoost = 1.25f, kLinearSparkHalo = 1.3f, kLinearSparkGlow = 2.0f;   // 芯の縁での淡い光の濃さ(光の量の絵のとき)
     const GlyphShape& Shape(char32_t ch, int cells);
     static FontKind KindOf(char32_t ch, int cells);
     static float EmSizeForHeight(IDWriteFactory* dwrite, const wchar_t* family, float height);

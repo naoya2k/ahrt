@@ -1275,9 +1275,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     bool cursorShown = screen.CursorVisible() && cursorRow < screen.Rows();
     if(cursorShown) {
         hidden_ = 0;
-        if(screen.CursorX() != candCol_ || cursorRow != candRow_) {
+        // 前のフレームから一度でも動いていたら、同じ位置に戻っていても待ち直す。フレームの間隔が長いと
+        // (4K で重いときなど)、emacs がモードラインを書きに寄ったカーソルを、たまたま2回続けて見てしまう
+        if(screen.CursorX() != candCol_ || cursorRow != candRow_ || screen.CursorMoves() != candMoves_) {
             candCol_ = screen.CursorX();
             candRow_ = cursorRow;
+            candMoves_ = screen.CursorMoves();
             candAge_ = 0;
         } else {
             candAge_ += dt;
@@ -1421,21 +1424,24 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 }
 
 // ---------------------------------------------------------------------------
-// ベル: 白い玉がレンズフレアを起こし、画面の縁が光り、隅から光が漏れる(240tick = 1.0秒。玉と縁は 0.4 秒ほどで消え、
+// ベル: 白い玉がレンズフレアを起こし、画面の縁が光り、隅から光が漏れる(120tick = 0.5秒。玉と縁は 0.4 秒ほどで消え、
 // 光漏れがその後もゆっくり残る)
 // ---------------------------------------------------------------------------
+constexpr float kBellLeakBurst = 0.8f;   // 鳴った瞬間の光漏れの広がり(元の広さに足す割合)
+
 bool BellAt(float t, BellDraw& out) {
     out = BellDraw{};
-    const float duration = 240.0f;
+    const float duration = 120.0f;
     if(t < 0.0f || t >= duration) return false;
     out.progress = t / duration;
     // 縁: 4tick で立ち上がり、すぐ引く
     out.edge = t < 4.0f ? t / 4.0f : std::exp(-(t - 4.0f) / 14.0f);
-    // 光漏れ: 6tick でにじみ込み、終わり(1.0 秒)でちょうど 0 になるよう (1 - u)³ で引く。
+    // 光漏れ: 6tick でにじみ込み、終わり(0.5 秒)でちょうど 0 になるよう (1 - u)³ で引く。
     // 指数で引いて終わりで打ち切ると、薄い光が残ったまま急に消えて見えた(光の量の絵では、薄い光もガンマで持ち上がる)
     const float leakRise = 6.0f;
     float u = std::clamp((t - leakRise) / (duration - leakRise), 0.0f, 1.0f);
     out.leak = t < leakRise ? t / leakRise : (1.0f - u) * (1.0f - u) * (1.0f - u);
+    out.leakScale = 1.0f + kBellLeakBurst * std::exp(-t / 48.0f);   // 鳴った瞬間は広く、0.2 秒ほどで元の広さへ
     const float peak = 12.0f;   // 明るさの山(花火の火花のふつうの明るさは 1.8)
     // 2tick で立ち上がり、指数で引く(0.3秒ほどでほぼ消える)
     float rise = std::min(1.0f, t / 2.0f);
@@ -1493,6 +1499,7 @@ float VisualTerminal::Random() {
 // 左端に書かれるので、複数行の出現の花火が毎回同じ所から出る。同じセルの打ち直しも同じ)。
 // そこで、前の花火から kFireworkCooldown tick 以内に、同じ所(kFireworkSpacing px 以内)で出る花火は出さない(0 を返す)
 uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y) {
+    if(config.sparkBrightness <= 0.0f) return 0;   // 花火の明るさ 0%: 見えないので、作らず動かさず描かない
     const float kFireworkCooldown = 16.0f;                    // 1/15 秒
     const float kFireworkSpacing = cell_.width * 0.75f;        // 同じセル(隣のセルの文字は速く打っても出す)
     float cx = cells * cell_.width * 0.5f, cy = cell_.height * 0.5f;
@@ -1532,7 +1539,7 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
         p.vy = std::sin(angle) * speed;
         p.life = 50.0f + Random() * 40.0f;              // 50〜90tick(約0.2〜0.4秒)
         p.size = (0.9f + Random() * 0.9f) * s;
-        p.gravity *= s;
+        p.gravity = 0.0f;   // 打ち上げ花火ではなく、文字から散る火花なので落とさない
         if(paletteCount > 0) {
             // 色を見せる火花: 弱く(白へ飛ばない明るさ)、大きく柔らかく、長く。白い段階も白の混ぜ込みもしない
             p.color = palette[std::min(paletteCount - 1, (int)(Random() * paletteCount))];
@@ -1588,7 +1595,7 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
 }
 
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。
-// 空気抵抗(速さが 1tick ごとに drag の割合で減る)と、少しの重力で落ちる。
+// 空気抵抗(速さが 1tick ごとに drag の割合で減る)。花火の火花は落ちない(重力 0)。軌跡の火花は少し落ちる。
 // はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
 static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness) {
     const float drag = 0.035f;      // 1tick あたりの減速
@@ -1605,6 +1612,7 @@ static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness)
     // 最初の 12tick(50ms)は白から色へ。色を見せる火花は、はじめから色のまま
     float hot = p.tinted ? 0.0f : std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);
     d.halo = p.halo;
+    d.firework = p.burst != 0;
     // HDR: 火花はふつう 1.8 倍の明るさで光る。生まれた直後の白く熱い玉は、明るさ peak から
     // ふつうの明るさへ移っていく。花火の peak は 1.2 × flash(flash は設定の倍率。既定 100% で 0.3。
     // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま

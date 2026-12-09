@@ -376,6 +376,9 @@ public:
     // カーソルの位置(画面の中の位置。さかのぼって見ているかにかかわらない)
     int CursorX() const { return cursorX_; }
     int CursorY() const { return cursorY_; }
+    // カーソルが動いた回数(VtParser が数える)。途中で動いて同じ位置へ戻っても増える
+    uint64_t CursorMoves() const { return cursorMoves_; }
+    void NoteCursorMoved() { ++cursorMoves_; }
     // 行が自動折り返しで次の行へ続いているか(見えている行で数える)
     bool RowWrapped(int y) const {
         int r = y - viewOffset_;
@@ -732,6 +735,7 @@ private:
     SavedCursor saved_;
     int cursorX_ = 0;
     int cursorY_ = 0;
+    uint64_t cursorMoves_ = 0;
     int scrollTop_ = 0;
     int scrollBottom_;
     bool wrapPending_ = false;

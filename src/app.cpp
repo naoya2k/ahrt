@@ -308,8 +308,10 @@ void App::ResizeToClient(int width, int height) {
 
 void App::ApplySettings() {
     // 花火の白い玉は、設定の 100% が最初の版の 1/16。レンズフレアは 100% が最初の版と同じ強さ
-    visual.config.sparkFlash = settings.sparkFlash / 400.0f;
-    visual.config.sparkBrightness = settings.sparkBrightness / 100.0f;
+    // 光の量で描くときは、設定の 100% を 0.3.0 の 25%(白い玉)・50%(火花)の明るさにする
+    // (0.3.0 の 100% はまぶしすぎた。暗くする方向へもつまみで十分に下げられるように)
+    visual.config.sparkFlash = settings.sparkFlash / 400.0f * (settings.linearLight ? 0.25f : 1.0f);
+    visual.config.sparkBrightness = settings.sparkBrightness / 100.0f * (settings.linearLight ? 0.5f : 1.0f);
     visual.config.appearStrength = settings.appearStrength / 100.0f;
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
