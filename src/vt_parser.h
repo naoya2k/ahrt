@@ -32,6 +32,8 @@ private:
         if(state_ == State::Escape) {
             if(ch == L'[') {
                 params_.clear();
+                sub_.clear();
+                nextSub_ = false;
                 number_ = -1;
                 privateSeq_ = false;
                 privatePrefix_ = 0;
@@ -78,6 +80,11 @@ private:
             PushNumber();
             return;
         }
+        if(ch == L':') {   // 下位の値(4:3、38:2::r:g:b)。次の値は、いまの値の組に入る
+            PushNumber();
+            nextSub_ = true;
+            return;
+        }
         if(ch == L'?' || ch == L'>' || ch == L'!' || ch == L'<' || ch == L'=') {
             privateSeq_ = true;
             if(privatePrefix_ == 0) privatePrefix_ = ch;
@@ -93,6 +100,8 @@ private:
 
     void PushNumber() {
         params_.push_back(number_ < 0 ? 0 : number_);
+        sub_.push_back(nextSub_ ? 1 : 0);
+        nextSub_ = false;
         number_ = -1;
     }
 
@@ -135,7 +144,7 @@ private:
         else if(command == L'r') screen_.SetScrollRegion(Param(0, 1), Param(1, screen_.Rows()));
         else if(command == L's' && params_.size() <= 1 && Param(0, 0) == 0) screen_.SaveCursor();  // SCOSC
         else if(command == L'u') screen_.RestoreCursor();                                           // SCORC
-        else if(command == L'm') screen_.SetGraphics(params_);
+        else if(command == L'm') screen_.SetGraphics(params_, sub_);
         else if(command == L'@') screen_.InsertChars(Param(0, 1));
         else if(command == L'P') screen_.DeleteChars(Param(0, 1));
         else if(command == L'S') screen_.ScrollUp(Param(0, 1));
@@ -148,6 +157,8 @@ private:
     State state_ = State::Ground;
     int lastX_ = 0, lastY_ = 0;   // 前の文字を処理した後のカーソルの位置
     std::vector<int> params_;
+    std::vector<uint8_t> sub_;     // params_ のそれぞれが、コロンで区切られた下位の値か
+    bool nextSub_ = false;
     int number_ = -1;
     bool privateSeq_ = false;
     char32_t privatePrefix_ = 0;   // ? > < = ! のうち最初に現れたもの

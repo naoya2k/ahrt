@@ -51,6 +51,7 @@ void AppSettings::Load() {
     anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
     enterSlow = read(L"enterSlow", enterSlow) != 0;
     linearLight = read(L"linearLight", linearLight) != 0;
+    boldStyle = (BoldStyle)read(L"boldStyle", (int)boldStyle);
     wchar_t text[1024];
     GetPrivateProfileStringW(L"settings", L"shell", shell.c_str(), text, (DWORD)std::size(text), path.c_str());
     shell = text;
@@ -88,6 +89,7 @@ void AppSettings::Save() const {
     write(L"anyKeySlow", anyKeySlow ? 1 : 0);
     write(L"enterSlow", enterSlow ? 1 : 0);
     write(L"linearLight", linearLight ? 1 : 0);
+    write(L"boldStyle", (int)boldStyle);
     WritePrivateProfileStringW(L"settings", L"shell", shell.c_str(), path.c_str());
     write(L"fontSize", fontSize);
     write(L"lineGap", lineGap);

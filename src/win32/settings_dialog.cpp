@@ -25,6 +25,7 @@ enum : int {
     kIdSave = 313,
     kIdLinearLight = 314,
     kIdLanguage = 315,
+    kIdBoldStyle = 316,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -73,6 +74,11 @@ constexpr int kSlowSpeedRow = 11;  // この行の前に「ゆっくりにする
 static_assert(kSlowSpeedRow < kRowCount);
 
 const wchar_t* const kSlowKeyNames[] = {L"右 Ctrl", L"左 Ctrl", L"なし(ゆっくりにしない)"};
+// 太字の表し方の一覧(BoldStyle の順)
+const wchar_t* const kBoldStyleNames[] = {L"光(背景との明るさの差を強める。暗い文字は黒くにじむ)", L"太い字(フォントの太字)",
+                                          L"明るい色(基本の8色だけ。Windows Terminal と同じ)"};
+const wchar_t* const kBoldStyleNamesEn[] = {L"Light (more contrast; dark text bleeds darkness)", L"Heavy (bold font)",
+                                            L"Bright (basic 8 colors only, like Windows Terminal)"};
 const wchar_t* const kSlowKeyNamesEn[] = {L"Right Ctrl", L"Left Ctrl", L"None (no slow motion)"};
 // 言語の一覧(AppSettings::language の順)
 const wchar_t* const kLanguageNames[] = {L"自動(Windows の表示言語)", L"日本語", L"English"};
@@ -160,6 +166,7 @@ void SyncControls() {
     CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(g_dialog.hwnd, kIdBoldStyle, CB_SETCURSEL, (WPARAM)g_dialog.settings->boldStyle, 0);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
     SetDlgItemInt(g_dialog.hwnd, kIdRows, (UINT)g_dialog.settings->rows, FALSE);
@@ -253,6 +260,14 @@ int CreateControls() {
                         L"Compute light linearly (untick for the 0.2.0 look)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdLinearLight);
     y += 28;
+    {
+        Child(L"STATIC", Tr(L"太字の表し方", L"Bold text"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+        HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                           kMargin + kLabelWidth + 6, y + 2, kTrackWidth + kValueWidth - 4, 200, kIdBoldStyle);
+        for(int k = 0; k < 3; ++k)
+            SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kBoldStyleNames[k], kBoldStyleNamesEn[k]));
+        y += kRowHeight;
+    }
     y += 8;
     Child(L"STATIC", Tr(L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)",
                         L"Shell (from the next launch; pick one or type a command)"), SS_LEFT,
@@ -353,6 +368,13 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                     Changed();
                     PostMessageW(hwnd, kMsgRebuild, 0, 0);   // 一覧の知らせの中では消せないので、後で作り直す
                 }
+            }
+            return 0;
+        case kIdBoldStyle:
+            if(HIWORD(wParam) == CBN_SELCHANGE) {
+                int sel = (int)SendDlgItemMessageW(hwnd, kIdBoldStyle, CB_GETCURSEL, 0, 0);
+                if(sel >= 0) g_dialog.settings->boldStyle = (BoldStyle)sel;
+                Changed();
             }
             return 0;
         case kIdSlowKey:

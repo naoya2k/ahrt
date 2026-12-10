@@ -414,6 +414,28 @@ int main() {
         CHECK(t.At(3, 2).ch == U'Q' && bornOf(3, 2) == AnimKind::Typed);
     }
 
+    Test("SGR: 太字・斜体・下線の形と色(コロンの下位の値も)。下線は空白のセルにも付く");
+    {
+        Term t;
+        t.Feed("\x1b[1;3;4mA \x1b[22;23;24mB\x1b[4:3mC\x1b[4:0mD\x1b[21mE\x1b[24m"
+               "\x1b[4;58;5;196mF\x1b[58:2::1:2:3mG\x1b[59mH\x1b[38:2::10:20:30mI\x1b[0mJ\x1b[4:5;38;2;7;8;9mK");
+        CHECK(t.At(0, 0).ch == U'A' && t.At(0, 0).bold && t.At(0, 0).italic && t.At(0, 0).underline == kUnderlineSingle);
+        CHECK(t.At(1, 0).ch == U' ' && t.At(1, 0).underline == kUnderlineSingle);   // 空白にも
+        CHECK(t.At(2, 0).ch == U'B' && !t.At(2, 0).bold && !t.At(2, 0).italic && t.At(2, 0).underline == kUnderlineNone);
+        CHECK(t.At(3, 0).ch == U'C' && t.At(3, 0).underline == kUnderlineCurly);     // 4:3 の「3m」を文字にしない
+        CHECK(t.At(4, 0).ch == U'D' && t.At(4, 0).underline == kUnderlineNone);
+        CHECK(t.At(5, 0).ch == U'E' && t.At(5, 0).underline == kUnderlineDouble);
+        CHECK(t.At(6, 0).ch == U'F' && t.At(6, 0).underlineColored && t.At(6, 0).underlineColor == Rgb(255, 0, 0));
+        CHECK(t.At(7, 0).ch == U'G' && t.At(7, 0).underlineColor == Rgb(1, 2, 3));
+        CHECK(t.At(8, 0).ch == U'H' && !t.At(8, 0).underlineColored);
+        CHECK(t.At(9, 0).ch == U'I' && t.At(9, 0).fg == Rgb(10, 20, 30));
+        CHECK(t.At(10, 0).ch == U'J' && t.At(10, 0).underline == kUnderlineNone && t.At(10, 0).fg == kDefaultFg);
+        CHECK(t.At(11, 0).ch == U'K' && t.At(11, 0).underline == kUnderlineDashed && t.At(11, 0).fg == Rgb(7, 8, 9));
+        // 太字を明るい色で表すとき: 基本の8色だけが明るい8色になる
+        CHECK(TerminalScreen::BrightOf(Rgb(205, 49, 49)) == Rgb(241, 76, 76));
+        CHECK(TerminalScreen::BrightOf(Rgb(1, 2, 3)) == Rgb(1, 2, 3));
+    }
+
     Test("色の付け直し: 同じセルの同じ文字が色だけ変わったら出現ではない。打ち終えたキーワードだけ光る");
     {
         Term t;

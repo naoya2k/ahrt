@@ -99,6 +99,14 @@ with DirectWrite's gamma correction off (gamma 1.0, no contrast boost), because 
 the default correction would thicken every edge a second time. Effect brightness is
 "times the light of that color", so a glowing orange stays orange. Untick *linear light* in the settings to
 compare with the 0.2.0 gamma-space rendering.
+**Bold is light, not thicker strokes**: a bold glyph is drawn with three times its contrast against its own cell
+background, so bright bold text glows. Dark bold text on a light background goes below black — negative light —
+and that darkness bleeds out like ink, absorbing the light around it. Some programs never switch bold off
+(emacs-w32 in a console window, for one), which would make the whole screen glow; for those, set *Bold text* in
+the settings to *Heavy* (a bold font) or *Bright* (the basic 8 colors turn bright, like Windows Terminal).
+Bold and italic glyphs may overflow their cell rather than being squeezed.
+Underlines come in five styles — single, double (`21`), curly, dotted and dashed (`4:1`–`4:5`) — with their own
+color (`58`), and are drawn under blanks too.
 **Ctrl+mouse wheel** changes the font size (the window resizes, columns × rows stay).
 High-DPI screens are drawn sharp: the font size is the size at 100% scaling, and on a 150% screen the text is
 rendered at 1.5× the pixels (effects follow, as they scale with the cell). Dragging the window to a screen with
@@ -126,12 +134,14 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
+- Bold (three ways, see above), italic, and underlines: single, double, curly, dotted, dashed, with their own color
+  (`58`; colon forms like `4:3` and `58:2::r:g:b`)
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu)
 - 10,000 lines of scrollback
 
-Not there yet: bold/underline/italic, combining characters, mouse click reporting.
+Not there yet: combining characters, mouse click reporting.
 See the [Japanese README](README.ja.md) for the full list and the design notes.
 
 ## Download and run

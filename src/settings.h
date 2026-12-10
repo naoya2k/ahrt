@@ -24,6 +24,9 @@ struct AppSettings {
     // 光をリニア(光の量)で計算する: 文字のアンチエイリアス、重ね合わせ、加算、ブルームを物理的に正しく混ぜる。
     // 外すと、ガンマのかかった値のまま計算する(0.2.0 までの描き方。見比べ用)
     bool linearLight = true;
+    // 太字(SGR 1)の表し方(common.h の BoldStyle)。光(既定)は、背景より暗い文字が闇としてにじむ。
+    // Bold を切らずに送り続けるアプリ(コンソールの窓の emacs-w32 など)では、明るい色が崩れにくい
+    BoldStyle boldStyle = BoldStyle::Light;
     // 起動するシェル(コマンドライン。PATH から探す)。変えたら次に起動したときから使う
     std::wstring shell = DefaultShell();
     // フォント。変えるとその場で描き直し、桁数・行数はそのままでウィンドウの大きさを変える
@@ -74,6 +77,7 @@ struct AppSettings {
         animationSpeed = std::clamp(animationSpeed, kSpeedMin, kSpeedMax);
         slowSpeed = std::clamp(slowSpeed, kSlowMin, kSlowMax);
         if((int)slowKey < 0 || (int)slowKey > 2) slowKey = SlowKey::RightCtrl;
+        if((int)boldStyle < 0 || (int)boldStyle > 2) boldStyle = BoldStyle::Light;
         if(shell.find_first_not_of(L" \t") == std::wstring::npos) shell = DefaultShell();
         fontSize = std::clamp(fontSize, kFontSizeMin, kFontSizeMax);
         lineGap = std::clamp(lineGap, kLineGapMin, kLineGapMax);

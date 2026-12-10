@@ -19,6 +19,7 @@ struct DisplayLook {
     float toneBrightness = 1.0f;
     // 光をリニア(光の量)で計算するか。外すと、ガンマのかかった値のまま計算する(見比べ用)
     bool linearLight = true;
+    BoldStyle boldStyle = BoldStyle::Light;   // 太字の表し方
 };
 
 // 調査用の集計(AHRT_ANIMLOG で記録する)

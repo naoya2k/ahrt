@@ -132,10 +132,12 @@ public:
         brightenStrength = look.brightenStrength;
         toneBrightness = look.toneBrightness;
         linearLight = look.linearLight;
+        boldStyle = look.boldStyle;
     }
     // 光をリニア(光の量)で計算するか(DisplayLook::linearLight)。描く色を光の量に直して描き、
     // 後処理も光の量で行い、最後に sRGB のガンマをかけて出す。外すと、ガンマのかかった値のまま計算する
     bool linearLight = true;
+    BoldStyle boldStyle = BoldStyle::Light;   // 太字の表し方(DisplayLook::boldStyle)
     // 画面の明るさ(光そのものの強さ。背景色を基準に、ブルームの元を取り出す前にかける倍率。
     // 明るくすると、ふつうの文字もしきい値を超えてにじむ。DisplayLook::toneBrightness)
     float toneBrightness = 1.0f;
@@ -202,7 +204,14 @@ private:
     void FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* target, int width, int height,
                         ID3D11ShaderResourceView* src, int srcWidth, int srcHeight,
                         ID3D11ShaderResourceView* src2 = nullptr, bool additive = false,
-                        ID3D11ShaderResourceView* src3 = nullptr);
+                        ID3D11ShaderResourceView* src3 = nullptr, ID3D11ShaderResourceView* src4 = nullptr);
+    void DrawDark();
+    // 文字の層(闇の絵・太字の光の絵)を描く。list が空なら何もせず false
+    struct DarkGlyph;
+    bool DrawGlyphLayer(ID2D1Bitmap1* target, std::vector<DarkGlyph>& list);
+    bool EnsureLayer(RenderTexture& rt, ID2D1Bitmap1*& bitmap, RenderTexture* chain);
+    // 文字を 1 を超える色で描く(1 以下ずつ加算で重ねる。Direct2D は 1 を超える色で縁が壊れるため)
+    void DrawTextLight(const GlyphShape& shape, float x, float y, D2D1_COLOR_F color, bool additiveFirst);
 
     // 描く色(linearLight なら光の量に直す)。intensity は HDR の明るさの倍率(ガンマのかかった値に掛ける)
     D2D1_COLOR_F Col(Color c, float intensity = 1.0f) const;
@@ -213,9 +222,16 @@ private:
     static constexpr float kGlowPeak = 0.6f;
     // 花火の火花(光の量の絵のとき): 明るさの倍率、淡い光の半径の倍率、淡い光の濃さの倍率
     static constexpr float kLinearSparkBoost = 1.25f, kLinearSparkHalo = 1.3f, kLinearSparkGlow = 2.0f;   // 芯の縁での淡い光の濃さ(光の量の絵のとき)
-    const GlyphShape& Shape(char32_t ch, int cells);
+    // style: 書体の違い(kStyleHeavy | kStyleItalic)。違う書体の字はセルからはみ出してよい(縮めない)
+    static constexpr int kStyleHeavy = 1, kStyleItalic = 2, kStyleCount = 4;
+    const GlyphShape& Shape(char32_t ch, int cells, int style = 0);
+    // 下線(セルごとに、同じ形・同じ色の続きをまとめて引く)
+    void DrawUnderlines(const TerminalScreen& screen);
+    float underlineTop_ = 0;        // セルの上端から下線の上端まで(px)
+    float underlineThickness_ = 1;  // 下線の太さ(px)
     static FontKind KindOf(char32_t ch, int cells);
     static float EmSizeForHeight(IDWriteFactory* dwrite, const wchar_t* family, float height);
+    static bool FontMetricsOf(IDWriteFactory* dwrite, const wchar_t* family, DWRITE_FONT_METRICS& m);
     bool CreateFonts();
     void ReleaseFonts();
 
@@ -237,6 +253,25 @@ private:
     RenderTexture effect_[kBloomLevels];
     RenderTexture* effectChain_ = bloom_;       // このフレームで測りとレンズフレアに使う段
     float passLightScale_ = -1.0f;              // 後処理の1回の描画で使う光の強さ(負なら toneBrightness)
+    // 太字の「闇」: 背景より暗い太字は、強めると 0 より暗く(負の光に)なる。その暗さ(正の値)を別の絵に描き、
+    // ブルームと同じ縮小・拡大でにじませて、合成で光を吸い取る(かけ算: 絵 × exp(-暗さ))
+    static constexpr float kBoldContrast = 3.0f;   // 太字: 背景との明るさの差を何倍にするか
+    static constexpr float kDarkBleed = 1.0f;      // 闇のにじみの強さ(ブルームの強さにかける)
+    RenderTexture darkScene_;                   // 太字の暗さ(HDR の絵と同じ大きさ)
+    ID2D1Bitmap1* darkBitmap_ = nullptr;        // それを Direct2D の描画先にしたもの
+    RenderTexture dark_[kBloomLevels];          // その縮小と足し戻し
+    struct DarkGlyph { GlyphDraw d; D2D1_COLOR_F dark; int style; };   // dark: その層に描く色
+    // 太字の光(落ち着いた太字が足す光)は、別の絵に描いて、ブルームの元にだけ足す。レンズフレアの元と
+    // 目の慣れの測りには入れない(太字の多い画面で、ゴーストが出続けたり全体が暗くなったりしないように)。
+    // 出現のアニメで明るさの倍率が 1 を超えている間は、その分だけ HDR の絵へ戻す(光り始めはフレアにも効く)
+    RenderTexture boldScene_;
+    ID2D1Bitmap1* boldBitmap_ = nullptr;
+    std::vector<DarkGlyph> boldList_;
+    bool hasBold_ = false;
+    ID3D11PixelShader* copyPs_ = nullptr;      // 写す(加算で重ねるのに使う)
+    std::vector<DarkGlyph> darkList_;           // このフレームで暗さを描く文字
+    bool hasDark_ = false;                      // このフレームに闇のにじみがあるか(無ければ後処理を飛ばす)
+    float passDark_ = 0;                        // 後処理の1回の描画で使う闇の強さ(合成のときだけ)
     RenderTexture flareSource_;                 // レンズフレアの元(1/8。明るさの山を残した縮小)
     RenderTexture flare_;                       // レンズフレア(1/4 の大きさ)
     ID3D11VertexShader* fullscreenVs_ = nullptr;
@@ -302,7 +337,7 @@ private:
     IDWriteFactory* dwrite_ = nullptr;
     IDWriteRenderingParams* defaultTextParams_ = nullptr;   // 文字の補正: システムの既定(ガンマのかかった絵)
     IDWriteRenderingParams* linearTextParams_ = nullptr;    // 文字の補正: gamma 1.0・強調なし(光の量の絵)
-    IDWriteTextFormat* formats_[FontKindCount] = {};
+    IDWriteTextFormat* formats_[kStyleCount][FontKindCount] = {};   // [書体の違い][フォントの種類]
     float baseline_ = 0;            // セルの上端から、半角フォントのベースラインまで
     std::unordered_map<uint64_t, GlyphShape> shapes_;   // key = ch | kind << 32
     std::unordered_map<uint64_t, EmojiSprite> sprites_; // key = ch | cells << 32

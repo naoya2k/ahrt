@@ -316,6 +316,7 @@ void App::ApplySettings() {
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;
+    look.boldStyle = settings.boldStyle;
     look.flareIntensity = 0.6f * settings.flareStrength / 100.0f;
     look.cursorIntensity = settings.cursorBrightness / 100.0f;
     // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)

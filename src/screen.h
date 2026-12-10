@@ -19,6 +19,11 @@ struct TerminalCell {
     Color bg = kDefaultBg;
     GlyphId id = 0;       // 0 = 空白(グリフなし)。全角の後続セルも 0
     uint8_t width = 1;    // 1=通常  2=全角の先頭  0=全角の後続(先頭の右隣)
+    bool bold = false;    // 太字(SGR 1)。表し方は設定(BoldStyle)で決める
+    bool italic = false;  // 斜体(SGR 3)
+    uint8_t underline = kUnderlineNone;   // 下線の形(SGR 4 / 4:n / 21)
+    bool underlineColored = false;        // 下線の色が指定されている(SGR 58)。無ければ文字の色
+    Color underlineColor = kDefaultFg;
 };
 
 class TerminalScreen {
@@ -72,6 +77,11 @@ public:
         saved_.fg = fg_;
         saved_.bg = bg_;
         saved_.reverse = reverse_;
+        saved_.bold = bold_;
+        saved_.italic = italic_;
+        saved_.underline = underline_;
+        saved_.underlineColored = underlineColored_;
+        saved_.underlineColor = underlineColor_;
         saved_.wrapPending = wrapPending_;
     }
 
@@ -81,6 +91,11 @@ public:
         fg_ = saved_.fg;
         bg_ = saved_.bg;
         reverse_ = saved_.reverse;
+        bold_ = saved_.bold;
+        italic_ = saved_.italic;
+        underline_ = saved_.underline;
+        underlineColored_ = saved_.underlineColored;
+        underlineColor_ = saved_.underlineColor;
         wrapPending_ = saved_.wrapPending;
     }
 
@@ -330,34 +345,76 @@ public:
         wrapPending_ = false;
     }
 
-    void SetGraphics(const std::vector<int>& params) {
+    // SGR。sub[i] が 1 の値は、コロンで区切った前の値の下位の値(4:3 の 3、38:2::r:g:b の 2 以降)。
+    // コロンの形は1つの組で完結し、セミコロンの形(38;5;n)は後ろの値を読んで進む
+    void SetGraphics(const std::vector<int>& params, const std::vector<uint8_t>& sub = {}) {
         if(params.empty()) {
             ResetColors();
             return;
         }
-
-        for(size_t i = 0; i < params.size(); ++i) {
+        const size_t n = params.size();
+        auto isSub = [&](size_t k) { return k < sub.size() && sub[k] != 0; };
+        for(size_t i = 0; i < n; ) {
+            size_t end = i + 1;   // この組の終わり(コロンで続く値を含める)
+            while(end < n && isSub(end)) ++end;
+            const bool colon = end > i + 1;
             int p = params[i];
             if(p == 0) ResetColors();
+            else if(p == 1) bold_ = true;
+            else if(p == 3) italic_ = true;
+            else if(p == 4) underline_ = colon ? (uint8_t)std::clamp(params[i + 1], 0, (int)kUnderlineDashed)
+                                               : kUnderlineSingle;
+            else if(p == 21) underline_ = kUnderlineDouble;
+            else if(p == 22) bold_ = false;
+            else if(p == 23) italic_ = false;
+            else if(p == 24) underline_ = kUnderlineNone;
             else if(p == 7) reverse_ = true;
             else if(p == 27) reverse_ = false;
             else if(p >= 30 && p <= 37) fg_ = BasicColor(p - 30, false);
             else if(p == 39) fg_ = kDefaultFg;
             else if(p >= 40 && p <= 47) bg_ = BasicColor(p - 40, false);
             else if(p == 49) bg_ = kDefaultBg;
+            else if(p == 59) underlineColored_ = false;
             else if(p >= 90 && p <= 97) fg_ = BasicColor(p - 90, true);
             else if(p >= 100 && p <= 107) bg_ = BasicColor(p - 100, true);
-            else if(p == 38 || p == 48) {
-                Color& target = (p == 38) ? fg_ : bg_;
-                if(i + 2 < params.size() && params[i + 1] == 5) {
-                    target = Color256(params[i + 2]);
-                    i += 2;
-                } else if(i + 4 < params.size() && params[i + 1] == 2) {
-                    target = Rgb(params[i + 2] & 255, params[i + 3] & 255, params[i + 4] & 255);
-                    i += 4;
+            else if(p == 38 || p == 48 || p == 58) {
+                Color color = 0;
+                bool ok = false;
+                if(colon) {
+                    // 38:5:n、38:2:色空間:r:g:b(色空間は空のことが多い)、38:2:r:g:b
+                    size_t count = end - i;
+                    if(params[i + 1] == 5 && count >= 3) { color = Color256(params[i + 2]); ok = true; }
+                    else if(params[i + 1] == 2 && count >= 6) {
+                        color = Rgb(params[i + 3] & 255, params[i + 4] & 255, params[i + 5] & 255);
+                        ok = true;
+                    } else if(params[i + 1] == 2 && count == 5) {
+                        color = Rgb(params[i + 2] & 255, params[i + 3] & 255, params[i + 4] & 255);
+                        ok = true;
+                    }
+                } else if(i + 2 < n && params[i + 1] == 5) {
+                    color = Color256(params[i + 2]);
+                    ok = true;
+                    end = i + 3;
+                } else if(i + 4 < n && params[i + 1] == 2) {
+                    color = Rgb(params[i + 2] & 255, params[i + 3] & 255, params[i + 4] & 255);
+                    ok = true;
+                    end = i + 5;
+                }
+                if(ok) {
+                    if(p == 38) fg_ = color;
+                    else if(p == 48) bg_ = color;
+                    else { underlineColor_ = color; underlineColored_ = true; }
                 }
             }
+            i = end;
         }
+    }
+
+    // 太字を明るい色で表すとき: 基本の8色(SGR 30〜37)なら、明るい8色(90〜97)にする。ほかの色はそのまま
+    static Color BrightOf(Color c) {
+        for(int k = 0; k < 8; ++k)
+            if(c == BasicColor(k, false)) return BasicColor(k, true);
+        return c;
     }
 
     // 見えているセル。スクロールバッファをさかのぼって見ているときは、上の viewOffset_ 行が
@@ -564,7 +621,9 @@ private:
         // 全角を消すときは、先頭セルから空白が書かれるので、そちらは従来どおり消える。
         if(ch == U' ' && width == 1 && cell.width == 0) return;
 
-        if(cell.ch == ch && cell.fg == fg && cell.bg == bg && cell.width == width &&
+        if(cell.ch == ch && cell.fg == fg && cell.bg == bg && cell.bold == bold_ && cell.italic == italic_ &&
+           cell.underline == underline_ && cell.underlineColored == underlineColored_ &&
+           cell.underlineColor == underlineColor_ && cell.width == width &&
            (cell.id != 0 || ch == U' ')) {
             if(width != 2) return;
             const TerminalCell& tail = Cell(x + 1, y);
@@ -578,6 +637,9 @@ private:
         cell.ch = ch;
         cell.fg = fg;
         cell.bg = bg;
+        cell.bold = bold_;
+        cell.italic = italic_;
+        SetUnderline(cell);
         cell.width = (uint8_t)width;
         cell.id = (ch == U' ') ? 0 : nextId_++;
 
@@ -586,6 +648,7 @@ private:
             tail.ch = U' ';
             tail.fg = fg;
             tail.bg = bg;
+            SetUnderline(tail);
             tail.width = 0;
             tail.id = 0;
         }
@@ -667,6 +730,17 @@ private:
         fg_ = kDefaultFg;
         bg_ = kDefaultBg;
         reverse_ = false;
+        bold_ = false;
+        italic_ = false;
+        underline_ = kUnderlineNone;
+        underlineColored_ = false;
+    }
+
+    // いまの下線の指定をセルに写す(全角の後続セルにも。下線は空白のセルにも引く)
+    void SetUnderline(TerminalCell& cell) const {
+        cell.underline = underline_;
+        cell.underlineColored = underlineColored_;
+        cell.underlineColor = underlineColor_;
     }
 
     // 表示中ではない方の画面と入れ替える
@@ -710,6 +784,11 @@ private:
         Color fg = kDefaultFg;
         Color bg = kDefaultBg;
         bool reverse = false;
+        bool bold = false;
+        bool italic = false;
+        uint8_t underline = kUnderlineNone;
+        bool underlineColored = false;
+        Color underlineColor = kDefaultFg;
         bool wrapPending = false;
     };
 
@@ -750,5 +829,10 @@ private:
     Color fg_ = kDefaultFg;
     Color bg_ = kDefaultBg;
     bool reverse_ = false;
+    bool bold_ = false;
+    bool italic_ = false;
+    uint8_t underline_ = kUnderlineNone;
+    bool underlineColored_ = false;
+    Color underlineColor_ = kDefaultFg;
     GlyphId nextId_ = 1;
 };

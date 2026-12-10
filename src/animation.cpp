@@ -415,6 +415,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             g.ch = cell.ch;
             g.cells = (cell.width == 2) ? 2 : 1;
             g.fg = cell.fg;
+            g.bold = cell.bold;
+            g.italic = cell.italic;
             g.seen = true;
         }
     }
@@ -908,6 +910,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     if(old.ch == g.ch && old.cells == g.cells) {
                         VisualGlyph next = old;
                         next.fg = g.fg;
+                        next.bold = g.bold;
+                        next.italic = g.italic;
                         next.x = g.x;
                         next.y = g.y;
                         next.seen = true;
@@ -1637,6 +1641,8 @@ void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {
         d.ch = g.ch;
         d.cells = g.cells;
         d.look = LookOf(g);
+        d.bold = g.bold;
+        d.italic = g.italic;
         d.x = g.x + d.look.offsetX;
         d.y = g.y + d.look.offsetY;
         d.clipped = g.clipped;

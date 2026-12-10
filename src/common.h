@@ -51,5 +51,13 @@ constexpr Color kCompositionBg = Rgb(24, 40, 64);        // IME の変換中の�
 constexpr Color kCompositionTargetBg = Rgb(60, 116, 172); // そのうち変換中の文節の背景(範囲選択より明るい青)
 constexpr Color kImeCursorColor = Rgb(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル
 
+// 太字(SGR 1)の表し方。Light: 線を太くせず、セルの背景との明るさの差を強める(AHRT の表し方)。
+// Heavy: フォントの太字で描く。Bright: 基本の8色(30〜37)を明るい8色(90〜97)にするだけ(Windows Terminal の既定)
+enum class BoldStyle { Light = 0, Heavy = 1, Bright = 2 };
+
+// 下線の形(SGR 4 / 4:n / 21)
+enum : uint8_t { kUnderlineNone = 0, kUnderlineSingle = 1, kUnderlineDouble = 2, kUnderlineCurly = 3,
+                 kUnderlineDotted = 4, kUnderlineDashed = 5 };
+
 // 文字1つ1つに振られる識別子。0 = グリフなし(空白)
 using GlyphId = uint64_t;

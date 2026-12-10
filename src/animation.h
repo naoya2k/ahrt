@@ -173,6 +173,8 @@ struct VisualGlyph {
     char32_t ch = U' ';
     int cells = 1;                  // 占めるセル数(全角は2)
     Color fg = kDefaultFg;
+    bool bold = false;
+    bool italic = false;
     float x = 0, y = 0;             // 基準位置(px)。通常はセルの位置、消去中は消え始めた位置
     AnimState anims[kAnimKindCount];
     bool seen = false;
@@ -274,6 +276,8 @@ struct GlyphDraw {
     int cells = 1;                  // 占めるセル数(全角は2)
     float x = 0, y = 0;             // セルの左上(px)。効果のずれを含む
     GlyphLook look;
+    bool bold = false;              // 太字(表し方は設定の BoldStyle)
+    bool italic = false;            // 斜体
     bool clipped = false;           // 縦の範囲 clipTop〜clipBottom(px)で切り抜いて描く
     float clipTop = 0, clipBottom = 0;
 };
