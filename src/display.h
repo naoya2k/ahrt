@@ -3,6 +3,7 @@
 // 中核は「何を描くか」(端末の真実・表示の状態・選択・変換中の文字列)を渡すだけで、
 // どう描くか(Windows では Direct2D / DirectWrite / Direct3D 11。win32/renderer.*)は知らない
 #pragma once
+#include "tuning.h"
 #include "animation.h"
 #include "ime.h"
 #include "screen.h"
@@ -20,6 +21,7 @@ struct DisplayLook {
     // 光をリニア(光の量)で計算するか。外すと、ガンマのかかった値のまま計算する(見比べ用)
     bool linearLight = true;
     BoldStyle boldStyle = BoldStyle::Light;   // 太字の表し方
+    Tuning tune;   // 細かい調整の値(settings.ini の [tuning]。描き方に合わせて決めたもの)
 };
 
 // 調査用の集計(AHRT_ANIMLOG で記録する)

@@ -70,28 +70,11 @@ public:
     // 描いている途中(Draw の中)では呼ばない(絵文字の絵を作るのに、自分で描き始めるため)
     int Palette(char32_t ch, Color* colors, int max) override;
 
-    // ブルームの調整(後処理のシェーダーへ渡す)
-    float bloomThreshold = 1.0f;    // これより明るい所が光る(HDR の明るさ。ふつうの白は約 0.93)
-    float bloomKnee = 0.15f;        // しきい値の手前から、なめらかに光り始める幅
-    float bloomIntensity = 1.8f;    // 光のにじみの強さ
-    // 光の量(リニア)で計算するときの値。しきい値は同じ(1.0 は光の量でも 1.0)。明るさの倍率は光の量に
-    // 掛けるので、白の超えた分はガンマのときと同じ。ただ、光の量で足したにじみの薄い裾は、最後にガンマを
-    // かけると明るく見える(光の量の 0.05 は、ガンマで約 0.25)ので、強さを下げる。
-    // しきい値の手前の幅は、ふつうの白い文字(光の量で約 0.85)がにじまない幅にする
-    float linearBloomKnee = 0.12f;
-    float linearBloomIntensity = 0.5f;
-    float linearFlareScale = 0.5f;      // レンズフレアの強さにかける
-    float linearExposureScale = 1.0f;   // 目の慣れ(暗くする強さ)にかける
-
-    // レンズフレアの調整。明るい部分を、画面の中心を挟んだ反対側に「ゴースト」として映し、
-    // 中心を囲む「ハロー」の輪と、色収差(虹色のふち)をつける。0 で無効
-    float flareIntensity = 0.6f;    // 強さ
-    float flareGhostDispersal = 0.35f;  // ゴーストの間隔(中心へ向かうベクトルの何倍ずつ)
-    float flareHaloWidth = 0.45f;   // ハローの輪の半径(UV)
-    float flareChroma = 1.5f;       // 色収差(RGB をずらす量。1/8 に縮小した絵の画素数)
-    // セルの倍率 s のとき、強さを s^-flareAreaExponent 倍にする。2 で光の量が文字の大きさに関わらず同じ。
-    // 大きな文字でゴーストがぼやけて見えるなら、1〜2 の間に下げる
-    float flareAreaExponent = 2.0f;
+    // ブルーム(しきい値・幅・強さ)とレンズフレア(ゴーストの間隔・ハロー・色収差・大きさによる弱め)の細かい値は
+    // tune(tuning.h)にある。光の量で描くときは、にじみの薄い裾がガンマで明るく見える(光の量の 0.05 は、
+    // ガンマで約 0.25)ので、にじみの強さとフレアを下げた値が既定になっている
+    // レンズフレアの強さ(設定の「レンズフレアの強さ」から。0 で無効)
+    float flareIntensity = 0.6f;
 
     // 露出(目の慣れ)。明るい効果(花火・ベルなど、しきい値を超えて光る所)の量に応じて全体を暗くする。
     // 強さ 0 で無効。露出 = 1 / (1 + 強さ × √明るい部分の平均)、ただし kMinExposure より下げない
@@ -133,7 +116,9 @@ public:
         toneBrightness = look.toneBrightness;
         linearLight = look.linearLight;
         boldStyle = look.boldStyle;
+        tune = look.tune;
     }
+    Tuning tune;   // 細かい調整の値(tuning.h。settings.ini の [tuning])
     // 光をリニア(光の量)で計算するか(DisplayLook::linearLight)。描く色を光の量に直して描き、
     // 後処理も光の量で行い、最後に sRGB のガンマをかけて出す。外すと、ガンマのかかった値のまま計算する
     bool linearLight = true;
@@ -216,12 +201,8 @@ private:
     // 描く色(linearLight なら光の量に直す)。intensity は HDR の明るさの倍率(ガンマのかかった値に掛ける)
     D2D1_COLOR_F Col(Color c, float intensity = 1.0f) const;
     float BellBoost() const;
-    static constexpr float kLinearBellBoost = 4.0f;   // ベルの玉と縁の光(光の量の絵のとき)
-    static constexpr float kLeakIntensity = 2.7f;     // ベルの光漏れの芯の明るさ(倍率)
     void FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, int layers);
-    static constexpr float kGlowPeak = 0.6f;
     // 花火の火花(光の量の絵のとき): 明るさの倍率、淡い光の半径の倍率、淡い光の濃さの倍率
-    static constexpr float kLinearSparkBoost = 1.25f, kLinearSparkHalo = 1.3f, kLinearSparkGlow = 2.0f;   // 芯の縁での淡い光の濃さ(光の量の絵のとき)
     // style: 書体の違い(kStyleHeavy | kStyleItalic)。違う書体の字はセルからはみ出してよい(縮めない)
     static constexpr int kStyleHeavy = 1, kStyleItalic = 2, kStyleCount = 4;
     const GlyphShape& Shape(char32_t ch, int cells, int style = 0);
@@ -255,8 +236,6 @@ private:
     float passLightScale_ = -1.0f;              // 後処理の1回の描画で使う光の強さ(負なら toneBrightness)
     // 太字の「闇」: 背景より暗い太字は、強めると 0 より暗く(負の光に)なる。その暗さ(正の値)を別の絵に描き、
     // ブルームと同じ縮小・拡大でにじませて、合成で光を吸い取る(かけ算: 絵 × exp(-暗さ))
-    static constexpr float kBoldContrast = 3.0f;   // 太字: 背景との明るさの差を何倍にするか
-    static constexpr float kDarkBleed = 1.0f;      // 闇のにじみの強さ(ブルームの強さにかける)
     RenderTexture darkScene_;                   // 太字の暗さ(HDR の絵と同じ大きさ)
     ID2D1Bitmap1* darkBitmap_ = nullptr;        // それを Direct2D の描画先にしたもの
     RenderTexture dark_[kBloomLevels];          // その縮小と足し戻し
@@ -353,10 +332,8 @@ private:
     float targetStart_ = 0, targetEnd_ = 0;   // 変換中の文節の背景と太い下線の範囲
     float glint_ = 0;               // 読みの下線(変換前)を走る光の位相(0〜1)
     float pulse_ = 0;               // 変換中の文節の太い下線の明滅の時刻(秒)
-    static constexpr float kPulsePeriod = 1.2f;   // 明滅の周期(秒)
-    // 変換中の文字列が変わらないまま kCompIdleStop 秒たったら、走る光と明滅を止める(ずっと描き続けると電気の無駄)。
+    // 変換中の文字列が変わらないまま tune.imeIdleStop 秒たったら、走る光と明滅を止める(ずっと描き続けると電気の無駄)。
     // 光は通り過ぎてから、明滅はふつうの明るさに戻ってから止め、文字列が変わったらまた動かす
-    static constexpr float kCompIdleStop = 10.0f;
     CompositionView lastComp_;      // いちばん最近に変わったときの変換中の文字列
     float compIdle_ = 0;            // 変換中の文字列が変わらずにいる時間(秒)
     LARGE_INTEGER frequency_{};

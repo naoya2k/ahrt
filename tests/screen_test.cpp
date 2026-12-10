@@ -516,6 +516,53 @@ int main() {
         CHECK(v.stats.recolored == 0 && v.stats.written == 3 && bornNow(0, 0, AnimKind::Burst));
     }
 
+    Test("調整の値: 既定の値は今までの値と同じ。[tuning] と描き方の節の重ね方、ms の直し方、範囲、一覧の書き漏れ");
+    {
+        auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+        // 既定の値は、AnimationConfig にもともと入っていた値(tick)と同じ
+        const Tuning d;
+        const AnimationConfig c;
+        CHECK(near(d.typedPop, c.typed.popTicks) && near(d.typedPopScale, c.typed.popScale) &&
+              near(d.typedGlow, c.typed.glowTicks) && near(d.typedHueSpeed, c.typed.glowHueSpeed));
+        CHECK(near(d.burstFlash, c.burst.flashTicks) && near(d.burstFlashIntensity, c.burst.flashIntensity) &&
+              near(d.burstStartDelay, c.burst.startDelayTicks));
+        CHECK(near(d.recolorHold, c.recolor.holdTicks) && near(d.recolorFade, c.recolor.fadeTicks) &&
+              near(d.recolorHueSpeed, c.recolor.hueSpeed));
+        CHECK(near(d.bulkFadeIn, c.bulk.fadeInTicks) && near(d.revealFadeIn, c.reveal.fadeInTicks) &&
+              near(d.eraseFade, c.fadeTicks) && near(d.follow, c.follow) &&
+              near(d.cursorSettle, c.cursorSettleTicks) && near(d.cursorHideGrace, c.cursorHideGraceTicks));
+        CHECK(near(d.sparkLifeMin, 50) && near(d.sparkLifeRange, 40) && near(d.sparkHot, 12) && near(d.sparkInterval, 12));
+        CHECK(d.burstStartDelay == 30.0f);   // ms から直しても、tick の値がちょうどになる(丸めの誤差で時刻がずれない)
+        // 重ね方: 既定 → [tuning] → いまの描き方の節
+        TuningValues v;
+        CHECK(near(ResolveTuning(v, true).sparkHalo, 1.3f) && near(ResolveTuning(v, false).sparkHalo, 1.0f));
+        v.common["spark.decay"] = 5;
+        v.linear["spark.decay"] = 6;
+        CHECK(near(ResolveTuning(v, true).sparkDecay, 6) && near(ResolveTuning(v, false).sparkDecay, 5));
+        v.common["burst.startDelayMs"] = 250;   // ms で書いて tick になる
+        CHECK(near(ResolveTuning(v, true).burstStartDelay, 60));
+        v.srgb["ghost.fill"] = 7;               // 範囲(0〜1)の外は端にそろえる
+        CHECK(near(ResolveTuning(v, false).ghostFill, 1) && near(ResolveTuning(v, true).ghostFill, 0.8f));
+        // キーは重ならず、どれも doc/TUNING.md の一覧に載っている
+        std::set<std::string> keys;
+        for(const TuningEntry& e : TuningEntries()) keys.insert(e.key);
+        CHECK(keys.size() == TuningEntries().size());
+        std::string doc;
+        if(FILE* f = std::fopen("doc/TUNING.md", "rb")) {
+            char buffer[4096];
+            size_t n;
+            while((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0) doc.append(buffer, n);
+            std::fclose(f);
+        }
+        CHECK(!doc.empty());
+        for(const std::string& key : keys) {
+            if(doc.find("`" + key + "`") == std::string::npos) {
+                std::printf("  doc/TUNING.md に無いキー: %s\n", key.c_str());
+                CHECK(false);
+            }
+        }
+    }
+
     Test("花火: 明るさ 0 なら火花を作らない(描くものも、動かし続けるものも無い)");
     {
         Term t;

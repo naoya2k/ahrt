@@ -997,7 +997,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         }
         std::sort(order.begin(), order.end());
         const float kSweepPerSqrt = 12.0f;      // T = 12√n
-        const float kFireInterval = 12.0f;      // 花火の間隔(1/20秒 = 60fpsの3フレーム)
+        const float kFireInterval = std::max(0.1f, config.tune.sparkInterval);   // 花火の間隔(既定 1/20秒 = 60fpsの3フレーム)
         for(size_t begin = 0; begin < order.size();) {
             size_t end = begin;
             while(end < order.size() && order[end].first.first == order[begin].first.first) ++end;
@@ -1437,7 +1437,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 // ---------------------------------------------------------------------------
 constexpr float kBellLeakBurst = 0.8f;   // 鳴った瞬間の光漏れの広がり(元の広さに足す割合)
 
-bool BellAt(float t, BellDraw& out) {
+bool BellAt(float t, BellDraw& out, float bellPeak, float bellRadius) {
     out = BellDraw{};
     const float duration = 120.0f;
     if(t < 0.0f || t >= duration) return false;
@@ -1450,14 +1450,14 @@ bool BellAt(float t, BellDraw& out) {
     float u = std::clamp((t - leakRise) / (duration - leakRise), 0.0f, 1.0f);
     out.leak = t < leakRise ? t / leakRise : (1.0f - u) * (1.0f - u) * (1.0f - u);
     out.leakScale = 1.0f + kBellLeakBurst * std::exp(-t / 48.0f);   // 鳴った瞬間は広く、0.2 秒ほどで元の広さへ
-    const float peak = 12.0f;   // 明るさの山(花火の火花のふつうの明るさは 1.8)
+    const float peak = bellPeak;   // 明るさの山(既定 12。花火の火花のふつうの明るさは 1.8)
     // 玉を大きく暗く(半径 3 倍・明るさ 1/9)すると、レンズフレアの元は明るさの山を残して縮めるので、
     // フレアのゴーストがほぼ消えた。フレアを起こすには、小さくまぶしい玉が要る
     // 2tick で立ち上がり、指数で引く(0.3秒ほどでほぼ消える)
     float rise = std::min(1.0f, t / 2.0f);
     out.intensity = peak * rise * std::exp(-std::max(0.0f, t - 2.0f) / 14.0f);
-    // 芯: ぱっと 9px に開き、引きながら少し縮む
-    out.radius = 9.0f * rise * (0.6f + 0.4f * std::exp(-t / 30.0f));
+    // 芯: ぱっと bellRadius(既定 9px)に開き、引きながら少し縮む
+    out.radius = bellRadius * rise * (0.6f + 0.4f * std::exp(-t / 30.0f));
     return true;
 }
 
@@ -1533,7 +1533,8 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
 
     // 大きさ・速さ・重力は既定のセル(8×22)で決めた値に、セルの倍率をかける(飛ぶ範囲が文字に比例する)
     const float s = cell_.Scale();
-    const int count = 28;
+    const Tuning& tune = config.tune;
+    const int count = (int)std::lround(tune.sparkCount);
     float hue = Random() * 360.0f;
     // カラーの絵文字なら、その絵文字の色の火花にする(🍓 なら赤と緑、🌊 なら青と白)。
     // 色は絵文字の中での割合で並んでいる(多い色ほど多くの枠を占める)ので、枠から無作為に選ぶ
@@ -1544,11 +1545,11 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
         p.x0 = x0;
         p.y0 = y0;
         float angle = (i + Random() * 0.8f) * (6.2831853f / count);
-        float speed = (0.6f + Random() * 1.2f) * s;    // px/tick。空気抵抗で 17〜51px ほど進んで止まる(倍率 1)
+        float speed = (tune.sparkSpeedMin + Random() * tune.sparkSpeedRange) * s;    // px/tick。空気抵抗で 17〜51px ほど進んで止まる(倍率 1)
         p.vx = std::cos(angle) * speed;
         p.vy = std::sin(angle) * speed;
-        p.life = 50.0f + Random() * 40.0f;              // 50〜90tick(約0.2〜0.4秒)
-        p.size = (0.9f + Random() * 0.9f) * s;
+        p.life = tune.sparkLifeMin + Random() * tune.sparkLifeRange;   // 既定 50〜90tick(約0.2〜0.4秒)
+        p.size = (tune.sparkSize + Random() * tune.sparkSizeRange) * s;
         p.gravity = 0.0f;   // 打ち上げ花火ではなく、文字から散る火花なので落とさない
         if(paletteCount > 0) {
             // 色を見せる火花: 弱く(白へ飛ばない明るさ)、大きく柔らかく、長く。白い段階も白の混ぜ込みもしない
@@ -1569,12 +1570,12 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
             // 飛び方まで変わってしまう)
             float r = Random();
             // 色の火花は、生まれたときは白に寄せた淡い色で、冷えるにつれて元の色(純色)へ移る(whiten)
-            if(r < 0.25f) {
+            if(r < tune.sparkWarmWhite) {
                 p.color = Rgb(255, 236, 200);
             } else {
-                float u = (r - 0.25f) / 0.75f;
-                p.whiten = 0.4f + 0.3f * (u * 7.31f - std::floor(u * 7.31f));
-                p.color = Rainbow(hue + (u - 0.5f) * 20.0f, 1.0f);
+                float u = (r - tune.sparkWarmWhite) / std::max(1e-6f, 1.0f - tune.sparkWarmWhite);
+                p.whiten = tune.sparkWhitenMin + tune.sparkWhitenRange * (u * 7.31f - std::floor(u * 7.31f));
+                p.color = Rainbow(hue + (u - 0.5f) * tune.sparkHueRange, 1.0f);
             }
         }
         p.burst = burst;
@@ -1619,11 +1620,10 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。
 // 空気抵抗(速さが 1tick ごとに drag の割合で減る)。花火の火花は落ちない(重力 0)。軌跡の火花は少し落ちる。
 // はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
-// 花火の火花の面積(丸かった頃に比べて)。小さくした分、明るさは割り戻す
-static constexpr float kSparkArea = 0.5f;
-
-static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness) {
-    const float drag = 0.035f;      // 1tick あたりの減速
+// 花火の火花の形と光り方の値は tune(tuning.h)。カーソルの軌跡は最初の版の値のまま
+static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness, const Tuning& tune) {
+    const bool firework = p.burst != 0;
+    const float drag = firework ? tune.sparkDrag : 0.035f;      // 1tick あたりの減速
     const float gravity = p.gravity;   // px/tick²
     float t = p.t;
     float travel = (1.0f - std::exp(-drag * t)) / drag;   // 速さ 1 で進む距離
@@ -1638,20 +1638,21 @@ static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness)
         // 花火の火花は物理に合わせる: 熱い粒は冷えながら光を出すので、光の量は半減期で(指数的に)減る。
         // 寿命の終わりで光の量はおよそ 2% になり、最後の 1 割で燃え尽きて 0 になる(急に消えないよう、なめらかに)。
         // 目は明るさの比で感じるので、見た目には一定の速さで暗くなっていく
-        const float kDecay = 4.0f, kBurnOut = 0.1f;
+        const float kDecay = tune.sparkDecay, kBurnOut = tune.sparkBurnOut;
         float end = std::clamp((1.0f - life) / kBurnOut, 0.0f, 1.0f);
         d.alpha = std::exp(-kDecay * life) * end * end * (3.0f - 2.0f * end);
         d.alphaIsLight = true;
     }
     // 最初の 12tick(50ms)は白から色へ。色を見せる火花は、はじめから色のまま
-    float hot = p.tinted ? 0.0f : std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);
+    const float hotTicks = firework ? std::max(0.1f, tune.sparkHot) : 12.0f;
+    float hot = p.tinted ? 0.0f : std::clamp(1.0f - t / hotTicks, 0.0f, 1.0f);
     d.halo = p.halo;
     d.firework = p.burst != 0;
     // 花火の火花は、時間とともに飛ぶ向き(いまの速度の向き。減速すると重力で下向きになる)へ細長くなる。
     // 長さを伸ばした分、幅は細くする(面積はおよそ保つ)ので、尾を引く鋭い光の筋に見える。
     // 粒は丸かった頃の半分の面積にし、そのぶん明るさを倍にする(光の総量は同じで、鋭く見える)
     if(d.firework) {
-        const float kMaxStretch = 2.0f, kArea = kSparkArea;
+        const float kMaxStretch = tune.sparkStretch, kArea = tune.sparkArea;
         d.radius *= std::sqrt(kArea);
         float slow = std::exp(-drag * t);
         float dx = p.vx * slow, dy = p.vy * slow + gravity * t;
@@ -1666,15 +1667,16 @@ static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness)
     // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま
     float peak = p.burst != 0 ? 1.2f * flash : 4.8f;
     d.color = Lerp(Lerp(p.color, Rgb(255, 255, 255), p.whiten * (1.0f - life)), Rgb(255, 255, 255), hot);
-    d.intensity = p.glow * (1.8f + (peak - 1.8f) * hot);
-    if(p.burst != 0) d.intensity *= brightness / kSparkArea;   // 小さくした分、明るく   // 花火の明るさ(設定)。軌跡は変えない
+    const float base = firework ? tune.sparkBase : 1.8f;
+    d.intensity = p.glow * (base + (peak - base) * hot);
+    if(p.burst != 0) d.intensity *= brightness / tune.sparkArea;   // 小さくした分、明るく   // 花火の明るさ(設定)。軌跡は変えない
     return d;
 }
 
 void VisualTerminal::CollectParticles(std::vector<ParticleDraw>& out) const {
     out.clear();
     out.reserve(particles_.size());
-    for(const Particle& p : particles_) out.push_back(ParticleAt(p, config.sparkFlash, config.sparkBrightness));
+    for(const Particle& p : particles_) out.push_back(ParticleAt(p, config.sparkFlash, config.sparkBrightness, config.tune));
 }
 
 void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {

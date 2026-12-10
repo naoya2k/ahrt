@@ -178,6 +178,8 @@ Put `--defaults` first (`bin/ahrt.exe --defaults`, or `bin/ahrt.exe --defaults w
 the settings file is neither read nor written, which is handy for comparing looks or taking screenshots.
 Put `--settings <file>` first (`bin/ahrt.exe --settings try.ini`) to read and write that file instead of `%APPDATA%\ahrt\settings.ini`;
 if it does not exist, AHRT starts with the defaults and creates it when you save. Use it to try settings without touching your own.
+Fine-grained effect values (spark shape and light, bloom, lens flare and more) are not in the settings window: write them in the `[tuning]` section of settings.ini (listed in [doc/TUNING.md](doc/TUNING.md), in Japanese).
+**Ctrl+Shift+F5** reloads settings.ini and applies it at once.
 
 The executable is statically linked, so it needs no MinGW DLLs.
 

@@ -486,6 +486,8 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
 
 }  // namespace
 
+bool SettingsDialogOpen() { return g_dialog.hwnd != nullptr; }
+
 void RefreshSettingsDialog() {
     if(g_dialog.hwnd) SyncControls();
 }

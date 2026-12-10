@@ -346,7 +346,7 @@ D2D1_COLOR_F Renderer::Col(Color c, float intensity) const {
 
 // ベルの玉と縁の光の倍率。光の量の絵では、明るさの倍率は「光の何倍か」なので、ガンマのかかった値に掛けていた
 // ころ(玉の 12 は光の量で約 240 倍)より、ずっと控えめになる。目がくらむ光源らしさを戻すため、光の量のときだけ強める
-float Renderer::BellBoost() const { return linearLight ? kLinearBellBoost : 1.0f; }
+float Renderer::BellBoost() const { return tune.bellBoost; }
 
 // 芯のまわりの淡い光(光の量の絵で使う)。いまのブラシの色で、芯の縁(inner)で peak、外の縁(outer)で 0 になるよう、
 // 外側ほど薄れる光を同心の円の足し合わせで描く(加算合成の中で呼ぶ)。
@@ -1312,7 +1312,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         } else {
             compIdle_ += seconds;
         }
-        const bool idle = compIdle_ >= kCompIdleStop;
+        const bool idle = compIdle_ >= tune.imeIdleStop;
         // 時定数 45ms で目標へ近づき、十分近づいたら止める
         float k = 1.0f - std::exp(-seconds / 0.045f);
         bool moving = false;
@@ -1331,8 +1331,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             if(idle && glint_ >= 0.6f) resting = true;
             else glint_ = std::fmod(glint_ + seconds / kGlintPeriod, 1.0f);
         } else {
-            float phase = std::fmod(pulse_, kPulsePeriod);
-            if(idle && (phase == 0.0f || phase + seconds >= kPulsePeriod)) { pulse_ = 0; resting = true; }
+            float phase = std::fmod(pulse_, tune.imePulsePeriod);
+            if(idle && (phase == 0.0f || phase + seconds >= tune.imePulsePeriod)) { pulse_ = 0; resting = true; }
             else pulse_ = std::fmod(pulse_ + seconds, 1000.0f);
         }
         compAnimating_ = moving || !resting;
@@ -1361,8 +1361,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     hadTarget_ = composing && hasTarget;
 
     // 押しのけた文字と重なる次の行の文字: 濃さと、青みがかった色(光の量に掛ける)。奥に沈んで見えるように
-    const float kOverlapDim = 0.22f;
-    const D2D1_COLOR_F kOverlapTint{0.45f, 0.6f, 1.0f, 1};
+    const float kOverlapDim = tune.imeOverlapDim;
+    const D2D1_COLOR_F kOverlapTint{tune.imeOverlapTintR, tune.imeOverlapTintG, tune.imeOverlapTintB, 1};
     // 文字: インクの中心を支点に拡大し、不透明度つきで重ねる。明るさの倍率で 1.0 を超えてよい
     // (list_ は Draw が並べたもの)
     for(GlyphDraw d : list_) {
@@ -1390,7 +1390,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         Color color = d.bold && boldStyle == BoldStyle::Bright ? TerminalScreen::BrightOf(d.look.color) : d.look.color;
         D2D1_COLOR_F ink = Col(color, d.look.intensity);
         if(overlapped) ink = {ink.r * kOverlapTint.r, ink.g * kOverlapTint.g, ink.b * kOverlapTint.b, 1};
-        // 太字: 線を太くせず、セルの背景との明るさの差を kBoldContrast 倍にする。明るい文字はより光り、
+        // 太字: 線を太くせず、セルの背景との明るさの差を tune.boldContrast 倍にする。明るい文字はより光り、
         // 暗い文字は 0 より暗く(負の光に)なる。負の分は闇の絵へ回し、ここでは 0 で(黒く)描く
         if(d.bold && boldStyle == BoldStyle::Light && !emoji) {
             int col = (int)std::floor(d.x / cell_.width + 0.5f), row = (int)std::floor(d.y / cell_.height + 0.5f);
@@ -1398,7 +1398,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             if(row >= 0 && row < screen.Rows() && col >= 0 && col < columns)
                 under = selection.ContainsCell(screen, col, row) ? kSelectionBg : screen.CellAt(col, row).bg;
             D2D1_COLOR_F bg = Col(under);
-            auto boost = [](float f, float b) { return b + (f - b) * kBoldContrast; };
+            const float contrast = tune.boldContrast;
+            auto boost = [contrast](float f, float b) { return b + (f - b) * contrast; };
             D2D1_COLOR_F n{boost(ink.r, bg.r), boost(ink.g, bg.g), boost(ink.b, bg.b), 1};
             D2D1_COLOR_F dark{std::max(-n.r, 0.0f), std::max(-n.g, 0.0f), std::max(-n.b, 0.0f), 1};
             D2D1_COLOR_F lit{std::max(n.r, 0.0f), std::max(n.g, 0.0f), std::max(n.b, 0.0f), 1};
@@ -1466,17 +1467,20 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
             // 光の量の絵では、花火の火花を強め、まわりの淡い光を広く濃くする(ブルームが光の量では
             // 0.5 倍と控えめなので、そのままでは粒が点になり、出た瞬間の白い玉のにじみも小さい)
-            bool boost = linearLight && p.firework;
+            // 花火の火花の明るさ・淡い光の広さと濃さ(tune。描き方ごとに既定の値が違う)
+            const float sparkBoost = p.firework ? tune.sparkBoost : 1.0f;
+            const float sparkHalo = p.firework ? tune.sparkHalo : 1.0f;
             // 飛ぶ向きに細長く: 中心を支点に、向きへ伸ばして回す(淡い光も芯も同じ形)
             if(p.stretch != 1.0f)
                 dc_->SetTransform(D2D1::Matrix3x2F::Scale(p.stretch, p.thin, c) * D2D1::Matrix3x2F::Rotation(p.angle, c));
-            brush_->SetColor(Col(p.color, boost ? p.intensity * kLinearSparkBoost : p.intensity));
+            brush_->SetColor(Col(p.color, p.intensity * sparkBoost));
             if(linearLight)
-                FillGlow(c, p.radius, p.radius * p.halo * (boost ? kLinearSparkHalo : 1.0f),
-                         p.alpha * kGlowPeak * (boost ? kLinearSparkGlow : 1.0f), 8);
+                FillGlow(c, p.radius, p.radius * p.halo * sparkHalo,
+                         p.alpha * tune.glowPeak * (p.firework ? tune.sparkGlow : 1.0f), 8);
             else {
-                brush_->SetOpacity(std::clamp(p.alpha * 0.18f, 0.0f, 1.0f));
-                dc_->FillEllipse(D2D1::Ellipse(c, p.radius * p.halo, p.radius * p.halo), brush_);
+                // ガンマのまま描くときは、平らな円 1 枚(花火は glow.peak × spark.glow、軌跡は 0.18 の濃さ)
+                brush_->SetOpacity(std::clamp(p.alpha * (p.firework ? tune.glowPeak * tune.sparkGlow : 0.18f), 0.0f, 1.0f));
+                dc_->FillEllipse(D2D1::Ellipse(c, p.radius * p.halo * sparkHalo, p.radius * p.halo * sparkHalo), brush_);
             }
             brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
             dc_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
@@ -1499,7 +1503,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 const LeakBlob& b = bell.blobs[i];
                 if(b.rx <= 0.0f || b.ry <= 0.0f) continue;
                 float rad = b.angle * 3.14159265f / 180.0f;
-                D2D1_COLOR_F c = Col(b.color, kLeakIntensity * bell.leak);
+                D2D1_COLOR_F c = Col(b.color, tune.bellLeak * bell.leak);
                 leak_.shape[i][0] = b.x;  leak_.shape[i][1] = b.y;
                 leak_.shape[i][2] = b.rx * bell.leakScale; leak_.shape[i][3] = b.ry * bell.leakScale;
                 leak_.misc[i][0] = std::cos(rad); leak_.misc[i][1] = std::sin(rad);
@@ -1533,7 +1537,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             D2D1_POINT_2F centers[] = {D2D1::Point2F(bell.cursorX, bell.cursorY), D2D1::Point2F(bell.cx, bell.cy)};
             for(const D2D1_POINT_2F& c : centers) {
                 if(linearLight) {
-                    FillGlow(c, bell.radius, bell.radius * 3.0f, kGlowPeak, 16);
+                    FillGlow(c, bell.radius, bell.radius * 3.0f, tune.glowPeak, 16);
                     brush_->SetOpacity(1.0f);
                     dc_->FillEllipse(D2D1::Ellipse(c, bell.radius, bell.radius), brush_);
                     continue;
@@ -1660,7 +1664,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         // 太い下線(変換中の文節): 全体が、明るさ 1〜2.6 倍の間をゆっくり(1.2 秒の周期で)明滅する。
         // 変換を始めた直後(pulse_ = 0)は暗い側から始める
         if(hasTarget) {
-            float wave = 0.5f - 0.5f * std::cos(pulse_ * 6.2831853f / kPulsePeriod);
+            float wave = 0.5f - 0.5f * std::cos(pulse_ * 6.2831853f / tune.imePulsePeriod);
             brush_->SetColor(Col(kDefaultFg, 1.0f + 1.6f * wave));
             ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
                 [&](float c0, float c1, int row, float, float) {
@@ -1682,7 +1686,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     // (中身を暗くすると、下の文字と見分けにくかった)。本物は枠が無いので、枠で見分ける。
     // 濃さ(GhostAlpha)は、落ち着いたら薄れて消える分
     if(!composing && visual.GhostAlpha() > 0.0f) {
-        const float kGhostBright = 1.3f, kGhostFill = 0.8f;   // 枠の明るさ(本物の倍率)と、中身の濃さ
+        const float kGhostBright = tune.ghostBright, kGhostFill = tune.ghostFill;   // 枠の明るさ(本物の倍率)と、中身の濃さ
         float k = std::clamp(visual.GhostAlpha(), 0.0f, 1.0f);
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
         float gw = (float)(visual.GhostCells() * cell_.width), gh = cursorH;
@@ -1731,19 +1735,18 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     PostParams p{};
     p.texelX = 1.0f / srcWidth;
     p.texelY = 1.0f / srcHeight;
-    p.threshold = bloomThreshold;
-    p.knee = linearLight ? linearBloomKnee : bloomKnee;
-    p.intensity = linearLight ? linearBloomIntensity : bloomIntensity;
+    p.threshold = tune.bloomThreshold;
+    p.knee = tune.bloomKnee;
+    p.intensity = tune.bloomIntensity;
     p.linearLight = linearLight ? 1.0f : 0.0f;
     p.darkIntensity = passDark_;
     // ゴーストは明るい部分を拡大・縮小して写したものなので、光の量は光源の面積に比例する。
     // 光源(カーソル・花火・ベルの玉)は文字の大きさに比例するので、倍率 s の 2 乗で割って光の量を保つ
     // (ゴーストは大きく、そのぶん薄くなる)
-    p.flareIntensity = flareIntensity * std::pow(cell_.Scale(), -flareAreaExponent) *
-                       (linearLight ? linearFlareScale : 1.0f);
-    p.ghostDispersal = flareGhostDispersal;
-    p.haloWidth = flareHaloWidth;
-    p.chroma = flareChroma;
+    p.flareIntensity = flareIntensity * std::pow(cell_.Scale(), -tune.flareAreaExponent) * tune.flareScale;
+    p.ghostDispersal = tune.flareGhostDispersal;
+    p.haloWidth = tune.flareHaloWidth;
+    p.chroma = tune.flareChroma;
     p.aspect = (float)width_ / (float)height_;
     // 画面の明るさの設定は光の強さとして、ブルームの元を取り出す前と合成でかける。
     // 露出の測りの段を作るときだけ 1(passLightScale_)。目の慣れ(露出)とは別に効く
@@ -1815,7 +1818,7 @@ void Renderer::MeasureExposure() {
     }
 
     // 明るさの量の平方根で暗くする(小さな花火には少し、ベルのように画面の広い所が光ると大きく)
-    const float strength = exposureStrength * (linearLight ? linearExposureScale : 1.0f);
+    const float strength = exposureStrength * tune.exposureScale;
     exposureTarget_ = std::max(kMinExposure, 1.0f / (1.0f + strength * std::sqrt(measured_)));
     if(exposureTarget_ < exposure_) exposure_ = exposureTarget_;   // 暗くなるのは一瞬
     else exposure_ += (exposureTarget_ - exposure_) * (1.0f - std::exp(-dt / kRecoverSeconds));
@@ -1891,7 +1894,7 @@ void Renderer::PostProcess() {
         for(int i = kBloomLevels - 2; i >= 0; --i)
             FullscreenPass(upsamplePs_, dark_[i].rtv, dark_[i].width, dark_[i].height,
                            dark_[i + 1].srv, dark_[i + 1].width, dark_[i + 1].height, nullptr, true);
-        passDark_ = (linearLight ? linearBloomIntensity : bloomIntensity) * kDarkBleed;
+        passDark_ = tune.bloomIntensity * tune.boldDarkBleed;
     }
     FullscreenPass(compositePs_, backBuffer_, width_, height_,
                    scene_.srv, scene_.width, scene_.height, bloom_[0].srv, false,

@@ -22,6 +22,8 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
 
 // 設定画面の外(Ctrl+ホイールなど)で設定を変えたとき: 開いていれば、つまみと「未保存」の表示を合わせる
 void RefreshSettingsDialog();
+// 設定画面が開いているか
+bool SettingsDialogOpen();
 
 // メッセージループから呼ぶ: 設定画面のキー操作(Tab、Esc など)なら処理して true
 bool SettingsDialogMessage(MSG* message);

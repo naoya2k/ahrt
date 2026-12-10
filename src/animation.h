@@ -21,6 +21,7 @@
 //   * 種別を足す    → AnimKind に1つ足し、animation.cpp の kAnimations に1行足す
 #pragma once
 #include "common.h"
+#include "tuning.h"
 #include "emoji.h"
 #include "screen.h"
 #include "selection.h"
@@ -128,6 +129,8 @@ struct AnimationConfig {
     // 効果の色を元の色から k だけ動かす Lerp の k と、明るさの 1 を超える分に、一律にこれをかける。
     // 0 で色も光も変わらない(拡大・移動・消去はそのまま)
     float appearStrength = 1.0f;
+    // 細かい調整の値(tuning.h。settings.ini の [tuning])。火花とベルの形と光り方に使う
+    Tuning tune;
 };
 
 // ---------------------------------------------------------------------------
@@ -274,7 +277,8 @@ struct BellDraw {
 
 // ベルが鳴ってからの時間 t(tick)での光り方(玉・縁・光漏れの強さと進み)。位置と色は Visual層が決める。
 // 戻り値: まだ続いているか(他の効果と同じく時間の関数)
-bool BellAt(float t, BellDraw& out);
+// peak は白い玉の明るさの山、radius はその半径(px。既定のセルのとき。tuning.h の bell.peak・bell.radius)
+bool BellAt(float t, BellDraw& out, float peak = 12.0f, float radius = 9.0f);
 
 // 描画する1文字。Visual層が作り、描画(renderer.cpp)が描く
 struct GlyphDraw {
@@ -362,7 +366,7 @@ public:
     // ベルの光り方(鳴っていなければ active = false)
     BellDraw Bell() const {
         BellDraw d;
-        if(bellActive_ && BellAt(bellT_, d)) {
+        if(bellActive_ && BellAt(bellT_, d, config.tune.bellPeak, config.tune.bellRadius)) {
             d.active = true;
             // 白い玉はカーソルの所に出るので、文字の大きさに合わせる(既定のセルで芯の半径 9px)。
             // 画面の縁の光と光漏れは、ウィンドウの大きさに合わせたまま

@@ -31,6 +31,30 @@ static std::wstring FilePath(bool create) {
     return path;
 }
 
+// [tuning] の節を読む(キー=値 の並び)。表に無いキーは unknown に入れる。読めない値は飛ばす
+static void ReadTuningSection(const std::wstring& path, const wchar_t* section, std::map<std::string, float>& out,
+                              std::vector<std::string>& unknown) {
+    out.clear();
+    std::vector<wchar_t> buffer(32768);
+    DWORD n = GetPrivateProfileSectionW(section, buffer.data(), (DWORD)buffer.size(), path.c_str());
+    for(const wchar_t* p = buffer.data(); p < buffer.data() + n && *p; p += wcslen(p) + 1) {
+        std::wstring line = p;
+        size_t eq = line.find(L'=');
+        if(eq == std::wstring::npos) continue;
+        std::string key;
+        for(size_t i = 0; i < eq; ++i)
+            if(line[i] != L' ' && line[i] != L'\t' && line[i] < 0x80) key += (char)line[i];
+        const wchar_t* text = line.c_str() + eq + 1;
+        wchar_t* end = nullptr;
+        float value = wcstof(text, &end);
+        if(end == text) continue;
+        bool known = false;
+        for(const TuningEntry& e : TuningEntries()) if(key == e.key) { known = true; break; }
+        if(known) out[key] = value;
+        else unknown.push_back(key);
+    }
+}
+
 void AppSettings::Load() {
     if(!useFile) return;
     std::wstring path = FilePath(false);
@@ -66,6 +90,10 @@ void AppSettings::Load() {
     columns = read(L"columns", columns);
     rows = read(L"rows", rows);
     language = read(L"language", language);
+    tuning = TuningValues{};
+    ReadTuningSection(path, L"tuning", tuning.common, tuning.unknown);
+    ReadTuningSection(path, L"tuning.linear", tuning.linear, tuning.unknown);
+    ReadTuningSection(path, L"tuning.srgb", tuning.srgb, tuning.unknown);
     Clamp();
 }
 

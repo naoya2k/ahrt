@@ -144,7 +144,7 @@ void SnapSizingRect(WPARAM edge, RECT& r) {
 // 小さな札(ツールチップ)を、矩形 around(画面座標)の中央に出す。text が空なら隠す
 void ShowTip(HWND hwnd, const wchar_t* message, const RECT& around) {
     static HWND tip = nullptr;
-    static wchar_t text[64];
+    static wchar_t text[256];
     TTTOOLINFOW info{};
     info.cbSize = sizeof(info);
     info.uFlags = TTF_TRACK | TTF_ABSOLUTE;
@@ -286,6 +286,40 @@ void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
     g.app.ResizeToClient(client.right, client.bottom);
     if(g.app.ime.active) PlaceImeWindows(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+// Ctrl+Shift+F5: settings.ini を読み直して、すぐ反映する([tuning] の値を試しながら変えるため)。
+// 設定画面が開いている間は読み直さない(保存していない変更を、ファイルの値で上書きしてしまうため)。
+// 窓の大きさ(桁数×行数)は今のまま。起動するシェルの変更は、次に起動したときから
+void ReloadSettings(HWND hwnd) {
+    if(!AppSettings::useFile) {
+        ShowValueTip(hwnd, Tr(L"既定の設定で起動しているので、読み直す設定ファイルはありません",
+                              L"Started with defaults: there is no settings file to reload"));
+        return;
+    }
+    if(SettingsDialogOpen()) {
+        ShowValueTip(hwnd, Tr(L"設定画面を閉じてから読み直してください", L"Close the settings window to reload"));
+        return;
+    }
+    AppSettings fresh;
+    fresh.Load();
+    g.app.settings = fresh;
+    g_language = g.app.settings.language;
+    g.app.ApplySettings();
+    ApplyFont(hwnd);
+    InvalidateRect(hwnd, nullptr, FALSE);
+    std::wstring text = Tr(L"設定を読み直しました", L"Settings reloaded");
+    const std::vector<std::string>& unknown = g.app.settings.tuning.unknown;
+    if(!unknown.empty()) {
+        text += Tr(L"(知らないキー: ", L" (unknown keys: ");
+        for(size_t i = 0; i < unknown.size() && i < 4; ++i) {
+            if(i) text += L", ";
+            text += std::wstring(unknown[i].begin(), unknown[i].end());
+        }
+        if(unknown.size() > 4) text += L" …";
+        text += Tr(L")", L")");
+    }
+    ShowValueTip(hwnd, text.c_str());
 }
 
 void ShowSettings(HWND hwnd) {
@@ -624,6 +658,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         if(wParam == VK_INSERT && controlDown && !shiftDown) {   // Ctrl+Insert: コピー
             CopySelectionToClipboard(hwnd);
+            return 0;
+        }
+        if(wParam == VK_F5 && controlDown && shiftDown) {   // Ctrl+Shift+F5: 設定を読み直す
+            ReloadSettings(hwnd);
             return 0;
         }
         KeyModifiers mods;

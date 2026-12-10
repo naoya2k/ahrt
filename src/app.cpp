@@ -307,11 +307,9 @@ void App::ResizeToClient(int width, int height) {
 }
 
 void App::ApplySettings() {
-    // 花火の白い玉は、設定の 100% が最初の版の 1/16。レンズフレアは 100% が最初の版と同じ強さ
-    // 光の量で描くときは、設定の 100% を 0.3.0 の 25%(白い玉)・50%(火花)の明るさにする
-    // (0.3.0 の 100% はまぶしすぎた。暗くする方向へもつまみで十分に下げられるように)。
-    // 0.3.1 の後、それでも明るすぎたので、どちらの描き方でも白い玉と火花をさらに半分にした
-    const float kSparkScale = 0.5f;
+    // 花火の白い玉と火花の、設定 100% のときの倍率は tuning.h の spark.flash・spark.brightness。
+    // (白い玉は最初の版の 1/16 から始まり、光の量で描くときは 0.3.0 の 25%(白い玉)・50%(火花)にし、
+    // 0.3.1 の後、どちらの描き方でもさらに半分にした)。レンズフレアは 100% が最初の版と同じ強さ
     // 明るさのつまみの % は「見た目の明るさ」の倍率。光の量で描くときは、光の量を (%)^2.2 倍にする
     // (光の量を半分にしても、ガンマをかけて表示すると 0.73 倍にしか見えず、つまみの効きが弱かった)。
     // 100% のときはどちらの描き方でも今までと同じ
@@ -319,13 +317,34 @@ void App::ApplySettings() {
         float k = percent / 100.0f;
         return settings.linearLight ? std::pow(k, 2.2f) : k;
     };
-    visual.config.sparkFlash = 0.25f * seen(settings.sparkFlash) * (settings.linearLight ? 0.25f : 1.0f) * kSparkScale;
-    visual.config.sparkBrightness = seen(settings.sparkBrightness) * (settings.linearLight ? 0.5f : 1.0f) * kSparkScale;
+    // 細かい調整の値(settings.ini の [tuning])を、いまの描き方に合わせて決める。100% のときの倍率もここから
+    const Tuning tune = ResolveTuning(settings.tuning, settings.linearLight);
+    visual.config.tune = tune;
+    visual.config.sparkFlash = tune.sparkFlash * seen(settings.sparkFlash);
+    visual.config.sparkBrightness = tune.sparkBrightness * seen(settings.sparkBrightness);
+    AnimationConfig& c = visual.config;
+    c.typed.popTicks = tune.typedPop;
+    c.typed.popScale = tune.typedPopScale;
+    c.typed.glowTicks = tune.typedGlow;
+    c.typed.glowHueSpeed = tune.typedHueSpeed;
+    c.burst.flashTicks = tune.burstFlash;
+    c.burst.flashIntensity = tune.burstFlashIntensity;
+    c.burst.startDelayTicks = tune.burstStartDelay;
+    c.recolor.holdTicks = tune.recolorHold;
+    c.recolor.fadeTicks = tune.recolorFade;
+    c.recolor.hueSpeed = tune.recolorHueSpeed;
+    c.bulk.fadeInTicks = tune.bulkFadeIn;
+    c.reveal.fadeInTicks = tune.revealFadeIn;
+    c.fadeTicks = tune.eraseFade;
+    c.follow = tune.follow;
+    c.cursorSettleTicks = tune.cursorSettle;
+    c.cursorHideGraceTicks = tune.cursorHideGrace;
     visual.config.appearStrength = settings.appearStrength / 100.0f;
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;
     look.boldStyle = settings.boldStyle;
+    look.tune = tune;
     look.flareIntensity = 0.6f * seen(settings.flareStrength);
     look.cursorIntensity = seen(settings.cursorBrightness);
     // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)

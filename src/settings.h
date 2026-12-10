@@ -2,6 +2,7 @@
 // settings.h — 利用者が設定画面で変える値(保存は OS の層。Windows では %APPDATA%\ahrt\settings.ini)
 #pragma once
 #include "common.h"
+#include "tuning.h"
 
 // アニメーションをゆっくりにするキー(押している間だけ遅くなる)
 enum class SlowKey { RightCtrl = 0, LeftCtrl = 1, None = 2 };
@@ -39,6 +40,8 @@ struct AppSettings {
     int rows = kRows;
     // 画面に出す言葉(設定画面・メニュー・札・知らせ)。kLanguageAuto なら OS の表示言語に合わせる
     int language = kLanguageAuto;
+    // 細かい調整の値(settings.ini の [tuning]・[tuning.linear]・[tuning.srgb]。設定画面には出さない。tuning.h)
+    TuningValues tuning;
     static constexpr int kLanguageAuto = 0, kLanguageJapanese = 1, kLanguageEnglish = 2;
 
     bool operator==(const AppSettings&) const = default;

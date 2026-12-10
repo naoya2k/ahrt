@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+// tuning.h — 効果の細かい調整の値(設定画面には出さない。settings.ini の [tuning] の節で変える)
+//
+// 値の表(TuningEntries)が、ただ一つの元になる。読み込み・既定の値・doc/TUNING.md の一覧は、どれもこの表に合わせる
+// (表に足したキーが doc/TUNING.md に無ければ、テストが落ちる)。
+//
+// settings.ini での書き方:
+//   [tuning]          どちらの描き方でも使う値
+//   [tuning.linear]   光の量(リニア)で描くときだけ使う値。[tuning] より優先
+//   [tuning.srgb]     ガンマのかかった値(sRGB)のまま描くときだけ使う値。[tuning] より優先
+// 書かなかったキーは既定の値(描き方ごとに違うものもある)。時間は ms で書き、中では tick(1/240 秒)などに直す。
+// Ctrl+Shift+F5 で settings.ini を読み直すと、すぐ反映する
+#pragma once
+#include <map>
+#include <string>
+#include <vector>
+
+struct Tuning {
+    // ---- 花火の火花(animation.cpp) ----
+    float sparkCount;           // 1つの花火の火花の数
+    float sparkSpeedMin;        // 初速の下限(px/tick。既定のセルの大きさのとき)
+    float sparkSpeedRange;      // 初速の幅(下限にこの範囲の乱数を足す)
+    float sparkLifeMin;         // 寿命の下限(tick)
+    float sparkLifeRange;       // 寿命の幅(tick)
+    float sparkSize;            // 芯の半径の下限(px)
+    float sparkSizeRange;       // 芯の半径の幅(px)
+    float sparkDrag;            // 空気抵抗(1tick ごとに速さが減る割合)
+    float sparkStretch;         // 飛ぶ向きへの伸び(寿命の終わりで何倍の長さか)
+    float sparkArea;            // 粒の面積(丸かった頃の何倍か)。小さくした分、明るさは割り戻す
+    float sparkDecay;           // 光の減り方(光の量 = exp(-これ × 寿命の進み))
+    float sparkBurnOut;         // 寿命の最後のこの割合で、燃え尽きて 0 になる
+    float sparkHueRange;        // 1つの花火の色相の幅(度)
+    float sparkWarmWhite;       // 暖かい白の火花の割合
+    float sparkWhitenMin;       // 色の火花を生まれたときに白へ寄せる割合の下限
+    float sparkWhitenRange;     // その幅
+    float sparkHot;             // 生まれた直後に白く熱く光る時間(tick)
+    float sparkBase;            // 火花のふつうの明るさ(HDR の倍率)
+    float sparkInterval;        // 花火を間引く間隔(tick)
+    float sparkBrightness;      // 設定の「花火の明るさ」100% のときの倍率
+    float sparkFlash;           // 設定の「花火の白い玉の明るさ」100% のときの倍率
+    float sparkBoost;           // 描くときの火花の明るさの倍率
+    float sparkHalo;            // 淡い光の半径の倍率
+    float sparkGlow;            // 淡い光の濃さの倍率
+    // ---- ベル ----
+    float bellPeak;             // 白い玉の明るさの山(HDR の倍率)
+    float bellRadius;           // 白い玉の半径(px)
+    float bellBoost;            // 玉と縁の光の倍率
+    float bellLeak;             // 光漏れの芯の明るさ
+    // ---- 光のにじみ(ブルーム)とレンズフレア、目の慣れ ----
+    float glowPeak;             // 粒や玉のまわりの淡い光の、芯の縁での濃さ
+    float bloomThreshold;       // これより明るい所がにじむ
+    float bloomKnee;            // しきい値の手前から、なめらかににじみ始める幅
+    float bloomIntensity;       // にじみの強さ
+    float flareScale;           // レンズフレアの強さにかける倍率
+    float flareGhostDispersal;  // ゴーストの間隔
+    float flareHaloWidth;       // ハローの輪の半径(UV)
+    float flareChroma;          // 色収差
+    float flareAreaExponent;    // 文字の大きさの倍率 s のとき、フレアを s^-これ 倍にする
+    float exposureScale;        // 目の慣れ(明るい時に暗く)の強さにかける倍率
+    // ---- 太字 ----
+    float boldContrast;         // 背景との明るさの差を何倍にするか
+    float boldDarkBleed;        // 闇のにじみの強さ(にじみの強さにかける)
+    // ---- カーソル ----
+    float ghostBright;          // 影のカーソルの枠の明るさ(本物の何倍か)
+    float ghostFill;            // 影のカーソルの中身の濃さ
+    // ---- IME ----
+    float imeOverlapDim;        // 押しのけた文字と重なる次の行の文字の濃さ
+    float imeOverlapTintR, imeOverlapTintG, imeOverlapTintB;   // その色(光の量にかける)
+    float imeIdleStop;          // 変換中の文字列が変わらないまま、走る光と明滅を止めるまで(秒)
+    float imePulsePeriod;       // 変換中の文節の下線の明滅の周期(秒)
+    // ---- 出現・消去・移動(AnimationConfig へ写す) ----
+    float typedPop;             // 1文字の出現: 等倍へ戻るまで(tick)
+    float typedPopScale;        // 最大の拡大(1 で 2 倍)
+    float typedGlow;            // 発光が終わるまで(tick)
+    float typedHueSpeed;        // 色相の回転(度/tick)
+    float burstFlash;           // 数文字の出現: 光が引くまで(tick)
+    float burstFlashIntensity;  // 出た瞬間の明るさの上乗せ
+    float burstStartDelay;      // 書かれてから効果が始まるまで(tick)
+    float recolorHold;          // キーワードの色の付け直し: 虹色のままの時間(tick)
+    float recolorFade;          // 新しい色へ戻るまで(tick)
+    float recolorHueSpeed;      // 色相の回転(度/tick)
+    float bulkFadeIn;           // 2行以上の出現: 元の色になるまで(tick)
+    float revealFadeIn;         // 再表示: 元の色になるまで(tick)
+    float eraseFade;            // 消去のフェードアウト(tick)
+    float follow;               // 移動の追従率(4tick あたり)
+    float cursorSettle;         // カーソルが落ち着いたとみなすまで(tick)
+    float cursorHideGrace;      // カーソルの非表示がこの時間続いたら消す(tick)
+
+    Tuning();   // 光の量で描くときの既定の値
+};
+
+// 表の1行。値は settings.ini に書く単位(unit)で持ち、scale を掛けて Tuning に入れる
+struct TuningEntry {
+    const char* key;            // settings.ini のキー
+    float Tuning::*field;
+    float linear;               // 既定の値(光の量で描くとき)
+    float srgb;                 // 既定の値(sRGB のまま描くとき)
+    float min, max;             // この範囲に収める
+    const char* unit;           // 書く単位(ms、px、倍 など)
+    double scale;               // 書いた値に掛けて、Tuning の単位にする(ms → tick なら 0.24。丸めの誤差を避けて double)
+};
+
+constexpr double kMsToTicks = 0.24;   // 240 tick/秒
+constexpr double kMsToSeconds = 0.001;
+constexpr double kPerSecondToPerTick = 1.0 / 240.0;
+
+inline const std::vector<TuningEntry>& TuningEntries() {
+    using T = Tuning;
+    static const std::vector<TuningEntry> entries = {
+        // 花火の火花
+        {"spark.count", &T::sparkCount, 28, 28, 0, 200, "", 1},
+        {"spark.speedMin", &T::sparkSpeedMin, 0.6f, 0.6f, 0, 10, "px/tick", 1},
+        {"spark.speedRange", &T::sparkSpeedRange, 1.2f, 1.2f, 0, 10, "px/tick", 1},
+        {"spark.lifeMinMs", &T::sparkLifeMin, float(50 / kMsToTicks), float(50 / kMsToTicks), 10, 5000, "ms", kMsToTicks},
+        {"spark.lifeRangeMs", &T::sparkLifeRange, float(40 / kMsToTicks), float(40 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"spark.size", &T::sparkSize, 0.9f, 0.9f, 0.1f, 20, "px", 1},
+        {"spark.sizeRange", &T::sparkSizeRange, 0.9f, 0.9f, 0, 20, "px", 1},
+        {"spark.drag", &T::sparkDrag, 0.035f, 0.035f, 0.001f, 1, "/tick", 1},
+        {"spark.stretch", &T::sparkStretch, 2, 2, 1, 20, "x", 1},
+        {"spark.area", &T::sparkArea, 0.5f, 0.5f, 0.05f, 4, "x", 1},
+        {"spark.decay", &T::sparkDecay, 4, 4, 0, 20, "", 1},
+        {"spark.burnOut", &T::sparkBurnOut, 0.1f, 0.1f, 0.01f, 1, "", 1},
+        {"spark.hueRange", &T::sparkHueRange, 20, 20, 0, 360, "deg", 1},
+        {"spark.warmWhite", &T::sparkWarmWhite, 0.25f, 0.25f, 0, 1, "", 1},
+        {"spark.whitenMin", &T::sparkWhitenMin, 0.4f, 0.4f, 0, 1, "", 1},
+        {"spark.whitenRange", &T::sparkWhitenRange, 0.3f, 0.3f, 0, 1, "", 1},
+        {"spark.hotMs", &T::sparkHot, float(12 / kMsToTicks), float(12 / kMsToTicks), 0.1f, 1000, "ms", kMsToTicks},
+        {"spark.base", &T::sparkBase, 1.8f, 1.8f, 0, 20, "x", 1},
+        {"spark.intervalMs", &T::sparkInterval, float(12 / kMsToTicks), float(12 / kMsToTicks), 0, 2000, "ms", kMsToTicks},
+        {"spark.brightness", &T::sparkBrightness, 0.25f, 0.5f, 0, 10, "x", 1},
+        {"spark.flash", &T::sparkFlash, 0.03125f, 0.125f, 0, 10, "x", 1},
+        {"spark.boost", &T::sparkBoost, 1.25f, 1, 0, 10, "x", 1},
+        {"spark.halo", &T::sparkHalo, 1.3f, 1, 0, 10, "x", 1},
+        {"spark.glow", &T::sparkGlow, 2, 0.3f, 0, 10, "x", 1},
+        // ベル
+        {"bell.peak", &T::bellPeak, 12, 12, 0, 100, "x", 1},
+        {"bell.radius", &T::bellRadius, 9, 9, 0, 200, "px", 1},
+        {"bell.boost", &T::bellBoost, 4, 1, 0, 50, "x", 1},
+        {"bell.leak", &T::bellLeak, 2.7f, 2.7f, 0, 50, "x", 1},
+        // ブルーム・レンズフレア・目の慣れ
+        {"glow.peak", &T::glowPeak, 0.6f, 0.6f, 0, 1, "", 1},
+        {"bloom.threshold", &T::bloomThreshold, 1, 1, 0, 10, "", 1},
+        {"bloom.knee", &T::bloomKnee, 0.12f, 0.15f, 0, 2, "", 1},
+        {"bloom.intensity", &T::bloomIntensity, 0.5f, 1.8f, 0, 10, "x", 1},
+        {"flare.scale", &T::flareScale, 0.5f, 1, 0, 10, "x", 1},
+        {"flare.ghostDispersal", &T::flareGhostDispersal, 0.35f, 0.35f, 0, 2, "", 1},
+        {"flare.haloWidth", &T::flareHaloWidth, 0.45f, 0.45f, 0, 1, "UV", 1},
+        {"flare.chroma", &T::flareChroma, 1.5f, 1.5f, 0, 10, "px", 1},
+        {"flare.areaExponent", &T::flareAreaExponent, 2, 2, 0, 4, "", 1},
+        {"exposure.scale", &T::exposureScale, 1, 1, 0, 10, "x", 1},
+        // 太字
+        {"bold.contrast", &T::boldContrast, 3, 3, 1, 10, "x", 1},
+        {"bold.darkBleed", &T::boldDarkBleed, 1, 1, 0, 10, "x", 1},
+        // カーソル
+        {"ghost.bright", &T::ghostBright, 1.3f, 1.3f, 0, 10, "x", 1},
+        {"ghost.fill", &T::ghostFill, 0.8f, 0.8f, 0, 1, "", 1},
+        // IME
+        {"ime.overlapDim", &T::imeOverlapDim, 0.22f, 0.22f, 0, 1, "", 1},
+        {"ime.overlapTintR", &T::imeOverlapTintR, 0.45f, 0.45f, 0, 1, "", 1},
+        {"ime.overlapTintG", &T::imeOverlapTintG, 0.6f, 0.6f, 0, 1, "", 1},
+        {"ime.overlapTintB", &T::imeOverlapTintB, 1, 1, 0, 1, "", 1},
+        {"ime.idleStopMs", &T::imeIdleStop, 10000, 10000, 100, 3600000, "ms", kMsToSeconds},
+        {"ime.pulsePeriodMs", &T::imePulsePeriod, 1200, 1200, 100, 10000, "ms", kMsToSeconds},
+        // 出現・消去・移動
+        {"typed.popMs", &T::typedPop, 300, 300, 0, 5000, "ms", kMsToTicks},
+        {"typed.popScale", &T::typedPopScale, 1, 1, 0, 10, "", 1},
+        {"typed.glowMs", &T::typedGlow, 600, 600, 0, 5000, "ms", kMsToTicks},
+        {"typed.hueSpeed", &T::typedHueSpeed, 1200, 1200, 0, 10000, "deg/s", kPerSecondToPerTick},
+        {"burst.flashMs", &T::burstFlash, 250, 250, 0, 5000, "ms", kMsToTicks},
+        {"burst.flashIntensity", &T::burstFlashIntensity, 2, 2, 0, 20, "", 1},
+        {"burst.startDelayMs", &T::burstStartDelay, 125, 125, 0, 2000, "ms", kMsToTicks},
+        {"recolor.holdMs", &T::recolorHold, 500, 500, 0, 5000, "ms", kMsToTicks},
+        {"recolor.fadeMs", &T::recolorFade, float(80 / kMsToTicks), float(80 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"recolor.hueSpeed", &T::recolorHueSpeed, 720, 720, 0, 10000, "deg/s", kPerSecondToPerTick},
+        {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
+        {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
+        {"erase.fadeMs", &T::eraseFade, float(53 / kMsToTicks), float(53 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},
+        {"cursor.settleMs", &T::cursorSettle, float(10 / kMsToTicks), float(10 / kMsToTicks), 0, 1000, "ms", kMsToTicks},
+        {"cursor.hideGraceMs", &T::cursorHideGrace, 250, 250, 0, 5000, "ms", kMsToTicks},
+    };
+    return entries;
+}
+
+// settings.ini の [tuning]・[tuning.linear]・[tuning.srgb] に書かれた値(書いた単位のまま)
+struct TuningValues {
+    std::map<std::string, float> common, linear, srgb;
+    std::vector<std::string> unknown;   // 表に無いキー(書き間違い)。読み直したときに知らせる
+    bool operator==(const TuningValues&) const = default;
+};
+
+// 描き方(光の量か)に合わせて、既定の値に [tuning]、その描き方の節の順に重ねる。範囲の外の値は収める
+inline Tuning ResolveTuning(const TuningValues& values, bool linear) {
+    Tuning t;
+    for(const TuningEntry& e : TuningEntries()) {
+        float v = linear ? e.linear : e.srgb;
+        const auto& mode = linear ? values.linear : values.srgb;
+        if(auto it = values.common.find(e.key); it != values.common.end()) v = it->second;
+        if(auto it = mode.find(e.key); it != mode.end()) v = it->second;
+        v = v < e.min ? e.min : (v > e.max ? e.max : v);
+        t.*e.field = (float)(v * e.scale);
+    }
+    return t;
+}
+
+inline Tuning::Tuning() {
+    for(const TuningEntry& e : TuningEntries()) this->*e.field = (float)(e.linear * e.scale);
+}
