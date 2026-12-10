@@ -131,6 +131,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 ### Terminal basics
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.4.0`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
@@ -175,6 +176,8 @@ The default shell is `C:\cygwin64\bin\bash.exe --login -i` if it exists, otherwi
 Change it in the settings window, or pass a command line: `bin/ahrt.exe pwsh.exe -NoLogo`.
 Put `--defaults` first (`bin/ahrt.exe --defaults`, or `bin/ahrt.exe --defaults wsl.exe ~`) to start with the default settings:
 the settings file is neither read nor written, which is handy for comparing looks or taking screenshots.
+Put `--settings <file>` first (`bin/ahrt.exe --settings try.ini`) to read and write that file instead of `%APPDATA%\ahrt\settings.ini`;
+if it does not exist, AHRT starts with the defaults and creates it when you save. Use it to try settings without touching your own.
 
 The executable is statically linked, so it needs no MinGW DLLs.
 

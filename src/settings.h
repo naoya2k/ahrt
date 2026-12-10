@@ -93,4 +93,6 @@ struct AppSettings {
     void Save() const;
     // false なら、ファイルを読みも書きもしない(起動時の --defaults。既定の設定で動かして見比べる・撮るため)
     static inline bool useFile = true;
+    // 空でなければ、%APPDATA%\ahrt\settings.ini の代わりに読み書きする設定ファイル(起動時の --settings。絶対パス)
+    static inline std::wstring filePath;
 };

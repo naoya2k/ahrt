@@ -793,16 +793,46 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand) {
     App& app = g.app;
     // 引数があれば、それを起動するシェルにする(設定より優先。保存はしない)。例: ahrt.exe pwsh.exe -NoLogo
-    // 先頭の --defaults は、設定ファイルを読み書きせず既定の設定で動かす印(その後ろがシェル)
+    // 先頭の印(その後ろがシェル):
+    //   --defaults          設定ファイルを読み書きせず、既定の設定で動かす
+    //   --settings <file>   %APPDATA%\ahrt\settings.ini の代わりに、このファイルを読み書きする(無ければ既定の設定で
+    //                       始め、保存したときに作る)。見た目を変えずにテストする・設定の案を試すため
     if(commandLine) {
         std::wstring args = commandLine;
         size_t first = args.find_first_not_of(L" \t");
-        const std::wstring flag = L"--defaults";
-        if(first != std::wstring::npos && args.compare(first, flag.size(), flag) == 0 &&
-           (first + flag.size() == args.size() || args[first + flag.size()] == L' ' ||
-            args[first + flag.size()] == L'\t')) {
-            AppSettings::useFile = false;
-            first = args.find_first_not_of(L" \t", first + flag.size());
+        // first の位置の語が word なら、その後ろの次の語の位置へ進めて true
+        auto take = [&](const wchar_t* word) {
+            const size_t n = wcslen(word);
+            if(first == std::wstring::npos || args.compare(first, n, word) != 0) return false;
+            if(first + n != args.size() && args[first + n] != L' ' && args[first + n] != L'\t') return false;
+            first = args.find_first_not_of(L" \t", first + n);
+            return true;
+        };
+        for(bool more = true; more;) {
+            more = false;
+            if(take(L"--defaults")) {
+                AppSettings::useFile = false;
+                more = true;
+            } else if(take(L"--settings") && first != std::wstring::npos) {
+                // パスは "..." で囲んでもよい
+                size_t end;
+                std::wstring path;
+                if(args[first] == L'"') {
+                    end = args.find(L'"', first + 1);
+                    path = args.substr(first + 1, end == std::wstring::npos ? std::wstring::npos : end - first - 1);
+                    end = end == std::wstring::npos ? args.size() : end + 1;
+                } else {
+                    end = args.find_first_of(L" \t", first);
+                    if(end == std::wstring::npos) end = args.size();
+                    path = args.substr(first, end - first);
+                }
+                // 設定ファイルの関数は、相対パスを Windows のフォルダから探すので、絶対パスにしておく
+                wchar_t full[MAX_PATH];
+                DWORD n = GetFullPathNameW(path.c_str(), MAX_PATH, full, nullptr);
+                AppSettings::filePath = (n > 0 && n < MAX_PATH) ? full : path;
+                first = args.find_first_not_of(L" \t", end);
+                more = true;
+            }
         }
         if(first != std::wstring::npos) g.shellOverride = args.substr(first);
     }

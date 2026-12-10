@@ -312,15 +312,22 @@ void App::ApplySettings() {
     // (0.3.0 の 100% はまぶしすぎた。暗くする方向へもつまみで十分に下げられるように)。
     // 0.3.1 の後、それでも明るすぎたので、どちらの描き方でも白い玉と火花をさらに半分にした
     const float kSparkScale = 0.5f;
-    visual.config.sparkFlash = settings.sparkFlash / 400.0f * (settings.linearLight ? 0.25f : 1.0f) * kSparkScale;
-    visual.config.sparkBrightness = settings.sparkBrightness / 100.0f * (settings.linearLight ? 0.5f : 1.0f) * kSparkScale;
+    // 明るさのつまみの % は「見た目の明るさ」の倍率。光の量で描くときは、光の量を (%)^2.2 倍にする
+    // (光の量を半分にしても、ガンマをかけて表示すると 0.73 倍にしか見えず、つまみの効きが弱かった)。
+    // 100% のときはどちらの描き方でも今までと同じ
+    auto seen = [&](int percent) {
+        float k = percent / 100.0f;
+        return settings.linearLight ? std::pow(k, 2.2f) : k;
+    };
+    visual.config.sparkFlash = 0.25f * seen(settings.sparkFlash) * (settings.linearLight ? 0.25f : 1.0f) * kSparkScale;
+    visual.config.sparkBrightness = seen(settings.sparkBrightness) * (settings.linearLight ? 0.5f : 1.0f) * kSparkScale;
     visual.config.appearStrength = settings.appearStrength / 100.0f;
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;
     look.boldStyle = settings.boldStyle;
-    look.flareIntensity = 0.6f * settings.flareStrength / 100.0f;
-    look.cursorIntensity = settings.cursorBrightness / 100.0f;
+    look.flareIntensity = 0.6f * seen(settings.flareStrength);
+    look.cursorIntensity = seen(settings.cursorBrightness);
     // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)
     look.exposureStrength = 2.6f * settings.exposureStrength / 100.0f;
     // 全体が暗いときに明るくする: 100% で、真っ暗に近い画面を最大 1.3 倍に

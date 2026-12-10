@@ -227,6 +227,7 @@ struct Particle {
     // 加算合成で 1 を超えると色が白へ飛ぶので、glow を下げて鮮やかさを保つ
     bool tinted = false;
     float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
+    float whiten = 0;               // 生まれたときに白へ寄せる割合。寿命とともに 0 へ(冷えて元の色になる)
 };
 
 // 描画する1粒。加算合成で描く(重なるほど明るくなる)
@@ -238,6 +239,8 @@ struct ParticleDraw {
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
     float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
     bool firework = false;          // 花火の火花(カーソルの軌跡ではない)
+    // true なら alpha は光の量(物理の減り方)。光の量で描かない絵では、見た目の値(ガンマをかけた値)に直して使う
+    bool alphaIsLight = false;
     // 飛ぶ向きに伸ばした形: 向き(度。画面の x 軸から時計回り)と、向きの長さ・横の幅の倍率
     float angle = 0;
     float stretch = 1, thin = 1;

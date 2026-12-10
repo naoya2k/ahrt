@@ -1563,7 +1563,19 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
             p.halo = 5.5f;
             p.life = 90.0f + Random() * 70.0f;              // 90〜160tick(約0.4〜0.67秒)
         } else {
-            p.color = Rainbow(hue + (Random() - 0.5f) * 60.0f, 1.0f);
+            // 文字の花火: 純色の虹色だと派手すぎた。1つの花火は1つの色相の狭い幅(±10 度)にし、白へ 40〜70% 寄せた
+            // 淡い色にする。4つに1つは暖かい白(金色がかった白)の火花にして、本物の火花の白く熱い感じを混ぜる
+            // (乱数は1つだけ引き、色相のずれと白への寄せ方をそこから作る。引く回数を変えると、ほかの火花の
+            // 飛び方まで変わってしまう)
+            float r = Random();
+            // 色の火花は、生まれたときは白に寄せた淡い色で、冷えるにつれて元の色(純色)へ移る(whiten)
+            if(r < 0.25f) {
+                p.color = Rgb(255, 236, 200);
+            } else {
+                float u = (r - 0.25f) / 0.75f;
+                p.whiten = 0.4f + 0.3f * (u * 7.31f - std::floor(u * 7.31f));
+                p.color = Rainbow(hue + (u - 0.5f) * 20.0f, 1.0f);
+            }
         }
         p.burst = burst;
         particles_.push_back(p);
@@ -1622,6 +1634,15 @@ static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness)
     d.y = p.y0 + p.vy * travel + 0.5f * gravity * t * t;
     d.radius = p.size * (1.0f - 0.6f * life);
     d.alpha = std::pow(1.0f - life, 1.5f);
+    if(p.burst != 0) {
+        // 花火の火花は物理に合わせる: 熱い粒は冷えながら光を出すので、光の量は半減期で(指数的に)減る。
+        // 寿命の終わりで光の量はおよそ 2% になり、最後の 1 割で燃え尽きて 0 になる(急に消えないよう、なめらかに)。
+        // 目は明るさの比で感じるので、見た目には一定の速さで暗くなっていく
+        const float kDecay = 4.0f, kBurnOut = 0.1f;
+        float end = std::clamp((1.0f - life) / kBurnOut, 0.0f, 1.0f);
+        d.alpha = std::exp(-kDecay * life) * end * end * (3.0f - 2.0f * end);
+        d.alphaIsLight = true;
+    }
     // 最初の 12tick(50ms)は白から色へ。色を見せる火花は、はじめから色のまま
     float hot = p.tinted ? 0.0f : std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);
     d.halo = p.halo;
@@ -1644,7 +1665,7 @@ static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness)
     // ふつうの明るさへ移っていく。花火の peak は 1.2 × flash(flash は設定の倍率。既定 100% で 0.3。
     // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま
     float peak = p.burst != 0 ? 1.2f * flash : 4.8f;
-    d.color = Lerp(p.color, Rgb(255, 255, 255), hot);
+    d.color = Lerp(Lerp(p.color, Rgb(255, 255, 255), p.whiten * (1.0f - life)), Rgb(255, 255, 255), hot);
     d.intensity = p.glow * (1.8f + (peak - 1.8f) * hot);
     if(p.burst != 0) d.intensity *= brightness / kSparkArea;   // 小さくした分、明るく   // 花火の明るさ(設定)。軌跡は変えない
     return d;

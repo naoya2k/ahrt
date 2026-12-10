@@ -12,8 +12,9 @@ const wchar_t* AppSettings::DefaultShell() {
     return L"powershell.exe -NoLogo";
 }
 
-// 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)
+// 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)。--settings で渡されたら、そのファイル
 static std::wstring FilePath(bool create) {
+    if(!AppSettings::filePath.empty()) return AppSettings::filePath;
     wchar_t base[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"APPDATA", base, MAX_PATH);
     if(n == 0 || n >= MAX_PATH) return L"";

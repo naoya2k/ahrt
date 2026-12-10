@@ -3,6 +3,7 @@
 #pragma once
 #include "win32.h"
 #include "../pty.h"
+#include "../version.h"
 
 struct OutputPacket { std::string bytes; };
 
@@ -45,20 +46,29 @@ public:
         DWORD homeLength = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
         const wchar_t* directory = (homeLength > 0 && homeLength < MAX_PATH) ? home : nullptr;
 
-        wchar_t previousTerm[128]{};
-        DWORD previousTermLength = GetEnvironmentVariableW(
-            L"TERM", previousTerm, (DWORD)std::size(previousTerm));
-        SetEnvironmentVariableW(L"TERM", L"xterm-256color");
+        // 子に渡す環境変数: 自分の環境に一時的に入れて CreateProcessW に引き継がせ、終わったら元へ戻す。
+        // TERM_PROGRAM と TERM_PROGRAM_VERSION は、シェルやアプリが端末とその版を見分けるため
+        // (iTerm2・WezTerm・VS Code などと同じ慣習)
+        struct EnvVar { const wchar_t* name; const wchar_t* value; std::wstring previous; bool had; };
+        EnvVar vars[] = {{L"TERM", L"xterm-256color", {}, false}, {L"TERM_PROGRAM", L"ahrt", {}, false},
+                         {L"TERM_PROGRAM_VERSION", L"" AHRT_VERSION_STRING, {}, false}};
+        for(EnvVar& v : vars) {
+            DWORD length = GetEnvironmentVariableW(v.name, nullptr, 0);
+            if(length > 0) {
+                v.previous.resize(length);
+                DWORD got = GetEnvironmentVariableW(v.name, v.previous.data(), length);
+                v.previous.resize(got);
+                v.had = got < length;
+            }
+            SetEnvironmentVariableW(v.name, v.value);
+        }
 
         PROCESS_INFORMATION process{};
         BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             nullptr, directory, &startup.StartupInfo, &process);
 
-        if(previousTermLength > 0 && previousTermLength < std::size(previousTerm))
-            SetEnvironmentVariableW(L"TERM", previousTerm);
-        else
-            SetEnvironmentVariableW(L"TERM", nullptr);
+        for(const EnvVar& v : vars) SetEnvironmentVariableW(v.name, v.had ? v.previous.c_str() : nullptr);
 
         DeleteProcThreadAttributeList(attributes);
         HeapFree(GetProcessHeap(), 0, attributes);

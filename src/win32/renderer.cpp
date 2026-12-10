@@ -1442,7 +1442,9 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     visual.CollectParticles(particles_);
     if(!particles_.empty()) {
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-        for(const ParticleDraw& p : particles_) {
+        for(ParticleDraw p : particles_) {
+            // 光の量の減り方の火花: 光の量で描かない絵では、見た目の値(ガンマ 2.2 をかけた値)に直す
+            if(p.alphaIsLight && !linearLight) p.alpha = std::pow(std::max(p.alpha, 0.0f), 1.0f / 2.2f);
             if(p.alpha <= 0.0f || p.radius <= 0.0f) continue;
             D2D1_POINT_2F c = D2D1::Point2F(p.x, p.y);
             // 光の量の絵では、花火の火花を強め、まわりの淡い光を広く濃くする(ブルームが光の量では
