@@ -353,5 +353,11 @@ private:
     float targetStart_ = 0, targetEnd_ = 0;   // 変換中の文節の背景と太い下線の範囲
     float glint_ = 0;               // 読みの下線(変換前)を走る光の位相(0〜1)
     float pulse_ = 0;               // 変換中の文節の太い下線の明滅の時刻(秒)
+    static constexpr float kPulsePeriod = 1.2f;   // 明滅の周期(秒)
+    // 変換中の文字列が変わらないまま kCompIdleStop 秒たったら、走る光と明滅を止める(ずっと描き続けると電気の無駄)。
+    // 光は通り過ぎてから、明滅はふつうの明るさに戻ってから止め、文字列が変わったらまた動かす
+    static constexpr float kCompIdleStop = 10.0f;
+    CompositionView lastComp_;      // いちばん最近に変わったときの変換中の文字列
+    float compIdle_ = 0;            // 変換中の文字列が変わらずにいる時間(秒)
     LARGE_INTEGER frequency_{};
 };

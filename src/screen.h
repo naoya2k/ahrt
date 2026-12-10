@@ -363,7 +363,7 @@ public:
             else if(p == 1) bold_ = true;
             else if(p == 3) italic_ = true;
             else if(p == 4) underline_ = colon ? (uint8_t)std::clamp(params[i + 1], 0, (int)kUnderlineDashed)
-                                               : kUnderlineSingle;
+                                               : (uint8_t)kUnderlineSingle;
             else if(p == 21) underline_ = kUnderlineDouble;
             else if(p == 22) bold_ = false;
             else if(p == 23) italic_ = false;

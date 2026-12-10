@@ -1305,6 +1305,14 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         if(!wasComposing_) { compShift_ = 0; underlineEnd_ = 0; glint_ = 0; }
         if(hasTarget && !hadTarget_) { targetStart_ = targetEnd_ = targetFrom; pulse_ = 0; }
         if(!hasTarget && hadTarget_) glint_ = 0;   // 変換をやめて読みに戻ったら、光は左端から
+        if(!wasComposing_ || comp.text != lastComp_.text || comp.caret != lastComp_.caret ||
+           comp.target != lastComp_.target || comp.clauseStart != lastComp_.clauseStart) {
+            lastComp_ = comp;
+            compIdle_ = 0;
+        } else {
+            compIdle_ += seconds;
+        }
+        const bool idle = compIdle_ >= kCompIdleStop;
         // 時定数 45ms で目標へ近づき、十分近づいたら止める
         float k = 1.0f - std::exp(-seconds / 0.045f);
         bool moving = false;
@@ -1316,9 +1324,18 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         approach(underlineEnd_, totalCells);
         if(hasTarget) { approach(targetStart_, targetFrom); approach(targetEnd_, targetTo); }
         const float kGlintPeriod = 1.8f;
-        if(!hasTarget) glint_ = std::fmod(glint_ + seconds / kGlintPeriod, 1.0f);
-        else pulse_ = std::fmod(pulse_ + seconds, 1000.0f);
-        compAnimating_ = true;   // 変換中は、走る光か明滅が常に動いている
+        // しばらく入力が無ければ止める: 走る光は休みの間(位相 0.6 以降。光は見えない)で、明滅は周期の
+        // 切れ目(いちばん暗い、ふつうの明るさ)で止める
+        bool resting = false;
+        if(!hasTarget) {
+            if(idle && glint_ >= 0.6f) resting = true;
+            else glint_ = std::fmod(glint_ + seconds / kGlintPeriod, 1.0f);
+        } else {
+            float phase = std::fmod(pulse_, kPulsePeriod);
+            if(idle && (phase == 0.0f || phase + seconds >= kPulsePeriod)) { pulse_ = 0; resting = true; }
+            else pulse_ = std::fmod(pulse_ + seconds, 1000.0f);
+        }
+        compAnimating_ = moving || !resting;
         shiftRowTop = shiftRowBottom = startRow;
         while(shiftRowBottom + 1 < screen.Rows() && screen.RowWrapped(shiftRowBottom)) ++shiftRowBottom;
         shiftFrom = (float)(startRow * columns + startCol);
@@ -1643,7 +1660,6 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         // 太い下線(変換中の文節): 全体が、明るさ 1〜2.6 倍の間をゆっくり(1.2 秒の周期で)明滅する。
         // 変換を始めた直後(pulse_ = 0)は暗い側から始める
         if(hasTarget) {
-            const float kPulsePeriod = 1.2f;
             float wave = 0.5f - 0.5f * std::cos(pulse_ * 6.2831853f / kPulsePeriod);
             brush_->SetColor(Col(kDefaultFg, 1.0f + 1.6f * wave));
             ForEachCompositionPiece(compCells_, n, targetStart_, targetEnd_,
