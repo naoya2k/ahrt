@@ -29,7 +29,7 @@
 #include <d2d1helper.h>
 #include <d3d11.h>
 #include <dwrite.h>
-#include <dxgi1_3.h>
+#include <dxgi1_6.h>
 #include <unordered_map>
 #include <vector>
 
@@ -88,7 +88,7 @@ public:
     float BrightnessAroundCursor() const { return measuredAround_; }
     // 露出が動いている(または、測りの読み出しが追いつくのを待っている)間は描き続ける
     bool ExposureAdapting() const override {
-        return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0;
+        return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0 || badgeT_ >= 0.0f;
     }
     // 画面の中身が変わるフレームを描く前に呼ぶ。測りは数フレーム遅れて読めるので、そのぶん描き続けさせる
     void ExpectChange() override { settleFrames_ = kReadbackCount + 1; }
@@ -116,8 +116,19 @@ public:
         toneBrightness = look.toneBrightness;
         linearLight = look.linearLight;
         boldStyle = look.boldStyle;
+        if(look.tune.hdrEnable != tune.hdrEnable || look.tune.hdrMaxNits != tune.hdrMaxNits ||
+           look.tune.hdrWhiteScale != tune.hdrWhiteScale) hdrDirty_ = true;
         tune = look.tune;
     }
+    // HDR で出すかを決め直す(窓のある画面が Windows の HDR か、SDR の白と最大の明るさ、hdr.enable)。
+    // HDR と SDR が切り替わったら、スワップチェーンの絵の形と色空間を作り直して true。
+    // 窓を別の画面へ動かしたとき・画面の設定が変わったときに呼ぶ(描くときにも、画面の構成が変わっていれば呼ぶ)
+    bool RefreshHdr();
+    bool HdrActive() const { return hdr_; }
+    // HDR か SDR かの札を、窓の右上に数秒出す(起動したとき・設定を読み直したとき。切り替わったときは RefreshHdr が出す)
+    void ShowHdrBadge() { badgeT_ = 0.0f; QueryPerformanceCounter(&badgeLast_); }
+    float HdrWhiteNits() const { return hdrWhite_ * 80.0f; }   // ふつうの白の明るさ(nit)
+    float HdrPeakNits() const { return hdrPeak_ * 80.0f; }     // いちばん明るい光の上限(nit)
     Tuning tune;   // 細かい調整の値(tuning.h。settings.ini の [tuning])
     // 光をリニア(光の量)で計算するか(DisplayLook::linearLight)。描く色を光の量に直して描き、
     // 後処理も光の量で行い、最後に sRGB のガンマをかけて出す。外すと、ガンマのかかった値のまま計算する
@@ -224,6 +235,19 @@ private:
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* d3d_ = nullptr;
     IDXGISwapChain1* swapChain_ = nullptr;
+    // HDR(scRGB: FP16 の光の量。1.0 = 80 nit)で出しているか。hdrWhite_ はふつうの白、hdrPeak_ は上限(どちらも 80 nit が 1)
+    bool hdr_ = false;
+    bool hdrDirty_ = true;
+    bool displayHdr_ = false;   // 窓のある画面が Windows の HDR か(hdr.enable = 0 で SDR で出していても)
+    float hdrWhite_ = 1.0f, hdrPeak_ = 1.0f;
+    IDXGIFactory1* hdrFactory_ = nullptr;   // 画面の構成が変わると古くなる(IsCurrent)。そのとき決め直す
+    bool SetBackFormat(bool hdr);
+    // HDR と SDR が切り替わったときに、窓の右上に数秒だけ出す札(「HDR 591 nit」)。HDR では文字が白から上限の明るさへ
+    // 灯っていくので、白より明るい光が出ていることが分かる。後処理の後のバックバッファへ直に描く(にじみ・目の慣れを通さない)
+    void DrawHdrBadge();
+    float badgeT_ = -1.0f;             // 札が出てからの秒数(負なら出ていない)
+    LARGE_INTEGER badgeLast_{};
+    ID2D1Bitmap1* backBitmap_ = nullptr;   // バックバッファの Direct2D の描画先(札を出す間だけ作る)
     HANDLE frameWait_ = nullptr;
     ID3D11RenderTargetView* backBuffer_ = nullptr;
     RenderTexture scene_;                       // HDR の絵(FP16)

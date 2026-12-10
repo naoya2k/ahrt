@@ -288,6 +288,23 @@ void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// HDR で出すかを決め直す(窓が別の画面へ移った・画面の設定が変わった・設定を読み直した)。
+// 切り替わったら、Renderer が窓の右上に札を数秒出す。タイトルにもずっと出し、調査用の記録にも書く
+void RefreshHdr(HWND hwnd) {
+    bool changed = g.renderer.RefreshHdr();
+    if(FILE* log = App::AnimLog()) {
+        fprintf(log, "hdr active=%d white=%.0fnit peak=%.0fnit changed=%d\n", g.renderer.HdrActive() ? 1 : 0,
+                g.renderer.HdrWhiteNits(), g.renderer.HdrPeakNits(), changed ? 1 : 0);
+        fflush(log);
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+    // タイトルにも出す(ずっと見える場所に)
+    wchar_t title[64];
+    if(g.renderer.HdrActive()) swprintf(title, 64, L"AHRT  \u00b7  HDR %.0f nit", g.renderer.HdrPeakNits());
+    else swprintf(title, 64, L"AHRT");
+    SetWindowTextW(hwnd, title);
+}
+
 // Ctrl+Shift+F5: settings.ini を読み直して、すぐ反映する([tuning] の値を試しながら変えるため)。
 // 設定画面が開いている間は読み直さない(保存していない変更を、ファイルの値で上書きしてしまうため)。
 // 窓の大きさ(桁数×行数)は今のまま。起動するシェルの変更は、次に起動したときから
@@ -307,7 +324,8 @@ void ReloadSettings(HWND hwnd) {
     g_language = g.app.settings.language;
     g.app.ApplySettings();
     ApplyFont(hwnd);
-    InvalidateRect(hwnd, nullptr, FALSE);
+    RefreshHdr(hwnd);
+    g.renderer.ShowHdrBadge();
     std::wstring text = Tr(L"設定を読み直しました", L"Settings reloaded");
     const std::vector<std::string>& unknown = g.app.settings.tuning.unknown;
     if(!unknown.empty()) {
@@ -512,6 +530,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
         }
         app.ApplySettings();
+        RefreshHdr(hwnd);
+        g.renderer.ShowHdrBadge();   // 起動したときも、HDR か SDR かを数秒出す
         // システムメニュー(タイトルバーの右クリック、Alt+Space)に「コピー」「貼り付け」「設定」を足す
         if(HMENU menu = GetSystemMenu(hwnd, FALSE)) {
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -552,6 +572,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             app.ResizeToClient(client.right, client.bottom);
         }
         HideSizeTip(hwnd);
+        RefreshHdr(hwnd);   // 別の画面へ移ったかもしれない
         return 0;
 
     case WM_TIMER:
@@ -585,9 +606,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
-    case WM_DISPLAYCHANGE:
-        InvalidateRect(hwnd, nullptr, FALSE);
+    case WM_DISPLAYCHANGE:   // 画面の解像度・構成が変わった(Win+Alt+B での HDR の入り切りも)
+        RefreshHdr(hwnd);
         return 0;
+
+    case WM_SETTINGCHANGE:   // 「SDR コンテンツの明るさ」の変更などに追いつく
+        RefreshHdr(hwnd);
+        break;
 
     case WM_GETDPISCALEDSIZE: {
         // 拡大率の違う画面へ移る直前: 移った後の窓の大きさを答える。答えないと Windows が単純な比率で決めるが、

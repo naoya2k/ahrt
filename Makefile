@@ -4,6 +4,7 @@
 #   make run      ビルドして起動する
 #   make test     画面の論理テスト(bin/screen_test.exe)をビルドして実行し、中核が windows.h を読んでいないか確かめる
 #   make replay   記録の再生ツール(bin/replay.exe)をビルドする
+#   make hdrprobe 画面の明るさを nit で測るツール(bin/hdrprobe.exe。HDR の確かめ用)をビルドする
 #   make dist     配布用に、exe とライセンス・著作権表示を bin/dist/ にまとめる
 #   make zip      bin/dist/ を、Release に添付する zip(bin/ahrt-<版>-win-x64.zip)にする
 #   make clean    作ったもの(bin/)を消す
@@ -27,9 +28,10 @@ OBJ      := $(BIN)/obj
 APP      := $(BIN)/ahrt.exe
 TEST     := $(BIN)/screen_test.exe
 REPLAY   := $(BIN)/replay.exe
+HDRPROBE := $(BIN)/hdrprobe.exe
 RES      := $(BIN)/ahrt.res.o
 
-.PHONY: all run test check-core replay dist zip clean
+.PHONY: all run test check-core replay hdrprobe dist zip clean
 
 all: $(APP)
 
@@ -43,6 +45,7 @@ APP_SRC  := $(CORE_SRC) $(WIN_SRC)
 APP_OBJ    := $(APP_SRC:%.cpp=$(OBJ)/app/%.o)
 TEST_OBJ   := $(OBJ)/test/tests/screen_test.o $(CORE_SRC:%.cpp=$(OBJ)/test/%.o)
 REPLAY_OBJ := $(OBJ)/test/tests/replay.o
+HDRPROBE_OBJ := $(OBJ)/test/tests/hdrprobe.o
 
 $(BIN):
 	mkdir -p $@
@@ -56,7 +59,7 @@ $(OBJ)/test/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -O1 -MMD -MP -c $< -o $@
 
--include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d)
+-include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d) $(HDRPROBE_OBJ:.o=.d)
 
 $(APP): $(APP_OBJ) $(RES) | $(BIN)
 	$(CXX) $(LDFLAGS) -municode -mwindows $(APP_OBJ) $(RES) \
@@ -87,6 +90,11 @@ $(REPLAY): $(REPLAY_OBJ) | $(BIN)
 	$(CXX) $(LDFLAGS) $(REPLAY_OBJ) -o $@
 
 replay: $(REPLAY)
+
+$(HDRPROBE): $(HDRPROBE_OBJ) | $(BIN)
+	$(CXX) $(LDFLAGS) -municode $(HDRPROBE_OBJ) -ld3d11 -ldxgi -lole32 -lwindowscodecs -o $@
+
+hdrprobe: $(HDRPROBE)
 
 # 配布用: exe と、ライセンス・著作権表示(静的に入れたランタイムのものを含む)をまとめる
 DIST     := $(BIN)/dist

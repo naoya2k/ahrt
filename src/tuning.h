@@ -68,6 +68,10 @@ struct Tuning {
     float imeOverlapTintR, imeOverlapTintG, imeOverlapTintB;   // その色(光の量にかける)
     float imeIdleStop;          // 変換中の文字列が変わらないまま、走る光と明滅を止めるまで(秒)
     float imePulsePeriod;       // 変換中の文節の下線の明滅の周期(秒)
+    // ---- HDR ----
+    float hdrEnable;            // 1: Windows の HDR が入っている画面では HDR で出す。0: いつも SDR で出す
+    float hdrMaxNits;           // HDR で出すときの、いちばん明るい光の上限(nit)。画面の最大の明るさの方が低ければ、そちら
+    float hdrWhiteScale;        // HDR で出すときの、ふつうの白の明るさ(Windows の「SDR コンテンツの明るさ」の何倍か)
     // ---- 出現・消去・移動(AnimationConfig へ写す) ----
     float typedPop;             // 1文字の出現: 等倍へ戻るまで(tick)
     float typedPopScale;        // 最大の拡大(1 で 2 倍)
@@ -161,6 +165,10 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"ime.overlapTintB", &T::imeOverlapTintB, 1, 1, 0, 1, "", 1},
         {"ime.idleStopMs", &T::imeIdleStop, 10000, 10000, 100, 3600000, "ms", kMsToSeconds},
         {"ime.pulsePeriodMs", &T::imePulsePeriod, 1200, 1200, 100, 10000, "ms", kMsToSeconds},
+        // HDR
+        {"hdr.enable", &T::hdrEnable, 1, 1, 0, 1, "", 1},
+        {"hdr.maxNits", &T::hdrMaxNits, 1000, 1000, 80, 10000, "nit", 1},
+        {"hdr.whiteScale", &T::hdrWhiteScale, 1, 1, 0.25f, 4, "x", 1},
         // 出現・消去・移動
         {"typed.popMs", &T::typedPop, 300, 300, 0, 5000, "ms", kMsToTicks},
         {"typed.popScale", &T::typedPopScale, 1, 1, 0, 10, "", 1},

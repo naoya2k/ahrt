@@ -181,6 +181,8 @@ if it does not exist, AHRT starts with the defaults and creates it when you save
 Fine-grained effect values (spark shape and light, bloom, lens flare and more) are not in the settings window: write them in the `[tuning]` section of settings.ini (listed in [doc/TUNING.md](doc/TUNING.md), in Japanese).
 **Ctrl+Shift+F5** reloads settings.ini and applies it at once.
 
+On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR automatically. Ordinary text keeps the \"SDR content brightness\", while the bell, sparks, bold light and bloom cores glow brighter than white. At startup, on a switch and on reload, a badge such as \"HDR 591 nit\" shows in the top-right corner for a few seconds (in HDR its letters light up from white to the peak brightness), and the title shows it while HDR is on. The `hdr.*` tuning keys set the peak brightness and more.
+
 The executable is statically linked, so it needs no MinGW DLLs.
 
 ## Under the hood

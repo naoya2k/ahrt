@@ -87,7 +87,8 @@ cbuffer Params : register(b0) {
     float4 around;          // 明るさを測るカーソルのまわり(中心 xy と、半分の幅・高さ zw。UV)。z = 0 で無し
     float linearLight;      // 1: 絵は光の量(リニア)。最後にガンマをかけて出す。0: 絵はガンマのかかった値のまま
     float darkIntensity;    // 闇のにじみの強さ(0 で無し)
-    float2 pad2;
+    float hdrWhite;         // HDR で出すとき: ふつうの白の明るさ(scRGB。1 = 80 nit)。0 なら SDR で出す
+    float hdrPeak;          // HDR で出すとき: いちばん明るい光の上限(scRGB)
 };
 // ベルの光漏れ(LeakPS)。renderer.h の LeakParams と同じ並び
 cbuffer Leak : register(b1) {
@@ -325,6 +326,16 @@ float4 CompositePS(V i) : SV_Target {
     c = bg + (c - bg) * exposure;
     // 光の量の絵は、ここで sRGB のガンマをかけて出す。トーンカーブ(SoftClip)はガンマのかかった値で決めたので、
     // ガンマをかけた後にかける(どちらの絵でも、100% のときの文字の見た目が同じになる)
+    if(hdrWhite > 0) {
+        // HDR: 光の量のまま出す(scRGB)。ふつうの白(1)を Windows の SDR の白の明るさにそろえ、白より明るい光は
+        // 押し込まずにそのまま出す。上限の手前からだけ、上限へなめらかに近づける(色合いを保つよう、3 色を同じ比で縮める)
+        float3 l = linearLight > 0 ? max(c, 0) : ToLinear(c);
+        float top = max(hdrPeak / hdrWhite, 1);
+        float k = min(1, 0.8 * top);
+        float m = max(l.r, max(l.g, l.b));
+        if(m > k && top > k) l *= (k + (top - k) * (1 - exp(-(m - k) / (top - k)))) / m;
+        return float4(l * hdrWhite, 1);
+    }
     if(linearLight > 0) c = ToGamma(c);
     return float4(SoftClip(max(c, 0)), 1);
 }
@@ -337,7 +348,7 @@ struct PostParams {
     float chroma, aspect, exposure, lightScale;
     float bgR, bgG, bgB, bgLuma;
     float aroundX, aroundY, aroundRX, aroundRY;
-    float linearLight, darkIntensity, pad3, pad4;
+    float linearLight, darkIntensity, hdrWhite, hdrPeak;
 };
 
 D2D1_COLOR_F Renderer::Col(Color c, float intensity) const {
@@ -485,6 +496,7 @@ void Renderer::Release() {
     if(frameWait_) CloseHandle(frameWait_);
     frameWait_ = nullptr;
     SafeRelease(swapChain_);
+    SafeRelease(hdrFactory_);
     if(d3d_) d3d_->ClearState();
     SafeRelease(d3d_);
     SafeRelease(device_);
@@ -700,6 +712,7 @@ bool Renderer::CreateSizeDependent() {
 
 void Renderer::ReleaseSizeDependent() {
     if(dc_) dc_->SetTarget(nullptr);
+    SafeRelease(backBitmap_);
     SafeRelease(sceneBitmap_);
     SafeRelease(darkBitmap_);
     SafeRelease(boldBitmap_);
@@ -714,6 +727,195 @@ void Renderer::ReleaseSizeDependent() {
     for(auto& r : readback_) SafeRelease(r);
     ReleaseRenderTexture(scene_);
     SafeRelease(backBuffer_);
+}
+
+// ---------------------------------------------------------------------------
+// HDR
+// ---------------------------------------------------------------------------
+
+// Windows の「SDR コンテンツの明るさ」(nit)。GDI の画面の名前(\\.\DISPLAY1 など)で探す。分からなければ 80
+static float SdrWhiteNits(const wchar_t* gdiName) {
+    UINT32 pathCount = 0, modeCount = 0;
+    if(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) return 80.0f;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) !=
+       ERROR_SUCCESS) return 80.0f;
+    for(UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = paths[i].sourceInfo.adapterId;
+        source.header.id = paths[i].sourceInfo.id;
+        if(DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
+        if(wcscmp(source.viewGdiDeviceName, gdiName) != 0) continue;
+        DISPLAYCONFIG_SDR_WHITE_LEVEL white{};
+        white.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        white.header.size = sizeof(white);
+        white.header.adapterId = paths[i].targetInfo.adapterId;
+        white.header.id = paths[i].targetInfo.id;
+        if(DisplayConfigGetDeviceInfo(&white.header) != ERROR_SUCCESS) return 80.0f;
+        return white.SDRWhiteLevel / 1000.0f * 80.0f;   // 1000 が 80 nit
+    }
+    return 80.0f;
+}
+
+// バックバッファの絵の形と色空間を変える。HDR: FP16 の光の量(scRGB)。SDR: 8 ビットの sRGB
+bool Renderer::SetBackFormat(bool hdr) {
+    IDXGISwapChain3* swapChain3 = nullptr;
+    if(FAILED(swapChain_->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&swapChain3))))
+        return !hdr;
+    const DXGI_COLOR_SPACE_TYPE space = hdr ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                                            : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    ReleaseSizeDependent();
+    if(d3d_) d3d_->ClearState();
+    bool ok = SUCCEEDED(swapChain_->ResizeBuffers(0, (UINT)width_, (UINT)height_,
+                            hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM,
+                            DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
+    UINT support = 0;
+    if(ok && SUCCEEDED(swapChain3->CheckColorSpaceSupport(space, &support)) &&
+       (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT))
+        ok = SUCCEEDED(swapChain3->SetColorSpace1(space));
+    else if(hdr) ok = false;
+    swapChain3->Release();
+    if(!ok && hdr) {   // HDR にできなければ SDR に戻す
+        swapChain_->ResizeBuffers(0, (UINT)width_, (UINT)height_, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                  DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+    }
+    CreateSizeDependent();
+    return ok;
+}
+
+bool Renderer::RefreshHdr() {
+    hdrDirty_ = false;
+    if(!swapChain_) return false;
+    // 窓といちばん広く重なる画面を探す(画面の構成が変わると古い工場は古い情報を返すので、毎回作り直す)
+    SafeRelease(hdrFactory_);
+    bool displayHdr = false;
+    float white = 80.0f, peak = 80.0f;
+    if(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&hdrFactory_)))) {
+        RECT window;
+        GetWindowRect(hwnd_, &window);
+        long bestArea = -1;
+        IDXGIAdapter1* adapter = nullptr;
+        for(UINT a = 0; hdrFactory_->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+            IDXGIOutput* output = nullptr;
+            for(UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+                IDXGIOutput6* output6 = nullptr;
+                DXGI_OUTPUT_DESC1 desc{};
+                if(SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput6), reinterpret_cast<void**>(&output6))) &&
+                   SUCCEEDED(output6->GetDesc1(&desc))) {
+                    const RECT& r = desc.DesktopCoordinates;
+                    long w = std::max(0L, std::min(window.right, r.right) - std::max(window.left, r.left));
+                    long h = std::max(0L, std::min(window.bottom, r.bottom) - std::max(window.top, r.top));
+                    if(w * h > bestArea) {
+                        bestArea = w * h;
+                        displayHdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                        peak = desc.MaxLuminance;
+                        white = displayHdr ? SdrWhiteNits(desc.DeviceName) : 80.0f;
+                    }
+                }
+                SafeRelease(output6);
+                output->Release();
+            }
+            adapter->Release();
+        }
+    }
+    displayHdr_ = displayHdr;
+    const bool want = displayHdr && tune.hdrEnable >= 0.5f;
+    hdrWhite_ = std::max(1.0f, white * tune.hdrWhiteScale / 80.0f);
+    hdrPeak_ = std::max(hdrWhite_, std::min(peak > 0.0f ? peak : tune.hdrMaxNits, tune.hdrMaxNits) / 80.0f);
+    if(want == hdr_) return false;
+    hdr_ = SetBackFormat(want) && want;
+    ShowHdrBadge();
+    return true;
+}
+
+void Renderer::DrawHdrBadge() {
+    if(badgeT_ < 0.0f) return;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    badgeT_ += (float)((now.QuadPart - badgeLast_.QuadPart) / (double)frequency_.QuadPart);
+    badgeLast_ = now;
+    const float kIn = 0.25f, kHold = 3.5f, kOut = 1.0f;
+    if(badgeT_ >= kHold + kOut) {   // 消えた: 描き先を捨てる(次の切り替えまで要らない)
+        badgeT_ = -1.0f;
+        SafeRelease(backBitmap_);
+        return;
+    }
+    if(!backBitmap_) {
+        IDXGISurface* surface = nullptr;
+        if(FAILED(swapChain_->GetBuffer(0, __uuidof(IDXGISurface), reinterpret_cast<void**>(&surface)))) return;
+        D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM,
+                              D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        HRESULT hr = dc_->CreateBitmapFromDxgiSurface(surface, &props, &backBitmap_);
+        surface->Release();
+        if(FAILED(hr)) { backBitmap_ = nullptr; badgeT_ = -1.0f; return; }
+    }
+    // 濃さ: すっと出て、しばらく残り、ゆっくり消える
+    float fade = badgeT_ < kIn ? badgeT_ / kIn
+               : badgeT_ < kHold ? 1.0f : 1.0f - (badgeT_ - kHold) / kOut;
+    fade = fade * fade * (3.0f - 2.0f * fade);
+    // 明るさ(HDR の描き先は scRGB: 1 = 80 nit。SDR の描き先は 0〜1)。HDR では「HDR」の字が、ふつうの白から
+    // 上限の明るさへ 0.8 秒かけて灯る。数字はふつうの白より少し暗く
+    const float white = hdr_ ? hdrWhite_ : 1.0f;
+    float glow = std::clamp((badgeT_ - kIn) / 0.8f, 0.0f, 1.0f);
+    glow = glow * glow * (3.0f - 2.0f * glow);
+    const float title = hdr_ ? (hdrWhite_ + (hdrPeak_ - hdrWhite_) * glow) : 1.0f;
+
+    const float size = std::max(11.0f, cell_.fontHeight * 0.95f);
+    IDWriteTextFormat* big = nullptr;
+    IDWriteTextFormat* small = nullptr;
+    IDWriteTextLayout* label = nullptr;
+    IDWriteTextLayout* detail = nullptr;
+    wchar_t text[48];
+    if(hdr_) swprintf(text, 48, L"%.0f nit", hdrPeak_ * 80.0f);
+    else swprintf(text, 48, L"%ls", displayHdr_ ? L"HDR off" : L"");
+    bool ok = SUCCEEDED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                                  DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &big)) &&
+              SUCCEEDED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                  size * 0.72f, L"en-us", &small)) &&
+              SUCCEEDED(dwrite_->CreateTextLayout(hdr_ ? L"HDR" : L"SDR", 3, big, 1000, 100, &label)) &&
+              SUCCEEDED(dwrite_->CreateTextLayout(text, (UINT32)wcslen(text), small, 1000, 100, &detail));
+    if(ok) {
+        DWRITE_TEXT_METRICS lm{}, dm{};
+        label->GetMetrics(&lm);
+        detail->GetMetrics(&dm);
+        const float pad = size * 0.45f, gap = dm.width > 0 ? size * 0.35f : 0.0f;
+        const float w = pad + lm.width + gap + dm.width + pad, h = lm.height + pad * 0.6f;
+        const float x = width_ - w - size * 0.6f, y = size * 0.6f;
+        const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), h * 0.5f, h * 0.5f);
+        dc_->SetTarget(backBitmap_);
+        dc_->BeginDraw();
+        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+        // 下地: 文字の上でも読めるよう、暗く半透明に
+        brush_->SetColor(D2D1::ColorF(0.01f * white, 0.012f * white, 0.02f * white, 0.8f * fade));
+        dc_->FillRoundedRectangle(pill, brush_);
+        // 縁: ふつうの白の半分の明るさの細い線
+        brush_->SetColor(D2D1::ColorF(0.5f * white * fade, 0.55f * white * fade, 0.6f * white * fade, 1.0f));
+        dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        dc_->DrawRoundedRectangle(pill, brush_, std::max(1.0f, size * 0.08f));
+        dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        // 字(1 を超える色は、1 以下ずつ加算で重ねて描く)
+        GlyphShape shape;
+        shape.layout = label;
+        DrawTextLight(shape, x + pad, y + pad * 0.3f, D2D1::ColorF(title * fade, title * fade, title * fade, 1), true);
+        if(dm.width > 0) {
+            shape.layout = detail;
+            float v = 0.75f * white * fade;
+            DrawTextLight(shape, x + pad + lm.width + gap, y + pad * 0.3f + (lm.height - dm.height) * 0.72f,
+                          D2D1::ColorF(v, v, v, 1), true);
+        }
+        dc_->EndDraw();
+        dc_->SetTarget(nullptr);
+    }
+    SafeRelease(detail);
+    SafeRelease(label);
+    SafeRelease(small);
+    SafeRelease(big);
 }
 
 void Renderer::Resize(int width, int height) {
@@ -1079,7 +1281,10 @@ int Renderer::Palette(char32_t ch, Color* colors, int max) {
 // ---------------------------------------------------------------------------
 void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
                     const Selection& selection) {
-    if(!swapChain_ || !sceneBitmap_) return;
+    if(!swapChain_) return;
+    // 画面の構成が変わった(HDR の入り切り、画面の付け外しなど)か、hdr.* の値が変わったら、HDR で出すかを決め直す
+    if(hdrDirty_ || !hdrFactory_ || !hdrFactory_->IsCurrent()) RefreshHdr();
+    if(!sceneBitmap_) return;
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
 
@@ -1094,6 +1299,7 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     LARGE_INTEGER beforeEnd;
     QueryPerformanceCounter(&beforeEnd);
     PostProcess();
+    DrawHdrBadge();
     swapChain_->Present(1, 0);
 
     LARGE_INTEGER end;
@@ -1740,6 +1946,8 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.intensity = tune.bloomIntensity;
     p.linearLight = linearLight ? 1.0f : 0.0f;
     p.darkIntensity = passDark_;
+    p.hdrWhite = hdr_ ? hdrWhite_ : 0.0f;
+    p.hdrPeak = hdrPeak_;
     // ゴーストは明るい部分を拡大・縮小して写したものなので、光の量は光源の面積に比例する。
     // 光源(カーソル・花火・ベルの玉)は文字の大きさに比例するので、倍率 s の 2 乗で割って光の量を保つ
     // (ゴーストは大きく、そのぶん薄くなる)
