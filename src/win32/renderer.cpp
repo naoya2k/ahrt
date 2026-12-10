@@ -1285,6 +1285,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     seconds = std::clamp(seconds, 0.0f, 0.05f);
     const int columns = screen.Columns();
     int shiftRowTop = 0, shiftRowBottom = -1;
+    int overlapRowEnd = -1;         // 押しのけた文字(と変換中の文字)が、次の行(論理行の外)へはみ出した最後の行
     float shiftFrom = 0;            // 押しのける文字の通し番号(row * columns + col)の始まり
     float totalCells = 0, targetFrom = 0, targetTo = 0;
     bool hasTarget = false;
@@ -1321,6 +1322,19 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         shiftRowTop = shiftRowBottom = startRow;
         while(shiftRowBottom + 1 < screen.Rows() && screen.RowWrapped(shiftRowBottom)) ++shiftRowBottom;
         shiftFrom = (float)(startRow * columns + startCol);
+        // 押しのけた文字が論理行の最後の行を越えて折り返すと、次の行の文字と重なる。次の行はずらさず、
+        // 重なる行の文字を暗く描いて、押しのけた文字を読めるようにする
+        float lastIndex = -1;   // 押しのける文字のうち、いちばん後ろの文字の通し番号
+        for(int row = shiftRowBottom; row >= shiftRowTop && lastIndex < 0; --row) {
+            if(row < 0 || row >= screen.Rows()) continue;
+            for(int col = columns - 1; col >= 0; --col) {
+                if(row * columns + col < shiftFrom) break;
+                if(screen.CellAt(col, row).id != 0) { lastIndex = (float)(row * columns + col); break; }
+            }
+        }
+        int reach = end.row;
+        if(lastIndex >= 0) reach = std::max(reach, (int)std::floor((lastIndex + compShift_) / columns));
+        if(reach > shiftRowBottom) overlapRowEnd = std::min(reach, screen.Rows() - 1);
     } else {
         // 確定した文字がシェルから送り返されると、真実の側で後ろの文字がずれるので、押しのけはすぐやめる
         compShift_ = 0;
@@ -1329,6 +1343,9 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     wasComposing_ = composing;
     hadTarget_ = composing && hasTarget;
 
+    // 押しのけた文字と重なる次の行の文字: 濃さと、青みがかった色(光の量に掛ける)。奥に沈んで見えるように
+    const float kOverlapDim = 0.22f;
+    const D2D1_COLOR_F kOverlapTint{0.45f, 0.6f, 1.0f, 1};
     // 文字: インクの中心を支点に拡大し、不透明度つきで重ねる。明るさの倍率で 1.0 を超えてよい
     // (list_ は Draw が並べたもの)
     for(GlyphDraw d : list_) {
@@ -1338,6 +1355,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                                        (d.italic ? kStyleItalic : 0));
         const GlyphShape& shape = Shape(d.ch, d.cells, style);
         if(!shape.layout) continue;
+        bool overlapped = false;
         // 変換中は、カーソルより後ろの文字を押しのけて描く
         if(compShift_ > 0.0f) {
             float row = std::floor(d.y / cell_.height + 0.5f), col = std::floor(d.x / cell_.width + 0.5f);
@@ -1346,11 +1364,15 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 ShiftCell(col, row, compShift_, columns, newCol, newRow);
                 d.x += (newCol - col) * cell_.width;
                 d.y += (newRow - row) * cell_.height;
+            } else if(row > shiftRowBottom && row <= overlapRowEnd) {
+                d.look.alpha *= kOverlapDim;
+                overlapped = true;
             }
         }
         // 太字を明るい色で表すとき: 基本の8色を明るい8色にする(Windows Terminal と同じ)
         Color color = d.bold && boldStyle == BoldStyle::Bright ? TerminalScreen::BrightOf(d.look.color) : d.look.color;
         D2D1_COLOR_F ink = Col(color, d.look.intensity);
+        if(overlapped) ink = {ink.r * kOverlapTint.r, ink.g * kOverlapTint.g, ink.b * kOverlapTint.b, 1};
         // 太字: 線を太くせず、セルの背景との明るさの差を kBoldContrast 倍にする。明るい文字はより光り、
         // 暗い文字は 0 より暗く(負の光に)なる。負の分は闇の絵へ回し、ここでは 0 で(黒く)描く
         if(d.bold && boldStyle == BoldStyle::Light && !emoji) {
@@ -1426,6 +1448,9 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             // 光の量の絵では、花火の火花を強め、まわりの淡い光を広く濃くする(ブルームが光の量では
             // 0.5 倍と控えめなので、そのままでは粒が点になり、出た瞬間の白い玉のにじみも小さい)
             bool boost = linearLight && p.firework;
+            // 飛ぶ向きに細長く: 中心を支点に、向きへ伸ばして回す(淡い光も芯も同じ形)
+            if(p.stretch != 1.0f)
+                dc_->SetTransform(D2D1::Matrix3x2F::Scale(p.stretch, p.thin, c) * D2D1::Matrix3x2F::Rotation(p.angle, c));
             brush_->SetColor(Col(p.color, boost ? p.intensity * kLinearSparkBoost : p.intensity));
             if(linearLight)
                 FillGlow(c, p.radius, p.radius * p.halo * (boost ? kLinearSparkHalo : 1.0f),
@@ -1436,6 +1461,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             }
             brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
             dc_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
+            if(p.stretch != 1.0f) dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         }
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
@@ -1633,16 +1659,17 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     // 変換中は、上で文字の後ろに描いたので、ここでは描かない
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
     float cursorW = (float)(visual.CursorCells() * cell_.width);
-    // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に出す。本物のカーソルと同じ大きさ・明るさの枠と、
-    // 暗い中身(kGhostFill)。押しっぱなしの矢印キーでは本物は止まっていて、位置を示すのは影だけなので、
-    // 本物と同じくらい目立たせ、中身の暗さで本物と見分ける。濃さ(GhostAlpha)は、落ち着いたら薄れて消える分
+    // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に出す。押しっぱなしの矢印キーでは本物は止まっていて、
+    // 位置を示すのは影だけなので、中身も暗くせず、本物より少し明るい(kGhostBright 倍の)枠と中身で描く
+    // (中身を暗くすると、下の文字と見分けにくかった)。本物は枠が無いので、枠で見分ける。
+    // 濃さ(GhostAlpha)は、落ち着いたら薄れて消える分
     if(!composing && visual.GhostAlpha() > 0.0f) {
-        const float kGhostFill = 0.3f;
+        const float kGhostBright = 1.3f, kGhostFill = 0.8f;   // 枠の明るさ(本物の倍率)と、中身の濃さ
         float k = std::clamp(visual.GhostAlpha(), 0.0f, 1.0f);
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
-        float gw = (float)cell_.width, gh = cursorH;
+        float gw = (float)(visual.GhostCells() * cell_.width), gh = cursorH;
         float edge = std::max(1.0f, std::round(2.0f * cell_.Scale()));   // 枠の太さ(既定のセルで 2px)
-        brush_->SetColor(Col(cursorColor, cursorIntensity));
+        brush_->SetColor(Col(cursorColor, cursorIntensity * kGhostBright));
         brush_->SetOpacity(k * kGhostFill);
         dc_->FillRectangle(D2D1::RectF(gx + edge, gy + edge, gx + gw - edge, gy + gh - edge), brush_);
         brush_->SetOpacity(k);

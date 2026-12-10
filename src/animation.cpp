@@ -1412,6 +1412,10 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         ghostAlpha_ = ghostOpacity;
         ghostX_ = (float)(candCol_ * cell_.width);
         ghostY_ = (float)(candRow_ * cell_.height);
+        // 影の幅も、本物と同じく全角の文字の上では2セル
+        ghostCells_ = 1;
+        if(candRow_ >= 0 && candRow_ < screen.Rows() && candCol_ >= 0 && candCol_ + 1 < screen.Columns() &&
+           screen.CellAt(candCol_, candRow_).width == 2) ghostCells_ = 2;
     } else if(ghostAlpha_ > 0.0f) {
         // 薄れて消える間は、最後に居たセルのまま
         ghostAlpha_ = std::max(0.0f, ghostAlpha_ - ghostOpacity * dt / 24.0f);   // 24tick(100ms)で消える
@@ -1447,6 +1451,8 @@ bool BellAt(float t, BellDraw& out) {
     out.leak = t < leakRise ? t / leakRise : (1.0f - u) * (1.0f - u) * (1.0f - u);
     out.leakScale = 1.0f + kBellLeakBurst * std::exp(-t / 48.0f);   // 鳴った瞬間は広く、0.2 秒ほどで元の広さへ
     const float peak = 12.0f;   // 明るさの山(花火の火花のふつうの明るさは 1.8)
+    // 玉を大きく暗く(半径 3 倍・明るさ 1/9)すると、レンズフレアの元は明るさの山を残して縮めるので、
+    // フレアのゴーストがほぼ消えた。フレアを起こすには、小さくまぶしい玉が要る
     // 2tick で立ち上がり、指数で引く(0.3秒ほどでほぼ消える)
     float rise = std::min(1.0f, t / 2.0f);
     out.intensity = peak * rise * std::exp(-std::max(0.0f, t - 2.0f) / 14.0f);
@@ -1601,6 +1607,9 @@ void VisualTerminal::SpawnCursorTrail(float x0, float y0, float x1, float y1) {
 // 生まれてからの時間 t での、火花の位置・大きさ・色・不透明度。
 // 空気抵抗(速さが 1tick ごとに drag の割合で減る)。花火の火花は落ちない(重力 0)。軌跡の火花は少し落ちる。
 // はじめは白く熱く、すぐに花火の色になり、寿命の終わりへ向けて暗く小さくなる
+// 花火の火花の面積(丸かった頃に比べて)。小さくした分、明るさは割り戻す
+static constexpr float kSparkArea = 0.5f;
+
 static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness) {
     const float drag = 0.035f;      // 1tick あたりの減速
     const float gravity = p.gravity;   // px/tick²
@@ -1617,13 +1626,27 @@ static ParticleDraw ParticleAt(const Particle& p, float flash, float brightness)
     float hot = p.tinted ? 0.0f : std::clamp(1.0f - t / 12.0f, 0.0f, 1.0f);
     d.halo = p.halo;
     d.firework = p.burst != 0;
+    // 花火の火花は、時間とともに飛ぶ向き(いまの速度の向き。減速すると重力で下向きになる)へ細長くなる。
+    // 長さを伸ばした分、幅は細くする(面積はおよそ保つ)ので、尾を引く鋭い光の筋に見える。
+    // 粒は丸かった頃の半分の面積にし、そのぶん明るさを倍にする(光の総量は同じで、鋭く見える)
+    if(d.firework) {
+        const float kMaxStretch = 2.0f, kArea = kSparkArea;
+        d.radius *= std::sqrt(kArea);
+        float slow = std::exp(-drag * t);
+        float dx = p.vx * slow, dy = p.vy * slow + gravity * t;
+        if(dx * dx + dy * dy > 1e-8f) {
+            d.angle = std::atan2(dy, dx) * 57.29578f;
+            d.stretch = 1.0f + (kMaxStretch - 1.0f) * std::sqrt(life);
+            d.thin = 1.0f / d.stretch;
+        }
+    }
     // HDR: 火花はふつう 1.8 倍の明るさで光る。生まれた直後の白く熱い玉は、明るさ peak から
     // ふつうの明るさへ移っていく。花火の peak は 1.2 × flash(flash は設定の倍率。既定 100% で 0.3。
     // 0 なら暗い所から明るくなる)。カーソルの軌跡(burst 0)は設定に関わらず、最初の版の 4.8 のまま
     float peak = p.burst != 0 ? 1.2f * flash : 4.8f;
     d.color = Lerp(p.color, Rgb(255, 255, 255), hot);
     d.intensity = p.glow * (1.8f + (peak - 1.8f) * hot);
-    if(p.burst != 0) d.intensity *= brightness;   // 花火の明るさ(設定)。軌跡は変えない
+    if(p.burst != 0) d.intensity *= brightness / kSparkArea;   // 小さくした分、明るく   // 花火の明るさ(設定)。軌跡は変えない
     return d;
 }
 

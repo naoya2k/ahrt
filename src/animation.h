@@ -238,6 +238,9 @@ struct ParticleDraw {
     float intensity = 1;            // 明るさの倍率(GlyphLook::intensity と同じ。1 を超えると光る)
     float halo = 3.0f;              // まわりの淡い光の半径(芯の何倍か)
     bool firework = false;          // 花火の火花(カーソルの軌跡ではない)
+    // 飛ぶ向きに伸ばした形: 向き(度。画面の x 軸から時計回り)と、向きの長さ・横の幅の倍率
+    float angle = 0;
+    float stretch = 1, thin = 1;
 };
 
 // ベル(BEL や emacs の visible-bell)の光り方。3つを重ねる:
@@ -379,6 +382,7 @@ public:
     float GhostAlpha() const { return ghostAlpha_; }
     float GhostDrawX() const { return ghostX_; }
     float GhostDrawY() const { return ghostY_; }
+    int GhostCells() const { return ghostCells_; }
 
     // 直前の Tick で起きたことの集計。調査用(AHRT_ANIMLOG で記録できる)
     struct TickStats {
@@ -452,6 +456,7 @@ private:
     float leakDrift_[2][2] = {};        // 光漏れが終わりまでに流れる量(px)
     float ghostAlpha_ = 0;              // 影のカーソルの不透明度
     float ghostX_ = 0, ghostY_ = 0;     // 影のカーソルの描く位置(px)
+    int ghostCells_ = 1;                // 影のカーソルの幅(セル数。全角の文字の上では 2)
     uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;
