@@ -41,6 +41,25 @@
 
 <p align="center"><img src="doc/images/emoji-strip.png" alt="絵文字の行の0〜2.3秒: 光る絵文字が光って落ち着き、✅ ❌ が一瞬光り、絵文字の色の火花が散る" width="528"></p>
 
+### 本物の HDR 出力
+
+Windows の HDR が入っている画面では、AHRT は本物の HDR で表示します。ふつうの文字は Windows で決めた「SDR コンテンツの明るさ」のまま、太字・花火・ベルは**画面の白より本当に明るく**、表示機の最大の明るさまで光り、白に飛ばずに色を保ちます。
+
+<table align="center">
+<tr>
+<td align="center"><img src="doc/images/hdr-sdr.png" alt="HDR のデモ画面を SDR で表示したもの: 太字はブルームで光るが、芯は白で頭打ち" width="280"></td>
+<td align="center"><img src="doc/images/hdr-ultrahdr.jpg" alt="同じ画面を HDR で表示し、Ultra HDR JPEG で保存したもの: HDR の画面では太字が白より明るい" width="280"></td>
+<td align="center"><img src="doc/images/hdr-nits.png" alt="HDR の絵の明るさの地図: ふつうの文字は灰色(SDR の白以下)、太字は橙〜紫(白より明るい)" width="280"></td>
+</tr>
+<tr>
+<td align="center">SDR</td>
+<td align="center">HDR(Ultra HDR JPEG)</td>
+<td align="center">HDR の絵の明るさの地図</td>
+</tr>
+</table>
+
+真ん中は Ultra HDR JPEG です。HDR の画面の Chrome や Edge で開くと、太字がページの白より明るく光ります(それ以外では SDR と同じように見えます)。右の地図は、画素ごとの明るさです。灰色が SDR の白(ここでは 160 nit)以下で、橙・赤・紫が白より明るい所です。この 591 nit の表示機では、ふつうの文字は 160 nit のまま、太字は 506 nit まで光っています。どれも、[`tools/hdr-demo.sh`](tools/hdr-demo.sh) の画面を撮ったものです。「SDR コンテンツの明るさ」を低めにすると、白より上の余裕が大きくなって、違いが分かりやすくなります。
+
 ### 日本語入力
 
 IME の変換中の文字列は、端末の中のカーソルの位置に描きます。後ろの文字は滑ってよけ、読みの下線には光が走り、変換中の文節は明滅します。

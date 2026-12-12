@@ -81,6 +81,32 @@ so a prompt full of emoji stays readable. The firework from an emoji takes that 
 
 <p align="center"><img src="doc/images/emoji-strip.png" alt="A row of emoji over 2.3 seconds: the light-source emoji glow and settle, check and cross marks flash, sparks in each emoji's own colors" width="528"></p>
 
+### Real HDR output
+
+On a display with Windows HDR turned on, AHRT sends real HDR to the screen. Ordinary text stays at the
+"SDR content brightness" you set in Windows, while bold text, sparks and the bell shine *brighter than white*,
+up to the display's peak, and keep their color instead of washing out to white.
+
+<table align="center">
+<tr>
+<td align="center"><img src="doc/images/hdr-sdr.png" alt="The HDR demo screen rendered in SDR: bold text glows with bloom but its core is clipped at white" width="280"></td>
+<td align="center"><img src="doc/images/hdr-ultrahdr.jpg" alt="The same screen in HDR, saved as an Ultra HDR JPEG: on an HDR display the bold text is brighter than white" width="280"></td>
+<td align="center"><img src="doc/images/hdr-nits.png" alt="Brightness map of the HDR frame: ordinary text is gray (at or below SDR white), bold text is orange to purple (above white)" width="280"></td>
+</tr>
+<tr>
+<td align="center">SDR</td>
+<td align="center">HDR (Ultra HDR JPEG)</td>
+<td align="center">Brightness map of the HDR frame</td>
+</tr>
+</table>
+
+The middle image is an Ultra HDR JPEG: open it in Chrome or Edge on an HDR display and the bold text lights
+up above the page's white (elsewhere it looks like the SDR one). The map on the right shows how far each
+pixel goes. Gray is at or below SDR white (160 nit here), and orange, red and purple go above it. On this
+591-nit display, ordinary text stays at 160 nit and bold text reaches 506 nit.
+These are screenshots of [`tools/hdr-demo.sh`](tools/hdr-demo.sh).
+The difference is easiest to see with a lower SDR content brightness, which leaves more room above white.
+
 ### HDR without hurting readability
 
 Ordinary text is never touched: tone mapping leaves everything below 0.8 exactly as it was, and bloom only
