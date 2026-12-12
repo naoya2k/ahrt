@@ -23,6 +23,7 @@ struct Win32State {
     Renderer renderer;
     std::wstring shellOverride;  // 起動時の引数で指定したシェル(空なら設定のシェル)
     wchar_t highSurrogate = 0;   // WM_CHAR で届いたサロゲートペアの前半
+    bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     bool inSizeMove = false;     // 窓をドラッグで動かす・大きさを変えている最中
     UINT dpi = USER_DEFAULT_SCREEN_DPI;   // 窓のある画面の DPI(96 = 拡大率 100%)
@@ -303,6 +304,19 @@ void RefreshHdr(HWND hwnd) {
     if(g.renderer.HdrActive()) swprintf(title, 64, L"AHRT  \u00b7  HDR %.0f nit", g.renderer.HdrPeakNits());
     else swprintf(title, 64, L"AHRT");
     SetWindowTextW(hwnd, title);
+}
+
+// ミニマップのクリックとドラッグ: 指した行が画面の真ん中に来るよう、さかのぼる位置を動かす。
+// ドラッグ中は、いまの画面まで戻り切らない(戻るとミニマップが消えて、ドラッグが続けられない)。
+// ミニマップの上でなければ false(dragging なら、上下にはみ出していても端の行にする)
+bool MinimapDrag(HWND, int x, int y, bool dragging) {
+    int line;
+    if(!g.renderer.MinimapLineAt(x, y, dragging, line)) return false;
+    TerminalScreen& screen = g.app.screen;
+    int top = line - screen.Rows() / 2;
+    int offset = std::clamp(screen.HistorySize() - top, 1, screen.HistorySize());
+    g.app.ScrollViewBy(offset - screen.ViewOffset());
+    return true;
 }
 
 // Ctrl+Shift+F5: settings.ini を読み直して、すぐ反映する([tuning] の値を試しながら変えるため)。
@@ -735,6 +749,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     // マウス: ドラッグで範囲選択、ダブルクリックで語を選択、Shift+クリックで選択を伸ばす。
     // ボタンを離したときにコピーする。中クリックで貼り付け、右クリックでメニュー(mintty の既定と同じ)
     case WM_LBUTTONDOWN: {
+        if(MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), false)) {   // ミニマップ: その場所へ飛ぶ
+            SetCapture(hwnd);
+            g.minimapDragging = true;
+            g.renderer.SetMinimapDragging(true);
+            return 0;
+        }
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         bool hadSelection = app.selection.active;
@@ -751,6 +771,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_LBUTTONDBLCLK: {
+        if(MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), false)) {
+            SetCapture(hwnd);
+            g.minimapDragging = true;
+            g.renderer.SetMinimapDragging(true);
+            return 0;
+        }
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         SelectWordAt(app.screen, col, row, app.selection);
@@ -760,6 +786,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_MOUSEMOVE:
+        if(g.minimapDragging && (wParam & MK_LBUTTON)) {
+            MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), true);
+            return 0;
+        }
         if(app.selection.dragging && (wParam & MK_LBUTTON)) {
             int col, row;
             app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
@@ -773,6 +803,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_LBUTTONUP:
         if(GetCapture() == hwnd) ReleaseCapture();
+        if(g.minimapDragging) {
+            g.minimapDragging = false;
+            g.renderer.SetMinimapDragging(false);
+            app.NeedsDraw();
+            return 0;
+        }
         app.selection.dragging = false;
         if(g.selecting && app.selection.active) CopySelectionToClipboard(hwnd);   // 選択は残す
         g.selecting = false;

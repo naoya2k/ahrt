@@ -166,7 +166,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu)
-- 10,000 lines of scrollback
+- 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
 
 Not there yet: combining characters, mouse click reporting.
 See the [Japanese README](README.ja.md) for the full list and the design notes.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "renderer.h"
+#include <array>
 #include "../emoji.h"
 #include "../unicode.h"
 #include <d3dcompiler.h>
@@ -713,6 +714,8 @@ bool Renderer::CreateSizeDependent() {
 void Renderer::ReleaseSizeDependent() {
     if(dc_) dc_->SetTarget(nullptr);
     SafeRelease(backBitmap_);
+    SafeRelease(minimapGlowBitmap_);
+    SafeRelease(minimapBitmap_);
     SafeRelease(sceneBitmap_);
     SafeRelease(darkBitmap_);
     SafeRelease(boldBitmap_);
@@ -1295,6 +1298,7 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
 
     DrawScene(screen, visual, selection);
     DrawDark();
+    DrawMinimapGlow();
 
     LARGE_INTEGER beforeEnd;
     QueryPerformanceCounter(&beforeEnd);
@@ -1386,6 +1390,216 @@ void Renderer::DrawTextLight(const GlyphShape& shape, float x, float y, D2D1_COL
         if(std::max({rest.r, rest.g, rest.b}) <= 1e-4f) break;
     }
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+}
+
+// ミニマップ: スクロールバッファと画面の全部の行を、1 セル = 横 minimap.columnPx px の色の点にして、右端に縦に並べる。
+// 色のついた文字(プロンプト、エラー、差分など)は明るく、ふつうの色の文字は暗く沈めて、色で場所が分かるようにする。
+// 背景色のあるセルは背景色、空白は下地のまま。行が多くて 1 px に何行も入るときは、その中から何行か選んで、
+// いちばん目立つ点(色のついた文字を優先)を残す(エラーの赤い行を落とさないように)。
+// 見ている範囲を明るい枠で囲む。描く色は scene と同じ表し方(Col)で FP16 の絵にして、1 枚の絵として描く
+// ミニマップの出入りの進みを、前のフレームからの時間だけ動かす。止まっていた(出切っていた/消え切っていた)ところから
+// 動き始めるフレームは、止まっていた間の時間を数えない
+void Renderer::StepMinimapFade(bool want) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    float dt = (float)((now.QuadPart - minimapLast_.QuadPart) / (double)frequency_.QuadPart);
+    minimapLast_ = now;
+    if(minimapFade_ <= 0.0f || minimapFade_ >= 1.0f) dt = 0.0f;
+    dt = std::min(dt, 0.1f);
+    // 光の帯: 出始めの瞬間は明るく(点灯)、そこから、ふだん(ドラッグ中は明るめ)の明るさへ 0.35 秒ほどで追いかける
+    if(want && minimapFade_ <= 0.0f) minimapBandLevel_ = tune.minimapBandFlash;
+    minimapDt_ = dt;
+    minimapWant_ = want;
+    if(want) minimapFade_ = tune.minimapInSec <= 0.0f ? 1.0f : std::min(1.0f, minimapFade_ + dt / tune.minimapInSec);
+    else minimapFade_ = tune.minimapOutSec <= 0.0f ? 0.0f : std::max(0.0f, minimapFade_ - dt / tune.minimapOutSec);
+    // 止まっていたところから動き始めるときは、次のフレームから時間を数えられるよう、ほんの少し進めておく
+    if(want && minimapFade_ <= 0.0f) minimapFade_ = 1e-4f;
+    if(!want && minimapFade_ >= 1.0f) minimapFade_ = 1.0f - 1e-4f;
+}
+
+// active: さかのぼって見ている(クリック・ドラッグを受ける)。false なら消えていくところ
+void Renderer::DrawMinimap(const TerminalScreen& screen, bool active) {
+    const int cols = screen.Columns();
+    const int total = screen.HistorySize() + screen.Rows();
+    if(cols <= 0 || total <= 0) return;
+    const float s = cell_.Scale();
+    const int colPx = std::max(1, (int)std::lround(tune.minimapColumnPx * s));
+    const float margin = std::round(6.0f * s);
+    const int w = cols * colPx;
+    const int maxH = std::max(1, (int)(height_ - margin * 2));
+    const int linePx = std::max(1, std::min((int)std::lround(tune.minimapLinePx * s), maxH / total));
+    const int h = total * linePx <= maxH ? total * linePx : maxH;   // 行が多ければ、窓の高さに縮める
+    if(w <= 0 || h <= 0 || w > width_ / 2) return;
+
+    // 色(scene と同じ表し方の FP16)。同じ色は何度も出るので覚えておく
+    std::unordered_map<uint32_t, std::array<uint16_t, 4>> colors;
+    auto half = [&](Color c, float mixWithBg) -> const std::array<uint16_t, 4>& {
+        uint32_t key = (uint32_t)c ^ ((uint32_t)(mixWithBg * 255) << 24);
+        auto it = colors.find(key);
+        if(it != colors.end()) return it->second;
+        D2D1_COLOR_F f = Col(c), b = Col(kDefaultBg);
+        std::array<uint16_t, 4> v{FloatToHalf(b.r + (f.r - b.r) * mixWithBg), FloatToHalf(b.g + (f.g - b.g) * mixWithBg),
+                                  FloatToHalf(b.b + (f.b - b.b) * mixWithBg), FloatToHalf(1.0f)};
+        return colors.emplace(key, v).first->second;
+    };
+    // セルの点の色と、目立ち具合(空白は -1)。色のついた文字 > 背景色 > ふつうの色の文字。
+    // 「色のついた」は鮮やかさで決める(ConPTY は既定の色の文字も白や灰色として送ってくるので、既定の色かでは分からない)
+    auto vivid = [](Color c) {
+        int hi = std::max({(int)RedOf(c), (int)GreenOf(c), (int)BlueOf(c)});
+        int lo = std::min({(int)RedOf(c), (int)GreenOf(c), (int)BlueOf(c)});
+        return hi - lo >= 48;
+    };
+    auto cellColor = [&](const TerminalCell& cell, Color& out, float& mix) -> int {
+        bool ink = cell.id != 0 || (cell.ch != U' ' && cell.ch != 0 && cell.width != 0);
+        int light = 0;
+        if(ink && vivid(cell.fg)) { out = cell.fg; mix = 1.0f; light = 3000; }
+        else if(cell.bg != kDefaultBg) { out = cell.bg; mix = 0.8f; light = 2000; }
+        else if(ink) { out = cell.fg; mix = 0.15f; light = 1000; }
+        else return -1;
+        return light + RedOf(out) * 2 + GreenOf(out) * 3 + BlueOf(out);
+    };
+    const std::array<uint16_t, 4> clear{0, 0, 0, 0};
+    minimapPixels_.assign((size_t)w * h * 4, 0);
+    // 光の層へ足す点(色のついた文字だけ。光の強さ minimap.glow)
+    const bool glow = tune.minimapGlow > 0.0f;
+    std::unordered_map<uint32_t, std::array<uint16_t, 4>> glowColors;
+    auto glowHalf = [&](Color c) -> const std::array<uint16_t, 4>& {
+        auto it = glowColors.find(c);
+        if(it != glowColors.end()) return it->second;
+        D2D1_COLOR_F f = Col(c, tune.minimapGlow);
+        std::array<uint16_t, 4> v{FloatToHalf(f.r), FloatToHalf(f.g), FloatToHalf(f.b), FloatToHalf(0.0f)};
+        return glowColors.emplace(c, v).first->second;
+    };
+    if(glow) minimapGlowPixels_.assign((size_t)w * h * 4, 0);
+    bool anyGlow = false;
+    for(int py = 0; py < h; py += (total * linePx <= maxH ? linePx : 1)) {
+        // この点の行が受け持つ行の範囲 [a, b)
+        int a, b;
+        if(total * linePx <= maxH) { a = py / linePx; b = a + 1; }
+        else { a = (int)((long long)py * total / h); b = std::max(a + 1, (int)((long long)(py + 1) * total / h)); }
+        const int samples = std::min(b - a, 4);
+        for(int x = 0; x < cols; ++x) {
+            int best = -1;
+            Color color = kDefaultBg;
+            float mix = 1.0f;
+            for(int k = 0; k < samples; ++k) {
+                int line = a + (int)((long long)(b - a) * k / samples);
+                const TerminalCell& cell = screen.LineCell(line, x);
+                Color c;
+                float m = 1.0f;
+                int score = cellColor(cell, c, m);
+                if(score > best) { best = score; color = c; mix = m; }
+            }
+            const std::array<uint16_t, 4>& v = best < 0 ? clear : half(color, mix);
+            const bool lit = glow && best >= 3000;   // 色のついた文字
+            const std::array<uint16_t, 4>* gv = lit ? &glowHalf(color) : nullptr;
+            anyGlow |= lit;
+            const int rows = total * linePx <= maxH ? linePx : 1;
+            for(int dy = 0; dy < rows && py + dy < h; ++dy) {
+                // 行の間に隙間を作る(3 px 以上の行は、下の 1 px を空ける)
+                if(rows >= 3 && dy == rows - 1) continue;
+                for(int dx = 0; dx < colPx; ++dx) {
+                    size_t at = (((size_t)(py + dy) * w) + x * colPx + dx) * 4;
+                    std::copy(v.begin(), v.end(), &minimapPixels_[at]);
+                    if(gv) std::copy(gv->begin(), gv->end(), &minimapGlowPixels_[at]);
+                }
+            }
+        }
+    }
+    if(!minimapBitmap_ || minimapW_ != w || minimapH_ != h) {
+        SafeRelease(minimapBitmap_);
+        D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        if(FAILED(dc_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, props, &minimapBitmap_))) {
+            minimapBitmap_ = nullptr;
+            return;
+        }
+        minimapW_ = w;
+        minimapH_ = h;
+    }
+    minimapBitmap_->CopyFromMemory(nullptr, minimapPixels_.data(), w * 8);
+    minimapGlowAny_ = false;
+    if(anyGlow) {
+        if(!minimapGlowBitmap_ || minimapGlowBitmap_->GetPixelSize().width != (UINT32)w ||
+           minimapGlowBitmap_->GetPixelSize().height != (UINT32)h) {
+            SafeRelease(minimapGlowBitmap_);
+            D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+            if(FAILED(dc_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, props, &minimapGlowBitmap_)))
+                minimapGlowBitmap_ = nullptr;
+        }
+        if(minimapGlowBitmap_) {
+            minimapGlowBitmap_->CopyFromMemory(nullptr, minimapGlowPixels_.data(), w * 8);
+            minimapGlowAny_ = true;
+        }
+    }
+
+    // 出入り: なめらかに(smoothstep)濃くなりながら、右から少し滑ってくる
+    const float f = minimapFade_;
+    const float ease = f * f * (3.0f - 2.0f * f);
+    const float slide = std::round((1.0f - ease) * 18.0f * s);
+    const float x0 = width_ - w - margin + slide, y0 = margin;
+    const float pad = std::round(4.0f * s);
+    minimapShown_ = active;
+    minimapRect_ = D2D1::RectF(x0 - pad, y0, x0 + w + pad, y0 + h);
+    minimapTotal_ = total;
+    // 下地: 暗い半透明の板
+    brush_->SetColor(Col(Rgb(8, 10, 16)));
+    brush_->SetOpacity(tune.minimapOpacity * ease);
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0 - pad, y0 - pad, x0 + w + pad, y0 + h + pad), pad, pad),
+                              brush_);
+    brush_->SetOpacity(1.0f);
+    dc_->DrawBitmap(minimapBitmap_, D2D1::RectF(x0, y0, x0 + w, y0 + h), ease,
+                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    // 見ている範囲: 薄い下地だけここで描き、光の帯は光の層へ(DrawMinimapGlow。ブルームで柔らかくにじむ)
+    const float lineH = (float)h / total;
+    const float top = y0 + lineH * (screen.HistorySize() - screen.ViewOffset());
+    const float bottom = top + std::max(4.0f, lineH * screen.Rows());
+    brush_->SetColor(Col(Rgb(150, 170, 220), 0.6f));
+    brush_->SetOpacity(0.03f * ease);
+    dc_->FillRectangle(D2D1::RectF(x0 - pad, top, x0 + w + pad, bottom), brush_);
+    brush_->SetOpacity(1.0f);
+    // 帯の明るさを、ふだん(ドラッグ中は明るめ)へ追いかける
+    const float target = MinimapBandTarget();
+    minimapBandLevel_ += (target - minimapBandLevel_) * (1.0f - std::exp(-minimapDt_ / 0.35f));
+    if(std::fabs(target - minimapBandLevel_) < 0.005f) minimapBandLevel_ = target;
+    minimapGlowPending_ = true;
+    minimapGlowRect_ = D2D1::RectF(x0, y0, x0 + w, y0 + h);
+    minimapBandRect_ = D2D1::RectF(x0 - pad, top, x0 + w + pad, bottom);
+    minimapEase_ = ease;
+}
+
+// ミニマップの光(色のついた文字の点と、見ている範囲の光の帯)を、太字の光と同じ層へ足す。
+// この層は露出を測った後で HDR の絵に足され、ブルームでにじむ(明るくしても、画面全体が暗くならない)
+void Renderer::DrawMinimapGlow() {
+    if(!minimapGlowPending_) return;
+    minimapGlowPending_ = false;
+    const float band = minimapBandLevel_ * minimapEase_;
+    if(!minimapGlowAny_ && band <= 0.0f) return;
+    if(!EnsureLayer(boldScene_, boldBitmap_, nullptr)) return;
+    dc_->SetTarget(boldBitmap_);
+    dc_->BeginDraw();
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    if(!hasBold_) dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+    if(minimapGlowAny_)
+        dc_->DrawBitmap(minimapGlowBitmap_, minimapGlowRect_, minimapEase_, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    if(band > 0.0f) {
+        // 帯: 上下の縁を明るい線に、中は薄く光らせる。縁がブルームでにじんで、柔らかい光の帯に見える
+        const float s = cell_.Scale();
+        const float edge = std::max(1.0f, std::round(1.0f * s));
+        const D2D1_RECT_F& b = minimapBandRect_;
+        brush_->SetOpacity(1.0f);
+        brush_->SetColor(Col(Rgb(150, 170, 220), band * 0.015f));
+        dc_->FillRectangle(b, brush_);
+        brush_->SetColor(Col(Rgb(150, 170, 220), band));
+        dc_->FillRectangle(D2D1::RectF(b.left, b.top, b.right, b.top + edge), brush_);
+        dc_->FillRectangle(D2D1::RectF(b.left, b.bottom - edge, b.right, b.bottom), brush_);
+    }
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    dc_->EndDraw();
+    dc_->SetTarget(nullptr);
+    hasBold_ = true;
 }
 
 // 太字の闇の絵と光の絵を描く(DrawScene が並べた文字)。無いフレームは何もしない
@@ -1759,8 +1973,13 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
-    // スクロールバッファをさかのぼって見ている間は、右端に細いつまみで、全体の中の見ている位置を出す
-    if(screen.ViewOffset() > 0) {
+    // スクロールバッファをさかのぼって見ている間は、右端にミニマップ(全体の縮小)か、細いつまみで、全体の中の見ている位置を出す
+    // ミニマップは、さかのぼり始めるとふわっと出てきて、いまの画面に戻ると消えていく
+    minimapShown_ = false;
+    const bool wantMinimap = screen.ViewOffset() > 0 && tune.minimapEnable >= 0.5f;
+    StepMinimapFade(wantMinimap);
+    if(tune.minimapEnable >= 0.5f) { if(minimapFade_ > 0.0f) DrawMinimap(screen, wantMinimap); }
+    else if(screen.ViewOffset() > 0) {
         float total = (float)(screen.HistorySize() + screen.Rows());
         float h = (float)height_;
         float top = h * (screen.HistorySize() - screen.ViewOffset()) / total;

@@ -445,6 +445,9 @@ public:
 
     // スクロールバッファ: 主画面の(全体の)スクロールで上から押し出された行。代替画面には無い
     int HistorySize() const { return (int)history_.size(); }
+    // スクロールバッファと画面を通した行(0 = いちばん古いスクロールバッファの行。HistorySize() からが画面の行)のセル。
+    // ミニマップのように、見えていない行も読むとき用
+    const TerminalCell& LineCell(int line, int x) const { return CellAt(x, line - HistorySize() + viewOffset_); }
     // さかのぼって見ている行数(0 = いまの画面を見ている)
     int ViewOffset() const { return viewOffset_; }
     // さかのぼって見る位置を lines 行動かす(正 = 過去へ)。動いたら、表示側が行を滑らせるよう

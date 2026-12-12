@@ -68,6 +68,17 @@ struct Tuning {
     float imeOverlapTintR, imeOverlapTintG, imeOverlapTintB;   // その色(光の量にかける)
     float imeIdleStop;          // 変換中の文字列が変わらないまま、走る光と明滅を止めるまで(秒)
     float imePulsePeriod;       // 変換中の文節の下線の明滅の周期(秒)
+    // ---- ミニマップ ----
+    float minimapEnable;        // 1: スクロールバッファをさかのぼって見ている間、右端に全体の縮小を出す。0: 細いつまみだけ
+    float minimapColumnPx;      // 1 桁の幅(px。既定のセルの大きさのとき)
+    float minimapLinePx;        // 1 行の高さの上限(px。行が少ないときにこの高さまで広げる)
+    float minimapOpacity;       // 下地の濃さ
+    float minimapInSec;         // さかのぼり始めたとき、ふわっと出てくるまでの秒数
+    float minimapOutSec;        // いまの画面に戻ったとき、消えるまでの秒数
+    float minimapGlow;          // 色のついた文字の点に足す光(ブルームでにじむ。露出の測りには入れない)
+    float minimapBand;          // 見ている範囲の光の帯の明るさ(ふだん)
+    float minimapBandDrag;      // 同じく、ドラッグしている間
+    float minimapBandFlash;     // 同じく、出てきた瞬間(ここから、ふだんの明るさへ落ち着く)
     // ---- HDR ----
     float hdrEnable;            // 1: Windows の HDR が入っている画面では HDR で出す。0: いつも SDR で出す
     float hdrMaxNits;           // HDR で出すときの、いちばん明るい光の上限(nit)。画面の最大の明るさの方が低ければ、そちら
@@ -165,6 +176,17 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"ime.overlapTintB", &T::imeOverlapTintB, 1, 1, 0, 1, "", 1},
         {"ime.idleStopMs", &T::imeIdleStop, 10000, 10000, 100, 3600000, "ms", kMsToSeconds},
         {"ime.pulsePeriodMs", &T::imePulsePeriod, 1200, 1200, 100, 10000, "ms", kMsToSeconds},
+        // ミニマップ
+        {"minimap.enable", &T::minimapEnable, 1, 1, 0, 1, "", 1},
+        {"minimap.columnPx", &T::minimapColumnPx, 1, 1, 0.25f, 4, "px", 1},
+        {"minimap.linePx", &T::minimapLinePx, 3, 3, 1, 8, "px", 1},
+        {"minimap.opacity", &T::minimapOpacity, 0.85f, 0.85f, 0, 1, "", 1},
+        {"minimap.inSec", &T::minimapInSec, 0.22f, 0.22f, 0, 2, "s", 1},
+        {"minimap.outSec", &T::minimapOutSec, 0.35f, 0.35f, 0, 2, "s", 1},
+        {"minimap.glow", &T::minimapGlow, 2.5f, 2.5f, 0, 16, "", 1},
+        {"minimap.band", &T::minimapBand, 1.5f, 1.5f, 0, 8, "", 1},
+        {"minimap.bandDrag", &T::minimapBandDrag, 3, 3, 0, 16, "", 1},
+        {"minimap.bandFlash", &T::minimapBandFlash, 6, 6, 0, 16, "", 1},
         // HDR
         {"hdr.enable", &T::hdrEnable, 1, 1, 0, 1, "", 1},
         {"hdr.maxNits", &T::hdrMaxNits, 1000, 1000, 80, 10000, "nit", 1},

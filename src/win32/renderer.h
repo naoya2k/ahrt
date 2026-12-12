@@ -23,6 +23,7 @@
 //   * 座標は px(Direct2D の DPI を 96 に固定し、DIP = px にしている)。
 #pragma once
 #include "win32.h"
+#include <algorithm>
 #include "../display.h"
 #include <d2d1.h>
 #include <d2d1_1.h>
@@ -88,7 +89,9 @@ public:
     float BrightnessAroundCursor() const { return measuredAround_; }
     // 露出が動いている(または、測りの読み出しが追いつくのを待っている)間は描き続ける
     bool ExposureAdapting() const override {
-        return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0 || badgeT_ >= 0.0f;
+        return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0 || badgeT_ >= 0.0f ||
+               (minimapWant_ ? minimapFade_ < 1.0f : minimapFade_ > 0.0f) ||   // ミニマップが出入りしている
+               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f);   // 帯が落ち着いていない
     }
     // 画面の中身が変わるフレームを描く前に呼ぶ。測りは数フレーム遅れて読めるので、そのぶん描き続けさせる
     void ExpectChange() override { settleFrames_ = kReadbackCount + 1; }
@@ -125,6 +128,18 @@ public:
     // 窓を別の画面へ動かしたとき・画面の設定が変わったときに呼ぶ(描くときにも、画面の構成が変わっていれば呼ぶ)
     bool RefreshHdr();
     bool HdrActive() const { return hdr_; }
+    // ミニマップをドラッグしているか(光の帯を明るくする)
+    void SetMinimapDragging(bool dragging) { minimapDragging_ = dragging; }
+    // 窓の中の点 (x, y) が、直前のフレームで描いたミニマップの上なら、そこに当たる行(LineCell の数え方)を返す。
+    // clampY なら、上下にはみ出していても端の行にする(ドラッグ中)
+    bool MinimapLineAt(int x, int y, bool clampY, int& line) const {
+        if(!minimapShown_) return false;
+        if(x < minimapRect_.left || x > minimapRect_.right) { if(!clampY) return false; }
+        if(!clampY && (y < minimapRect_.top || y > minimapRect_.bottom)) return false;
+        float t = (y - minimapRect_.top) / std::max(1.0f, minimapRect_.bottom - minimapRect_.top);
+        line = std::clamp((int)(t * minimapTotal_), 0, std::max(0, minimapTotal_ - 1));
+        return true;
+    }
     // HDR か SDR かの札を、窓の右上に数秒出す(起動したとき・設定を読み直したとき。切り替わったときは RefreshHdr が出す)
     void ShowHdrBadge() { badgeT_ = 0.0f; QueryPerformanceCounter(&badgeLast_); }
     float HdrWhiteNits() const { return hdrWhite_ * 80.0f; }   // ふつうの白の明るさ(nit)
@@ -219,6 +234,31 @@ private:
     const GlyphShape& Shape(char32_t ch, int cells, int style = 0);
     // 下線(セルごとに、同じ形・同じ色の続きをまとめて引く)
     void DrawUnderlines(const TerminalScreen& screen);
+    // スクロールバッファをさかのぼって見ている間、右端に出す全体の縮小(ミニマップ)と、見ている範囲の枠
+    void DrawMinimap(const TerminalScreen& screen, bool active);
+    std::vector<uint16_t> minimapPixels_;   // FP16 の RGBA(描く色の表し方: 光の量か、ガンマのかかった値か)
+    ID2D1Bitmap1* minimapBitmap_ = nullptr;
+    int minimapW_ = 0, minimapH_ = 0;
+    bool minimapShown_ = false;        // 直前のフレームで描いたか(クリック・ドラッグの当たり判定用)
+    D2D1_RECT_F minimapRect_{};        // その範囲(板の左右と、点の絵の上下)
+    int minimapTotal_ = 0;             // そのときの全部の行数
+    bool minimapWant_ = false;         // 出しているべきか(さかのぼって見ている)
+    float minimapFade_ = 0.0f;         // 出入りの進み(0: 消えている 1: 出ている)
+    LARGE_INTEGER minimapLast_{};      // 進みを最後に動かした時刻
+    void StepMinimapFade(bool want);
+    void DrawMinimapGlow();
+    float MinimapBandTarget() const { return minimapDragging_ ? tune.minimapBandDrag : tune.minimapBand; }
+    bool minimapDragging_ = false;
+    float minimapBandLevel_ = 0.0f;     // 光の帯のいまの明るさ(出てきた瞬間は明るく、ふだんの明るさへ追いかける)
+    float minimapDt_ = 0.0f;            // 直前のフレームからの秒数
+    // 光の層(太字の光と同じ層。ブルームでにじみ、露出の測りには入らない)へ描くもの
+    std::vector<uint16_t> minimapGlowPixels_;
+    ID2D1Bitmap1* minimapGlowBitmap_ = nullptr;
+    bool minimapGlowPending_ = false;
+    bool minimapGlowAny_ = false;       // 光る点が 1 つでもあるか
+    D2D1_RECT_F minimapGlowRect_{};     // 点の絵を描く所
+    D2D1_RECT_F minimapBandRect_{};     // 光の帯
+    float minimapEase_ = 0.0f;
     float underlineTop_ = 0;        // セルの上端から下線の上端まで(px)
     float underlineThickness_ = 1;  // 下線の太さ(px)
     static FontKind KindOf(char32_t ch, int cells);
