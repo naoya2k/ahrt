@@ -58,7 +58,7 @@ Windows の HDR が入っている画面では、AHRT は本物の HDR で表示
 </tr>
 </table>
 
-真ん中は Ultra HDR JPEG です。HDR の画面の Chrome や Edge で開くと、太字がページの白より明るく光ります(それ以外では SDR と同じように見えます)。右の地図は、画素ごとの明るさです。灰色が SDR の白(ここでは 160 nit)以下で、橙・赤・紫が白より明るい所です。この 591 nit の表示機では、ふつうの文字は 160 nit のまま、太字は 506 nit まで光っています。どれも、[`tools/hdr-demo.sh`](tools/hdr-demo.sh) の画面を撮ったものです。「SDR コンテンツの明るさ」を低めにすると、白より上の余裕が大きくなって、違いが分かりやすくなります。
+真ん中は Ultra HDR JPEG です。HDR の画面の Chrome や Edge で開くと、太字がページの白より明るく光ります(それ以外では SDR と同じように見えます)。右の地図は、画素ごとの明るさです。灰色が SDR の白(ここでは 160 nit)以下で、橙・赤・紫が白より明るい所です。この 591 nit の表示機では、ふつうの文字は 160 nit のまま、太字は 506 nit まで光っています。どれも、[`tools/hdr-demo.sh`](tools/hdr-demo.sh) を出して **Ctrl+Shift+F12** で保存したそのままです。「SDR コンテンツの明るさ」を低めにすると、白より上の余裕が大きくなって、違いが分かりやすくなります。
 
 ### 日本語入力
 
@@ -89,7 +89,9 @@ make clean    # 作ったもの(bin/)を消す
 
 - 起動するシェルの既定は、`C:\cygwin64\bin\bash.exe` があれば `C:\cygwin64\bin\bash.exe --login -i`、無ければ `powershell.exe -NoLogo` です(設定に保存したシェルが無いとき、起動のたびに確かめる)。設定画面の「起動するシェル」で変えられます(一覧に Cygwin bash、`pwsh.exe`、`powershell.exe`、`cmd.exe`、`wsl.exe` があり、自由に書くこともできる。次に起動したときから使う)。起動時の引数でも指定できます(`bin/ahrt.exe powershell.exe -NoLogo`。設定より優先し、保存はしない)。先頭に `--defaults` を付けると(`bin/ahrt.exe --defaults`、`bin/ahrt.exe --defaults wsl.exe ~`)、設定ファイルを読みも書きもせず、既定の設定で起動します(見た目を見比べたり、スクリーンショットを撮ったりするとき用)。`--settings <ファイル>` を付けると(`bin/ahrt.exe --settings try.ini`)、`%APPDATA%\ahrt\settings.ini` の代わりにそのファイルを読み書きします(無ければ既定の設定で始め、保存したときに作る)。ふだんの設定を変えずに設定の案を試すとき用です。効果の細かい値(花火の火花の形や光り方、光のにじみ、レンズフレアなど)は、設定画面には出さず、settings.ini の `[tuning]` の節に書いて変えられます([doc/TUNING.md](doc/TUNING.md) に一覧)。**Ctrl+Shift+F5** で settings.ini を読み直し、すぐに反映します。
 
-Windows の HDR が入っている画面(Win+Alt+B などで入り切り)では、自動で HDR で表示します。ふつうの文字は「SDR コンテンツの明るさ」のまま、ベルの玉や花火、太字の光などは画面の白より本当に明るく光ります。起動したとき・切り替わったとき・設定を読み直したときに、窓の右上に「HDR 591 nit」のような札が数秒出ます(HDR では、字が白から上限の明るさへ灯ります)。HDR で出している間は、タイトルにも出ます。上限の明るさなどは `[tuning]` の `hdr.*` で変えられます。実行ファイルは PATH からも探し、作業フォルダは `%USERPROFILE%` です。設定のシェルが起動できなかったときは、知らせたうえで次回から既定に戻します。
+Windows の HDR が入っている画面(Win+Alt+B などで入り切り)では、自動で HDR で表示します。ふつうの文字は「SDR コンテンツの明るさ」のまま、ベルの玉や花火、太字の光などは画面の白より本当に明るく光ります。起動したとき・切り替わったとき・設定を読み直したときに、窓の右上に「HDR 591 nit」のような札が数秒出ます(HDR では、字が白から上限の明るさへ灯ります)。HDR で出している間は、タイトルにも出ます。上限の明るさなどは `[tuning]` の `hdr.*` で変えられます。
+
+**Ctrl+Shift+F12** で、窓の絵をそのまま保存します(既定はピクチャ\AHRT。起動時の `--capture-dir <フォルダ>` で変えられる)。HDR で出しているときは、HDR のまま保存します: `.jxr`(HDR の元の値)、`-ultrahdr.jpg`(Ultra HDR JPEG。Chrome や Edge など HDR に対応した表示では HDR で、ほかではふつうの JPEG として見えるので、HDR に詳しくない人に渡したり README に貼ったりできる)、`-white.png`(SDR の白を白にしたふつうのスクリーンショット)、`-peak.png`(表示機の最大の明るさを白にした絵)、`-nits.png`(白より明るい所を黄→赤→紫で示す明るさの地図)、`.txt`(最大の明るさなどの数字)。SDR のときは `.png` だけです。おまけの `jxr2uhdr.exe`(配布の zip に同梱)は、Xbox Game Bar(Win+Alt+PrtScn)などの HDR の `.jxr` を Ultra HDR JPEG に直します: `jxr2uhdr 入力.jxr [出力.jpg] [--white <SDR の白の nit>] [--crop x,y,幅,高さ]`。`--crop` で一部を切り抜け、出力の名前を `.jxr` にすると HDR のまま切り抜いた `.jxr` を書きます。実行ファイルは PATH からも探し、作業フォルダは `%USERPROFILE%` です。設定のシェルが起動できなかったときは、知らせたうえで次回から既定に戻します。
 - PowerShell も動きます。ConPTY はどのシェルの出力も同じ形のシーケンスに直して送ってくるので、bash と同じ解釈で描けます(Windows PowerShell 5.1 で、色付けされた入力行、色の出力、折り返し、日本語、行の編集を確かめた)。ConPTY が送ってくる `CSI ? 9001 h`(キー入力を Win32 の形で送ってほしいという要求)と `CSI ? 1004 h`(フォーカスの通知)は無視し、キーはふつうの VT の形で送ります。
 - 必要環境は Windows 10 1809 以降(ConPTY)です。
 - Cygwin bashなど、他のプロセスから起動しても動作します。
@@ -353,6 +355,7 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 | `conpty.h` | `PseudoConsole`(`Pty` の実装): ConPTYとbashの起動・入出力・終了待ち |
 | `settings_store.cpp` | 設定の保存・読み込み(`%APPDATA%\ahrt\settings.ini`)と既定のシェル |
 | `settings_dialog.h` / `settings_dialog.cpp` | 設定画面(モードレス。リソースを使わずコントロールをコードで並べる) |
+| `capture.h` / `capture.cpp` | 窓の絵の保存(Ctrl+Shift+F12): JPEG XR、Ultra HDR JPEG、確かめ用の PNG と数字 |
 | `ahrt.rc` / `ahrt.manifest` / `ahrt.ico` | アイコン、マニフェスト(設定画面のコントロールを今の見た目にする)、バージョン情報の埋め込み |
 
 **`tests/`**
@@ -361,6 +364,14 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 |---|---|
 | `screen_test.cpp` | 論理テスト(`make test` で実行) |
 | `replay.cpp` | 記録の再生(`make replay` でビルド) |
+| `hdrprobe.cpp` | 画面や .jxr の明るさを nit で測る(`make hdrprobe` でビルド) |
+
+**`tools/`**
+
+| ファイル | 役割 |
+|---|---|
+| `jxr2uhdr.cpp` | HDR の .jxr を Ultra HDR JPEG に直す・切り抜く(`make jxr2uhdr` でビルド。配布の zip に入る) |
+| `hdr-demo.sh` | ふつうの文字・白い太字・色のついた太字を並べて出す(HDR の見え方の確かめ・スクリーンショット用) |
 
 **`doc/`**
 

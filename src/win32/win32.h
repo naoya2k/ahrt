@@ -8,4 +8,6 @@
 
 // ConPTY の読み取りスレッドからウィンドウへの通知
 constexpr UINT WM_TERMINAL_DATA = WM_APP + 1;   // lParam: OutputPacket*
+constexpr UINT WM_AHRT_CAPTURE = WM_APP + 3;    // 窓の絵を保存する(Ctrl+Shift+F12 と同じ。テストのスクリプトから送る)
+constexpr UINT WM_AHRT_CAPTURED = WM_APP + 4;   // 保存し終えた(wParam: 1 なら書けた)
 constexpr UINT WM_TERMINAL_EXIT = WM_APP + 2;   // 子プロセス(bash)が終了した

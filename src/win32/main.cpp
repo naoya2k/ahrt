@@ -9,6 +9,7 @@
 #include "../unicode.h"
 #include "conpty.h"
 #include "renderer.h"
+#include "capture.h"
 #include "settings_dialog.h"
 #include "lang.h"
 
@@ -23,6 +24,7 @@ struct Win32State {
     Renderer renderer;
     std::wstring shellOverride;  // 起動時の引数で指定したシェル(空なら設定のシェル)
     wchar_t highSurrogate = 0;   // WM_CHAR で届いたサロゲートペアの前半
+    std::wstring captureDir;     // Ctrl+Shift+F12 の保存先(空ならピクチャ\AHRT。起動時の --capture-dir)
     bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     bool inSizeMove = false;     // 窓をドラッグで動かす・大きさを変えている最中
@@ -569,6 +571,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
+    // 窓の絵の保存: 次に描くフレームを保存させ、終わったら場所を札で知らせる
+    case WM_AHRT_CAPTURE:
+        g.renderer.RequestCapture(DefaultCaptureBase(g.captureDir));
+        app.NeedsDraw();
+        return 0;
+    case WM_AHRT_CAPTURED: {
+        std::wstring text = wParam ? Tr(L"保存しました: ", L"Saved: ") : Tr(L"保存できませんでした: ", L"Could not save: ");
+        ShowValueTip(hwnd, (text + g.renderer.CaptureSummary()).c_str());
+        return 0;
+    }
+
     case WM_TERMINAL_EXIT:
         DestroyWindow(hwnd);
         return 0;
@@ -697,6 +710,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         if(wParam == VK_INSERT && controlDown && !shiftDown) {   // Ctrl+Insert: コピー
             CopySelectionToClipboard(hwnd);
+            return 0;
+        }
+        if(wParam == VK_F12 && controlDown && shiftDown) {   // Ctrl+Shift+F12: 窓の絵を保存する
+            PostMessageW(hwnd, WM_AHRT_CAPTURE, 0, 0);
             return 0;
         }
         if(wParam == VK_F5 && controlDown && shiftDown) {   // Ctrl+Shift+F5: 設定を読み直す
@@ -896,6 +913,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     //   --defaults          設定ファイルを読み書きせず、既定の設定で動かす
     //   --settings <file>   %APPDATA%\ahrt\settings.ini の代わりに、このファイルを読み書きする(無ければ既定の設定で
     //                       始め、保存したときに作る)。見た目を変えずにテストする・設定の案を試すため
+    //   --capture-dir <dir> Ctrl+Shift+F12 で窓の絵を保存するフォルダ(既定はピクチャ\AHRT)
     if(commandLine) {
         std::wstring args = commandLine;
         size_t first = args.find_first_not_of(L" \t");
@@ -907,12 +925,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             first = args.find_first_not_of(L" \t", first + n);
             return true;
         };
+        int pathTarget = 0;   // 0: --settings 1: --capture-dir
         for(bool more = true; more;) {
             more = false;
+            pathTarget = 0;
             if(take(L"--defaults")) {
                 AppSettings::useFile = false;
                 more = true;
-            } else if(take(L"--settings") && first != std::wstring::npos) {
+            } else if((take(L"--settings") || (pathTarget = 1, take(L"--capture-dir"))) && first != std::wstring::npos) {
                 // パスは "..." で囲んでもよい
                 size_t end;
                 std::wstring path;
@@ -928,7 +948,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
                 // 設定ファイルの関数は、相対パスを Windows のフォルダから探すので、絶対パスにしておく
                 wchar_t full[MAX_PATH];
                 DWORD n = GetFullPathNameW(path.c_str(), MAX_PATH, full, nullptr);
-                AppSettings::filePath = (n > 0 && n < MAX_PATH) ? full : path;
+                std::wstring abs = (n > 0 && n < MAX_PATH) ? full : path;
+                if(pathTarget == 1) g.captureDir = abs; else AppSettings::filePath = abs;
+                pathTarget = 0;
                 first = args.find_first_not_of(L" \t", end);
                 more = true;
             }

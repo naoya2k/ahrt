@@ -5,6 +5,7 @@
 #   make test     画面の論理テスト(bin/screen_test.exe)をビルドして実行し、中核が windows.h を読んでいないか確かめる
 #   make replay   記録の再生ツール(bin/replay.exe)をビルドする
 #   make hdrprobe 画面の明るさを nit で測るツール(bin/hdrprobe.exe。HDR の確かめ用)をビルドする
+#   make jxr2uhdr HDR の .jxr を Ultra HDR JPEG に直すツール(bin/jxr2uhdr.exe。配布にも入れる)をビルドする
 #   make dist     配布用に、exe とライセンス・著作権表示を bin/dist/ にまとめる
 #   make zip      bin/dist/ を、Release に添付する zip(bin/ahrt-<版>-win-x64.zip)にする
 #   make clean    作ったもの(bin/)を消す
@@ -29,15 +30,16 @@ APP      := $(BIN)/ahrt.exe
 TEST     := $(BIN)/screen_test.exe
 REPLAY   := $(BIN)/replay.exe
 HDRPROBE := $(BIN)/hdrprobe.exe
+JXR2UHDR := $(BIN)/jxr2uhdr.exe
 RES      := $(BIN)/ahrt.res.o
 
-.PHONY: all run test check-core replay hdrprobe dist zip clean
+.PHONY: all run test check-core replay hdrprobe jxr2uhdr dist zip clean
 
 all: $(APP)
 
 # 中核(OS に依らない。src/)と、Windows の層(src/win32/)
 CORE_SRC := $(addprefix $(SRC)/,app.cpp animation.cpp)
-WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settings_store.cpp)
+WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settings_store.cpp capture.cpp)
 APP_SRC  := $(CORE_SRC) $(WIN_SRC)
 
 # アプリは -O2、テストと再生ツールは -O1 なので、.o の置き場所を分ける
@@ -46,6 +48,7 @@ APP_OBJ    := $(APP_SRC:%.cpp=$(OBJ)/app/%.o)
 TEST_OBJ   := $(OBJ)/test/tests/screen_test.o $(CORE_SRC:%.cpp=$(OBJ)/test/%.o)
 REPLAY_OBJ := $(OBJ)/test/tests/replay.o
 HDRPROBE_OBJ := $(OBJ)/test/tests/hdrprobe.o
+JXR2UHDR_OBJ := $(OBJ)/app/tools/jxr2uhdr.o $(OBJ)/app/$(WIN)/capture.o
 
 $(BIN):
 	mkdir -p $@
@@ -59,11 +62,11 @@ $(OBJ)/test/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -O1 -MMD -MP -c $< -o $@
 
--include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d) $(HDRPROBE_OBJ:.o=.d)
+-include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d) $(HDRPROBE_OBJ:.o=.d) $(OBJ)/app/tools/jxr2uhdr.d
 
 $(APP): $(APP_OBJ) $(RES) | $(BIN)
 	$(CXX) $(LDFLAGS) -municode -mwindows $(APP_OBJ) $(RES) \
-	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -lcomctl32 -o $@
+	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -lcomctl32 -lole32 -loleaut32 -lwindowscodecs -lshell32 -luuid -o $@
 
 # アイコンとマニフェスト(設定画面のコントロールを今の見た目にする)とバージョン情報(version.h)
 $(RES): $(WIN)/ahrt.rc $(WIN)/ahrt.manifest $(WIN)/ahrt.ico $(SRC)/version.h | $(BIN)
@@ -96,12 +99,17 @@ $(HDRPROBE): $(HDRPROBE_OBJ) | $(BIN)
 
 hdrprobe: $(HDRPROBE)
 
+$(JXR2UHDR): $(JXR2UHDR_OBJ) | $(BIN)
+	$(CXX) $(LDFLAGS) -municode $(JXR2UHDR_OBJ) -ld3d11 -lole32 -loleaut32 -lwindowscodecs -lshell32 -luuid -o $@
+
+jxr2uhdr: $(JXR2UHDR)
+
 # 配布用: exe と、ライセンス・著作権表示(静的に入れたランタイムのものを含む)をまとめる
 DIST     := $(BIN)/dist
-dist: $(APP)
+dist: $(APP) $(JXR2UHDR)
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/third_party
-	cp $(APP) LICENSE NOTICE $(DIST)/
+	cp $(APP) $(JXR2UHDR) LICENSE NOTICE $(DIST)/
 	cp third_party/README.md third_party/COPYING.* $(DIST)/third_party/
 
 # GitHub の Release に添付する zip: bin/ahrt-<版>-win-x64.zip(中は ahrt-<版>/ のフォルダ1つ)。Cygwin の zip を使う

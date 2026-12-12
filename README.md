@@ -104,7 +104,7 @@ The middle image is an Ultra HDR JPEG: open it in Chrome or Edge on an HDR displ
 up above the page's white (elsewhere it looks like the SDR one). The map on the right shows how far each
 pixel goes. Gray is at or below SDR white (160 nit here), and orange, red and purple go above it. On this
 591-nit display, ordinary text stays at 160 nit and bold text reaches 506 nit.
-These are screenshots of [`tools/hdr-demo.sh`](tools/hdr-demo.sh).
+These come straight from **Ctrl+Shift+F12** with [`tools/hdr-demo.sh`](tools/hdr-demo.sh) on screen.
 The difference is easiest to see with a lower SDR content brightness, which leaves more room above white.
 
 ### HDR without hurting readability
@@ -208,6 +208,8 @@ Fine-grained effect values (spark shape and light, bloom, lens flare and more) a
 **Ctrl+Shift+F5** reloads settings.ini and applies it at once.
 
 On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR automatically. Ordinary text keeps the \"SDR content brightness\", while the bell, sparks, bold light and bloom cores glow brighter than white. At startup, on a switch and on reload, a badge such as \"HDR 591 nit\" shows in the top-right corner for a few seconds (in HDR its letters light up from white to the peak brightness), and the title shows it while HDR is on. The `hdr.*` tuning keys set the peak brightness and more.
+
+**Ctrl+Shift+F12** saves the window as it is shown (to Pictures\AHRT by default; `--capture-dir <folder>` at startup changes it). In HDR it keeps the HDR: `.jxr` (the raw HDR values), `-ultrahdr.jpg` (an Ultra HDR JPEG: HDR in Chrome, Edge and other HDR-aware viewers, an ordinary JPEG elsewhere, so you can share it or put it in a README), `-white.png` (an ordinary screenshot with SDR white as white), `-peak.png` (the display peak as white), `-nits.png` (a brightness map: yellow, red, purple above SDR white) and `.txt` (peak brightness and other numbers). In SDR it saves a `.png`. The bundled `jxr2uhdr.exe` converts any HDR `.jxr` (such as an Xbox Game Bar Win+Alt+PrtScn capture) to an Ultra HDR JPEG: `jxr2uhdr input.jxr [output.jpg] [--white <SDR white nits>] [--crop x,y,w,h]`. `--crop` cuts out a part, and an output name ending in `.jxr` writes a cropped HDR `.jxr` instead.
 
 The executable is statically linked, so it needs no MinGW DLLs.
 

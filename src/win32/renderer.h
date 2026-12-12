@@ -130,6 +130,9 @@ public:
     bool HdrActive() const { return hdr_; }
     // ミニマップをドラッグしているか(光の帯を明るくする)
     void SetMinimapDragging(bool dragging) { minimapDragging_ = dragging; }
+    // 次に描くフレームを保存する(base: 拡張子の前までのパス)。描き終えたら窓へ WM_AHRT_CAPTURED を送る
+    void RequestCapture(const std::wstring& base) { captureBase_ = base; }
+    const std::wstring& CaptureSummary() const { return captureSummary_; }
     // 窓の中の点 (x, y) が、直前のフレームで描いたミニマップの上なら、そこに当たる行(LineCell の数え方)を返す。
     // clampY なら、上下にはみ出していても端の行にする(ドラッグ中)
     bool MinimapLineAt(int x, int y, bool clampY, int& line) const {
@@ -248,6 +251,8 @@ private:
     void StepMinimapFade(bool want);
     void DrawMinimapGlow();
     float MinimapBandTarget() const { return minimapDragging_ ? tune.minimapBandDrag : tune.minimapBand; }
+    std::wstring captureBase_, captureSummary_;
+    void CaptureFrame();
     bool minimapDragging_ = false;
     float minimapBandLevel_ = 0.0f;     // 光の帯のいまの明るさ(出てきた瞬間は明るく、ふだんの明るさへ追いかける)
     float minimapDt_ = 0.0f;            // 直前のフレームからの秒数

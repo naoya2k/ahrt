@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "renderer.h"
+#include "capture.h"
+#include "win32.h"
 #include <array>
 #include "../emoji.h"
 #include "../unicode.h"
@@ -834,6 +836,18 @@ bool Renderer::RefreshHdr() {
     return true;
 }
 
+// 描き終えたバックバッファ(表示するのと同じ絵)を保存する(capture.cpp)
+void Renderer::CaptureFrame() {
+    std::wstring base;
+    base.swap(captureBase_);
+    ID3D11Texture2D* back = nullptr;
+    bool ok = SUCCEEDED(swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) &&
+              SaveCapture(device_, d3d_, back, hdr_, hdrWhite_, hdrPeak_, base, captureSummary_);
+    SafeRelease(back);
+    if(!ok && captureSummary_.empty()) captureSummary_ = base;
+    PostMessageW(hwnd_, WM_AHRT_CAPTURED, ok ? 1 : 0, 0);
+}
+
 void Renderer::DrawHdrBadge() {
     if(badgeT_ < 0.0f) return;
     LARGE_INTEGER now;
@@ -1304,6 +1318,7 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     QueryPerformanceCounter(&beforeEnd);
     PostProcess();
     DrawHdrBadge();
+    if(!captureBase_.empty()) CaptureFrame();
     swapChain_->Present(1, 0);
 
     LARGE_INTEGER end;
