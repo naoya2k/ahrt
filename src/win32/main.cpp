@@ -92,7 +92,21 @@ Key KeyFromVirtualKey(WPARAM vk) {
 
 // 特殊キーを App へ渡す。送ったキーが WM_CHAR も生んでいたら(Enter の CR、Backspace の DEL など)、
 // 同じキーを二重に送らないよう、それを捨てる
+// IME の変換中の文字列があるか。あるときに IME が受け取らずに通したキー(Ctrl+B など)は、シェルへ送らない。
+// 送ると、シェルのカーソルが動いて、変換中の文字列の置き場所と、確定した文字の入る場所がずれる。
+// 変換中の文字を直そうとして押したキーなので、IME が使わないなら何もしないのがよい。
+// 端末自身の操作(コピー・貼り付け・キャプチャなど)は、この手前で扱うので効く
+bool DropKeyWhileComposing(const char* kind, WPARAM key) {
+    if(!g.app.ime.active || g.app.ime.text.empty()) return false;
+    if(FILE* log = App::AnimLog()) {
+        fprintf(log, "ime drop %s 0x%02x\n", kind, (unsigned)key);
+        fflush(log);
+    }
+    return true;
+}
+
 bool SendKey(HWND hwnd, WPARAM vk, KeyModifiers mods) {
+    if(KeyFromVirtualKey(vk) != Key::None && DropKeyWhileComposing("key", vk)) return true;
     Key key = KeyFromVirtualKey(vk);
     if(key == Key::None || !g.app.KeyDown(key, mods)) return false;
     if(key == Key::Enter || key == Key::Backspace || key == Key::Tab || key == Key::Escape) {   // 文字も生むキーだけ
@@ -729,6 +743,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             else PasteFromClipboard(hwnd);
             return 0;
         }
+        if(DropKeyWhileComposing("char", wParam)) return 0;
         if(wParam >= 0x20) {
             char32_t cp = ReceiveChar((wchar_t)wParam);
             if(cp) app.TypeChar(cp, controlDown);
@@ -944,6 +959,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_SYSCHAR: {
         if(wParam == L' ') break;   // Alt+Space: システムメニューを開く(DefWindowProc に任せる)
+        if(DropKeyWhileComposing("altchar", wParam)) return 0;
         app.TypeAltChar(ReceiveChar((wchar_t)wParam));
         return 0;
     }

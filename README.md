@@ -146,6 +146,8 @@ a different scale keeps columns × rows and resizes the window.
 IME composition is drawn inside the terminal at the cursor, not in a floating window.
 The text after the cursor slides aside to make room, the reading has a light running along its underline,
 and the clause being converted pulses.
+While there is text in the composition, keys the IME lets through (such as Ctrl+B, which MS-IME doesn't use)
+are dropped instead of moving the shell's cursor out from under it.
 
 <p align="center"><img src="doc/images/ime.gif" alt="Japanese IME composition drawn inline" width="640"></p>
 
@@ -160,7 +162,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 ### Terminal basics
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
-- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.6.0`), so `.bashrc` and other scripts can tell they run inside AHRT
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.7.0`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, application cursor keys
 - Mouse reporting for apps that ask for it: clicks, drags, hover and the wheel (`?1000` / `?1002` / `?1003`, SGR `?1006`).
   A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing
