@@ -424,7 +424,11 @@ bool Renderer::CreateFonts() {
                     (style & kStyleHeavy) ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                     (style & kStyleItalic) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    EmSizeForHeight(dwrite_, f.family, f.height), L"ja-jp", &format))) return false;
+                    // 全角は em を2セル幅にする(全角の字の送り幅は 1em)。行の高さ(アセント+ディセント)で合わせると、
+                    // 行の高さが em より大きいフォント(Noto Sans JP は約 1.45em)ほど字が小さくなる。
+                    // MS ゴシックは行の高さ = em なので、どちらで合わせても同じ。IME の窓(GDI の負の高さ = em)ともそろう
+                    f.kind == Wide ? f.height : EmSizeForHeight(dwrite_, f.family, f.height), L"ja-jp", &format)))
+                return false;
             format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);         // セルの横の真ん中
             format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
