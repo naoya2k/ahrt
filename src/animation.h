@@ -315,6 +315,10 @@ public:
     // IME の変換中の文字列で、打った文字から出すのに使う(変換中の文字列は端末の真実に無いため)
     void Spark(char32_t ch, int cells, float x, float y) { SpawnFirework(ch, cells, x, y); }
 
+    // 行の文字の上(左端 x0 〜 右端 x1、行の上端 y。px)から、上下へ火花を散らす。
+    // トリプルクリックで行を選んだときに使う
+    void SparkLine(float x0, float x1, float y);
+
     // カーソルの明滅を始めからやり直す(キーを押したとき。カーソルが動いたときは自分でやり直す)
     void RestartCursorBlink() { blinkT_ = 0; }
 

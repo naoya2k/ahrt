@@ -1858,6 +1858,23 @@ int main() {
         CHECK(SelectionText(t.screen, s) == L"abc");
     }
 
+    Test("選択: トリプルクリックで行(折り返しでつながった論理行)を選ぶ");
+    {
+        Term t;
+        std::string longLine(kColumns + 10, 'a');            // 1行と10文字(折り返す)
+        t.Feed("first line  \r\n" + longLine + "\r\nlast");
+        Selection s;
+        SelectLineAt(t.screen, 0, s);
+        CHECK(SelectionText(t.screen, s) == L"first line");    // 行末の空白は削る
+        SelectLineAt(t.screen, 2, s);                          // 折り返された後半をクリック → 論理行の全体
+        CHECK(s.anchorY == 1 && s.caretY == 2);
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns + 10, L'a'));   // 改行なしでつなぐ
+        SelectLineAt(t.screen, 1, s);
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns + 10, L'a'));
+        SelectLineAt(t.screen, 3, s);
+        CHECK(SelectionText(t.screen, s) == L"last");
+    }
+
     Test("選択: クリックだけでは選択にならず、ドラッグで選択になる");
     {
         Selection s;

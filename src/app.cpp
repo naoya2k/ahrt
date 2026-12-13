@@ -280,6 +280,25 @@ void App::ClearSelection() {
     if(invalidate) invalidate();
 }
 
+void App::SelectLine(int row) {
+    SelectLineAt(screen, row, selection);
+    int sx, sy, ex, ey;
+    selection.Normalized(sx, sy, ex, ey);
+    for(int y = sy; y <= ey; ++y) {
+        int first = -1, last = -1;
+        for(int x = 0; x < screen.Columns(); ++x) {
+            const TerminalCell& c = screen.CellAt(x, y);
+            if(c.ch == U' ' && c.width != 0) continue;
+            if(first < 0) first = x;
+            last = x;
+        }
+        if(first < 0) continue;   // 空の行からは出さない
+        visual.SparkLine((float)(first * cell.width), (float)((last + 1) * cell.width), (float)(y * cell.height));
+    }
+    animating_ = true;
+    if(invalidate) invalidate();
+}
+
 std::wstring App::SelectedText() const {
     return SelectionText(screen, selection);
 }

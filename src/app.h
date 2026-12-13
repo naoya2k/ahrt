@@ -79,6 +79,8 @@ public:
     // 窓の中の位置(px)を、画面のセル座標にする
     void CellAt(int x, int y, int& col, int& row) const;
     void ClearSelection();
+    // トリプルクリック: 行(折り返しでつながった行は全体)を選び、その文字の上から火花を散らす
+    void SelectLine(int row);
     std::wstring SelectedText() const;      // コピーする文字列(選択が無ければ空)
     void Paste(const std::wstring& text);   // 貼り付ける(ブラケットペーストの要求に従う)
 

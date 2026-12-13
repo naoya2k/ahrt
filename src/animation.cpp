@@ -1601,6 +1601,37 @@ uint32_t VisualTerminal::SpawnFirework(char32_t ch, int cells, float x, float y)
     return burst;
 }
 
+// 行の文字の上から、上下へ火花を散らす(トリプルクリックで行を選んだとき)。
+// 行に沿って並べ、ほぼ縦に飛ばすので、行が光の帯から弾けるように見える。色は選択の青に近い淡い青と、
+// 暖かい白
+void VisualTerminal::SparkLine(float x0, float x1, float y) {
+    if(config.sparkBrightness <= 0.0f || x1 <= x0) return;
+    const float s = cell_.Scale();
+    const Tuning& tune = config.tune;
+    float length = x1 - x0;
+    int count = std::clamp((int)(length / (1.5f * s)), 16, 320);   // 1.5px に1粒(倍率 1)
+    uint32_t burst = nextBurst_++;
+    for(int i = 0; i < count; ++i) {
+        Particle p;
+        p.x0 = x0 + length * (i + Random()) / count;
+        p.y0 = y + cell_.height * (0.3f + 0.4f * Random());
+        float speed = (tune.sparkSpeedMin + Random() * tune.sparkSpeedRange) * s * 1.1f;
+        float side = (Random() - 0.5f) * 0.7f;            // 横へは少しだけ
+        p.vx = speed * side;
+        p.vy = speed * (Random() < 0.5f ? -1.0f : 1.0f) * (0.6f + 0.4f * Random());
+        p.life = tune.sparkLifeMin + Random() * tune.sparkLifeRange;
+        p.size = (tune.sparkSize + Random() * tune.sparkSizeRange) * s;
+        p.gravity = 0.0f;
+        float r = Random();
+        p.color = r < 0.3f ? Rgb(255, 236, 200) : Lerp(Rgb(110, 160, 255), Rgb(190, 215, 255), Random());
+        p.whiten = 0.3f;
+        p.glow = 1.0f;
+        p.burst = burst;
+        particles_.push_back(p);
+    }
+    ++stats.fireworks;
+}
+
 // カーソルが (x0, y0) から (x1, y1) へ動いた区間に、細かい火花を撒く。
 // カーソルはセルの大きさの矩形なので、矩形の中のどこかから出す。火花は進む向きの逆へ少し流れ、すぐ消える。
 // 色はカーソルに近い青白い色(花火の虹色とは違う)

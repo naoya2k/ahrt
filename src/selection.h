@@ -80,6 +80,15 @@ inline void SelectWordAt(const TerminalScreen& screen, int x, int y, Selection& 
     selection.Set(x0, y, x1, y);
 }
 
+// トリプルクリック: 行を選ぶ。自動折り返しでつながった行(論理行)は、見えている範囲で丸ごと選ぶ
+// (長いコマンドやパスが折り返されていても一度で取れる。コピーでは折り返しを1行に戻す)
+inline void SelectLineAt(const TerminalScreen& screen, int y, Selection& selection) {
+    int y0 = y, y1 = y;
+    while(y0 > 0 && screen.RowWrapped(y0 - 1)) --y0;
+    while(y1 < screen.Rows() - 1 && screen.RowWrapped(y1)) ++y1;
+    selection.Set(0, y0, screen.Columns() - 1, y1);
+}
+
 // ---------------------------------------------------------------------------
 // 選択範囲のテキスト(UTF-16)。
 //   * 行末の空白は削る

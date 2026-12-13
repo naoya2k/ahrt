@@ -27,6 +27,10 @@ struct Win32State {
     std::wstring captureDir;     // Ctrl+Shift+F12 の保存先(空ならピクチャ\AHRT。起動時の --capture-dir)
     bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
+    // 直前のダブルクリックの時刻と位置(トリプルクリックの判定用。Windows はダブルクリックまでしか知らせない)
+    LONG doubleClickTime = 0;
+    POINT doubleClickPos{};
+    bool doubleClicked = false;
     bool inSizeMove = false;     // 窓をドラッグで動かす・大きさを変えている最中
     UINT dpi = USER_DEFAULT_SCREEN_DPI;   // 窓のある画面の DPI(96 = 拡大率 100%)
     // 拡大率の違う画面へ移る途中(WM_GETDPISCALEDSIZE から WM_DPICHANGED まで)。この間に届く WM_SIZE は、
@@ -763,7 +767,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
-    // マウス: ドラッグで範囲選択、ダブルクリックで語を選択、Shift+クリックで選択を伸ばす。
+    // マウス: ドラッグで範囲選択、ダブルクリックで語を、トリプルクリックで行を選択、Shift+クリックで選択を伸ばす。
     // ボタンを離したときにコピーする。中クリックで貼り付け、右クリックでメニュー(mintty の既定と同じ)
     case WM_LBUTTONDOWN: {
         if(MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), false)) {   // ミニマップ: その場所へ飛ぶ
@@ -774,6 +778,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
+        // トリプルクリック: ダブルクリックの後、ダブルクリックの時間内に、ほぼ同じ所をもう一度押した。
+        // 行を選ぶ。4回目は(Windows がダブルクリックとして知らせるので)また語の選択になる
+        if(g.doubleClicked) {
+            g.doubleClicked = false;
+            LONG now = GetMessageTime();
+            int dx = std::abs((short)LOWORD(lParam) - g.doubleClickPos.x);
+            int dy = std::abs((short)HIWORD(lParam) - g.doubleClickPos.y);
+            if((DWORD)(now - g.doubleClickTime) <= GetDoubleClickTime() &&
+               dx * 2 <= GetSystemMetrics(SM_CXDOUBLECLK) && dy * 2 <= GetSystemMetrics(SM_CYDOUBLECLK)) {
+                app.SelectLine(row);
+                SetCapture(hwnd);
+                g.selecting = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+        }
         bool hadSelection = app.selection.active;
         SetCapture(hwnd);
         g.selecting = true;
@@ -798,6 +818,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         SelectWordAt(app.screen, col, row, app.selection);
         g.selecting = true;
+        g.doubleClicked = true;
+        g.doubleClickTime = GetMessageTime();
+        g.doubleClickPos = POINT{(short)LOWORD(lParam), (short)HIWORD(lParam)};
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }

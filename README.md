@@ -160,7 +160,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 ### Terminal basics
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
-- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.4.0`), so `.bashrc` and other scripts can tell they run inside AHRT
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.6.0`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
@@ -168,7 +168,8 @@ The settings window, menus and messages are in English, or in Japanese when Wind
   (`58`; colon forms like `4:3` and `58:2::r:g:b`)
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
-  right click opens a menu (also Ctrl+Shift+C / V, or the system menu)
+  right click opens a menu (also Ctrl+Shift+C / V, or the system menu). Double-click selects a word,
+  triple-click a whole line (a wrapped line as one)
 - 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
 
 Not there yet: combining characters, mouse click reporting.
