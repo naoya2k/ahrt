@@ -5,6 +5,8 @@ English | [日本語](README.ja.md)
 **AHRT** (pronounced *"art"*) is an **A**nimated **H**DR **T**erminal for Windows.
 Every character you type, every line a program prints, every scroll and every edit is animated —
 rendered in high dynamic range, with bloom, lens flares and particle fireworks.
+**No HDR display needed:** the light is computed in HDR inside AHRT and tone-mapped to any ordinary monitor.
+On an HDR display it simply shines further.
 
 <p align="center">
   <img src="doc/images/hero.gif" alt="AHRT: typing a command, fireworks on each keystroke, output rippling in from the left" width="640">
@@ -81,9 +83,10 @@ so a prompt full of emoji stays readable. The firework from an emoji takes that 
 
 <p align="center"><img src="doc/images/emoji-strip.png" alt="A row of emoji over 2.3 seconds: the light-source emoji glow and settle, check and cross marks flash, sparks in each emoji's own colors" width="528"></p>
 
-### Real HDR output
+### Real HDR output (optional)
 
-On a display with Windows HDR turned on, AHRT sends real HDR to the screen. Ordinary text stays at the
+You don't need an HDR display: every image above is ordinary SDR. But on a display with Windows HDR turned on,
+AHRT also sends real HDR to the screen. Ordinary text stays at the
 "SDR content brightness" you set in Windows, while bold text, sparks and the bell shine *brighter than white*,
 up to the display's peak, and keep their color instead of washing out to white.
 
@@ -184,7 +187,7 @@ See the [Japanese README](README.ja.md) for the full list and the design notes.
    (Alt+Space → Settings, the last item), pick it and press Save,
    or pass it on the command line: `ahrt.exe wsl.exe ~`.
 
-Requires Windows 10 1809 or later (64-bit) and a GPU with Direct3D 11.
+Requires Windows 10 1809 or later (64-bit) and a GPU with Direct3D 11. An HDR display is not required.
 
 ## Build and run
 
