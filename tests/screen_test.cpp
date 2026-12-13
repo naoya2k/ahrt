@@ -1245,6 +1245,30 @@ int main() {
         CHECK(!v.Find(u.At(0, kRows - 1).id)->clipped);         // 滑り込み終えたら切り抜きを外す
     }
 
+    Test("スクロール: 同じ更新でスクロールの前に書かれた行も、書かれた所から滑る(ls の1行目)");
+    {
+        Term u;
+        VisualTerminal v;
+        for(int i = 0; i < kRows - 1; ++i) u.Feed("line" + std::to_string(i) + "\r\n");
+        for(int i = 0; i < 1000; ++i) v.Tick(u.screen, 4);   // 最下行は空でカーソルがいる
+        // 空の最下行に1行目を書き、続く3回の改行で押し上げる(画面がいっぱいのときの ls の出力)
+        u.Feed("FIRST\r\nB\r\nC\r\nD");
+        v.Tick(u.screen, 4);
+        CHECK(v.stats.scrollDelta == -3);
+        const VisualGlyph* first = v.Find(u.At(0, kRows - 4).id);   // "FIRST" の F(空いた所の外)
+        CHECK(first && first->ch == U'F' && first->Anim(AnimKind::Move).active && first->clipped);
+        CHECK(first && first->Anim(AnimKind::Move).fromY == 3 * kCellHeight);   // 書かれた最下行から
+        const VisualGlyph* b = v.Find(u.At(0, kRows - 3).id);       // 空いた所の行は、これまでどおり
+        CHECK(b && b->ch == U'B' && b->Anim(AnimKind::Move).fromY == 3 * kCellHeight);
+        CHECK(v.stats.scrolledIn == 5 + 3);                          // FIRST と B C D
+        for(int i = 0; i < 1000; ++i) v.Tick(u.screen, 4);
+        // 同じ更新でも、スクロールの後に空いた所の外へ書かれた文字は滑らない
+        u.Feed("\r\nE\x1b[3;1HY");
+        v.Tick(u.screen, 4);
+        const VisualGlyph* y = v.Find(u.At(0, 2).id);
+        CHECK(y && y->ch == U'Y' && !y->Anim(AnimKind::Move).active && !y->clipped);
+    }
+
     Test("スクロールバッファ: 押し出された行が残り、さかのぼって見られる");
     {
         Term t;

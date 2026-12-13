@@ -1063,8 +1063,24 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         // 範囲で切り抜いて描くので、範囲の縁から現れるように見える
         int row = (int)std::lround(g.y / cell_.height);
         for(const ScrollRegion& r : scrollRegions) {
-            if(r.delta == 0 || !inEnteringBand(r, row)) continue;
-            if(StartAnim(g, AnimKind::Move, config, 0, -r.delta * (float)cell_.height)) {
+            if(r.delta == 0 || row < r.top || row > r.bottom) continue;
+            // 空いた所に書かれた文字は、範囲の外から。空いた所の外でも、同じ更新の中でスクロールより前に
+            // 書かれ、スクロールで押し上げられた文字(画面がいっぱいのときの ls の出力の1行目など。
+            // 最下行に書かれ、続く改行で上へ送られる)は、書かれた行から滑らせる。そうしないと、
+            // その行だけが滑らずにその場で現れ、まわりの行だけが流れていく
+            float from = 0;
+            if(inEnteringBand(r, row)) {
+                from = -r.delta * (float)cell_.height;
+            } else {
+                int before = row;
+                for(size_t i = scrollBuffer_.size(); i-- > 0;) {
+                    const ScrollEvent& e = scrollBuffer_[i];
+                    if(id >= e.nextId) break;   // ここから前のスクロールは、この文字が書かれる前
+                    if(before >= e.top && before <= e.bottom) before -= e.delta;
+                }
+                from = (float)(before - row) * cell_.height;
+            }
+            if(from != 0 && StartAnim(g, AnimKind::Move, config, 0, from)) {
                 g.clipped = true;
                 g.clipTop = (float)(r.top * cell_.height);
                 g.clipBottom = (float)((r.bottom + 1) * cell_.height);

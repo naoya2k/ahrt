@@ -11,6 +11,9 @@
 struct ScrollEvent {
     int top = 0, bottom = 0;
     int delta = 0;
+    // スクロールした時点の、次に振る GlyphId。ID は増える一方なので、これより小さい ID の文字は
+    // スクロールの前に書かれていて、(範囲の中にいれば)このスクロールで動いたことが分かる
+    GlyphId nextId = 0;
 };
 
 struct TerminalCell {
@@ -583,7 +586,8 @@ private:
         PushScrollEvent({top, bottom, delta});
     }
 
-    void PushScrollEvent(const ScrollEvent& e) {
+    void PushScrollEvent(ScrollEvent e) {
+        e.nextId = nextId_;
         scrolls_.push_back(e);
         if(scrolls_.size() > 4096) {
             scrolls_.erase(scrolls_.begin(), scrolls_.begin() + 2048);
