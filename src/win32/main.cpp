@@ -31,6 +31,7 @@ struct Win32State {
     LONG doubleClickTime = 0;
     POINT doubleClickPos{};
     bool doubleClicked = false;
+    int reportedButtons = 0;     // 押し下げをアプリへ報告したボタン(1 = 左, 2 = 中, 4 = 右)。離しも報告する
     bool inSizeMove = false;     // 窓をドラッグで動かす・大きさを変えている最中
     UINT dpi = USER_DEFAULT_SCREEN_DPI;   // 窓のある画面の DPI(96 = 拡大率 100%)
     // 拡大率の違う画面へ移る途中(WM_GETDPISCALEDSIZE から WM_DPICHANGED まで)。この間に届く WM_SIZE は、
@@ -322,6 +323,39 @@ bool MinimapDrag(HWND, int x, int y, bool dragging) {
     int top = line - screen.Rows() / 2;
     int offset = std::clamp(screen.HistorySize() - top, 1, screen.HistorySize());
     g.app.ScrollViewBy(offset - screen.ViewOffset());
+    return true;
+}
+
+// マウスのメッセージの修飾キー(Alt は wParam に無いので、キーの状態から)
+KeyModifiers MouseModifiers(WPARAM wParam) {
+    KeyModifiers mods;
+    mods.shift = (wParam & MK_SHIFT) != 0;
+    mods.control = (wParam & MK_CONTROL) != 0;
+    mods.alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    return mods;
+}
+
+// マウスのボタン(0 = 左, 1 = 中, 2 = 右)の押し下げ・離しを、アプリが求めていれば報告する。報告したら true。
+// 押し下げを報告したボタンは、離しも必ず報告する(その間に Shift を押したり、モードが変わったりしても)。
+// 押している間は窓の外へ出ても届くよう、マウスを捕まえる
+bool ReportMouseButton(HWND hwnd, int button, bool down, WPARAM wParam, LPARAM lParam) {
+    int x = (short)LOWORD(lParam), y = (short)HIWORD(lParam);
+    int col, row;
+    g.app.CellAt(x, y, col, row);
+    KeyModifiers mods = MouseModifiers(wParam);
+    int bit = 1 << button;
+    if(!down) {
+        if(!(g.reportedButtons & bit)) return false;
+        g.reportedButtons &= ~bit;
+        mods.shift = false;
+        g.app.MouseButton(button, false, col, row, mods, x, y);
+        if(g.reportedButtons == 0 && GetCapture() == hwnd) ReleaseCapture();
+        return true;
+    }
+    if(!g.app.MouseButton(button, true, col, row, mods, x, y)) return false;
+    g.reportedButtons |= bit;
+    g.doubleClicked = false;   // アプリへ送ったクリックは、トリプルクリックに数えない
+    SetCapture(hwnd);
     return true;
 }
 
@@ -768,7 +802,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     // マウス: ドラッグで範囲選択、ダブルクリックで語を、トリプルクリックで行を選択、Shift+クリックで選択を伸ばす。
-    // ボタンを離したときにコピーする。中クリックで貼り付け、右クリックでメニュー(mintty の既定と同じ)
+    // ボタンを離したときにコピーする。中クリックで貼り付け、右クリックでメニュー(mintty の既定と同じ)。
+    // アプリがマウスの報告を求めているときは、クリック・ドラッグ・ホバーをアプリへ送る(ReportMouseButton)。
+    // そのときも Shift を押しながらなら、ここに書いた端末の操作になる
     case WM_LBUTTONDOWN: {
         if(MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), false)) {   // ミニマップ: その場所へ飛ぶ
             SetCapture(hwnd);
@@ -776,6 +812,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             g.renderer.SetMinimapDragging(true);
             return 0;
         }
+        if(ReportMouseButton(hwnd, 0, true, wParam, lParam)) return 0;
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         // トリプルクリック: ダブルクリックの後、ダブルクリックの時間内に、ほぼ同じ所をもう一度押した。
@@ -814,6 +851,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             g.renderer.SetMinimapDragging(true);
             return 0;
         }
+        if(ReportMouseButton(hwnd, 0, true, wParam, lParam)) return 0;   // アプリへは2回目の押し下げとして送る
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
         SelectWordAt(app.screen, col, row, app.selection);
@@ -830,6 +868,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), true);
             return 0;
         }
+        if(!app.selection.dragging) {   // ドラッグ(押したボタンを報告した後)とホバー
+            int col, row;
+            app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
+            int held = (g.reportedButtons & 1) ? 0 : (g.reportedButtons & 2) ? 1 : (g.reportedButtons & 4) ? 2 : -1;
+            KeyModifiers mods = MouseModifiers(wParam);
+            if(held >= 0) mods.shift = false;   // 報告し始めたドラッグは、途中で Shift を押しても報告し続ける
+            if(app.MouseMove(col, row, held, mods)) return 0;
+        }
         if(app.selection.dragging && (wParam & MK_LBUTTON)) {
             int col, row;
             app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
@@ -842,6 +888,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_LBUTTONUP:
+        if(ReportMouseButton(hwnd, 0, false, wParam, lParam)) return 0;
         if(GetCapture() == hwnd) ReleaseCapture();
         if(g.minimapDragging) {
             g.minimapDragging = false;
@@ -855,10 +902,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_MBUTTONDOWN:
-        PasteFromClipboard(hwnd);
+    case WM_MBUTTONDBLCLK:
+        if(ReportMouseButton(hwnd, 1, true, wParam, lParam)) return 0;
+        if(message == WM_MBUTTONDOWN) PasteFromClipboard(hwnd);
+        return 0;
+
+    case WM_MBUTTONUP:
+        ReportMouseButton(hwnd, 1, false, wParam, lParam);
+        return 0;
+
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+        ReportMouseButton(hwnd, 2, true, wParam, lParam);
         return 0;
 
     case WM_RBUTTONUP:
+        if(ReportMouseButton(hwnd, 2, false, wParam, lParam)) return 0;
         ShowContextMenu(hwnd, POINT{(short)LOWORD(lParam), (short)HIWORD(lParam)});
         return 0;
 

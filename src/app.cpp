@@ -245,18 +245,9 @@ void App::TypeAltChar(char32_t ch) {
 // Shift を押しながら回すと、いつでも 3 になる(アプリに渡さず、端末の側でさかのぼる)
 void App::Wheel(int notches, int col, int row, bool shift, bool control) {
     if(!shift && screen.MouseTracking() != 0) {
-        int c = col + 1, r = row + 1;   // 報告は 1 から数える
+        if(ime.active) return;   // 変換中はアプリへ送らない(下の MouseReporting と同じ)
         int button = (notches > 0 ? 64 : 65) + (control ? 16 : 0);
-        for(int i = 0; i < std::abs(notches); ++i) {
-            char report[32];
-            if(screen.MouseSgr()) {
-                snprintf(report, sizeof(report), "\x1b[<%d;%d;%dM", button, c, r);
-            } else {
-                if(c > 223 || r > 223) return;   // 従来の形式では送れない位置
-                snprintf(report, sizeof(report), "\x1b[M%c%c%c", 32 + button, 32 + c, 32 + r);
-            }
-            WriteToShell(report);
-        }
+        for(int i = 0; i < std::abs(notches); ++i) SendMouseReport(button, col, row, false);
         return;
     }
     if(!shift && screen.AlternateScreen() && screen.AlternateScroll()) {
@@ -267,6 +258,65 @@ void App::Wheel(int notches, int col, int row, bool shift, bool control) {
         return;
     }
     ScrollViewBy(notches * 3);
+}
+
+// マウスの報告の形(xterm と同じ):
+//   code = ボタン(0 左, 1 中, 2 右。従来の形での「離した」は 3)+ 動き 32 + Shift 4 + Alt 8 + Ctrl 16
+//   SGR 形式(CSI ? 1006 h): ESC [ < code ; 列 ; 行 M(押した・動いた)/ m(離した)
+//   従来の形: ESC [ M と、code・列・行に 32 を足した3バイト(列・行が 223 を超えると送れない)
+void App::SendMouseReport(int code, int col, int row, bool release) {
+    int c = std::clamp(col, 0, screen.Columns() - 1) + 1;   // 報告は 1 から数える
+    int r = std::clamp(row, 0, screen.Rows() - 1) + 1;
+    char report[32];
+    if(screen.MouseSgr()) {
+        snprintf(report, sizeof(report), "\x1b[<%d;%d;%d%c", code, c, r, release ? 'm' : 'M');
+    } else {
+        if(c > 223 || r > 223) return;   // 従来の形では送れない位置
+        if(release) code = (code & ~3) | 3;
+        snprintf(report, sizeof(report), "\x1b[M%c%c%c", 32 + code, 32 + c, 32 + r);
+    }
+    WriteToShell(report);
+}
+
+bool App::MouseReporting(bool shift) const {
+    return !shift && screen.MouseTracking() != 0 && !ime.active && screen.ViewOffset() == 0;
+}
+
+static int MouseModifierBits(KeyModifiers mods) {
+    return (mods.shift ? 4 : 0) + (mods.alt ? 8 : 0) + (mods.control ? 16 : 0);
+}
+
+bool App::MouseButton(int button, bool down, int col, int row, KeyModifiers mods, int x, int y) {
+    if(!MouseReporting(mods.shift)) return false;
+    int mode = screen.MouseTracking();
+    if(mode == 9) {   // X10: 押したときだけ、修飾なしで
+        if(down) SendMouseReport(button, col, row, false);
+    } else {
+        SendMouseReport(button + MouseModifierBits(mods), col, row, !down);
+    }
+    mouseCol_ = col;
+    mouseRow_ = row;
+    // アプリへクリックが届いた手応えとして、押した所から小さな火花を出す
+    if(down) {
+        visual.SparkClick((float)x, (float)y);
+        animating_ = true;
+        if(invalidate) invalidate();
+    }
+    return true;
+}
+
+bool App::MouseMove(int col, int row, int held, KeyModifiers mods) {
+    if(!MouseReporting(mods.shift)) return false;
+    int mode = screen.MouseTracking();
+    bool wants = mode == 1003 || (mode == 1002 && held >= 0);
+    if(!wants) return mode != 9 && held >= 0;   // 1000: ボタンを押しての移動は送らないが、範囲選択にもしない
+    col = std::clamp(col, 0, screen.Columns() - 1);
+    row = std::clamp(row, 0, screen.Rows() - 1);
+    if(col == mouseCol_ && row == mouseRow_) return true;
+    mouseCol_ = col;
+    mouseRow_ = row;
+    SendMouseReport((held >= 0 ? held : 3) + 32 + MouseModifierBits(mods), col, row, false);
+    return true;
 }
 
 void App::CellAt(int x, int y, int& col, int& row) const {

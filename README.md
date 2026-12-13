@@ -161,7 +161,9 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
 - The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.6.0`), so `.bashrc` and other scripts can tell they run inside AHRT
-- Alternate screen, scroll regions, bracketed paste, mouse wheel reporting (SGR), application cursor keys
+- Alternate screen, scroll regions, bracketed paste, application cursor keys
+- Mouse reporting for apps that ask for it: clicks, drags, hover and the wheel (`?1000` / `?1002` / `?1003`, SGR `?1006`).
+  A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
 - Bold (three ways, see above), italic, and underlines: single, double, curly, dotted, dashed, with their own color
@@ -172,7 +174,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
   triple-click a whole line (a wrapped line as one)
 - 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
 
-Not there yet: combining characters, mouse click reporting.
+Not there yet: combining characters, mouse reporting in pixels (`?1016`).
 See the [Japanese README](README.ja.md) for the full list and the design notes.
 
 ## Download and run

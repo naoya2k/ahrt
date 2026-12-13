@@ -1632,6 +1632,34 @@ void VisualTerminal::SparkLine(float x0, float x1, float y) {
     ++stats.fireworks;
 }
 
+// クリックをアプリへ報告したときの小さな火花。打鍵の花火より小さく、少なく、短い。
+// 色はカーソルの軌跡に近い青白(打鍵の虹色と区別する)
+void VisualTerminal::SparkClick(float x, float y) {
+    if(config.sparkBrightness <= 0.0f) return;
+    const float s = cell_.Scale();
+    const Tuning& tune = config.tune;
+    const int count = 14;
+    uint32_t burst = nextBurst_++;
+    for(int i = 0; i < count; ++i) {
+        Particle p;
+        p.x0 = x;
+        p.y0 = y;
+        float angle = (i + Random() * 0.8f) * (6.2831853f / count);
+        float speed = (tune.sparkSpeedMin + Random() * tune.sparkSpeedRange) * s * 0.6f;
+        p.vx = std::cos(angle) * speed;
+        p.vy = std::sin(angle) * speed;
+        p.life = (tune.sparkLifeMin + Random() * tune.sparkLifeRange) * 0.7f;
+        p.size = (tune.sparkSize + Random() * tune.sparkSizeRange) * s * 0.8f;
+        p.gravity = 0.0f;
+        p.color = Lerp(Rgb(150, 190, 255), Rgb(235, 240, 255), Random());
+        p.whiten = 0.3f;
+        p.glow = 0.9f;
+        p.burst = burst;
+        particles_.push_back(p);
+    }
+    ++stats.fireworks;
+}
+
 // カーソルが (x0, y0) から (x1, y1) へ動いた区間に、細かい火花を撒く。
 // カーソルはセルの大きさの矩形なので、矩形の中のどこかから出す。火花は進む向きの逆へ少し流れ、すぐ消える。
 // 色はカーソルに近い青白い色(花火の虹色とは違う)

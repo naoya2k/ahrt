@@ -76,6 +76,16 @@ public:
     // スクロールバッファをさかのぼって見る位置を動かす(正 = 過去へ)
     void ScrollViewBy(int lines);
 
+    // マウスの報告(CSI ? 9 / 1000 / 1002 / 1003 h)。アプリが求めていて、Shift を押していなくて、IME で変換中でなく、
+    // いまの画面を見ている(さかのぼっていない)ときだけ報告する。Shift を押しながらなら、いつでも端末の範囲選択になる
+    bool MouseReporting(bool shift) const;
+    // ボタンを押した・離した(button: 0 = 左, 1 = 中, 2 = 右)。col / row はセル、x / y は窓の中の px(火花の位置)。
+    // 報告したら true(OS の層は、範囲選択や貼り付けをしない)
+    bool MouseButton(int button, bool down, int col, int row, KeyModifiers mods, int x, int y);
+    // マウスが動いた(held: 押しているボタン。-1 = なし)。セルが変わったときだけ、モードが求める動きを報告する
+    // (1002: ボタンを押しての移動 = ドラッグ、1003: ボタンなしの移動も = ホバー)。報告したら true
+    bool MouseMove(int col, int row, int held, KeyModifiers mods);
+
     // 窓の中の位置(px)を、画面のセル座標にする
     void CellAt(int x, int y, int& col, int& row) const;
     void ClearSelection();
@@ -112,6 +122,9 @@ private:
     void FeedUtf8(const std::string& bytes);
     std::string ArrowKey(char dir) const;
     void CompositionOrigin(int& col, int& row) const;
+    // マウスの報告を1つ送る。code: ボタンと動きと修飾を足した番号、release: SGR 形式の「離した」
+    void SendMouseReport(int code, int col, int row, bool release);
+    int mouseCol_ = -1, mouseRow_ = -1;   // 最後に報告した動きのセル(同じセルの中の動きは送らない)
     void LogTick(float dt);
     double MillisecondsSince(Clock::time_point start) const;
 

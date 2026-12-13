@@ -319,6 +319,9 @@ public:
     // トリプルクリックで行を選んだときに使う
     void SparkLine(float x0, float x1, float y);
 
+    // マウスのクリックをアプリへ報告したとき、押した所(px)から小さな火花を出す(届いた手応え)
+    void SparkClick(float x, float y);
+
     // カーソルの明滅を始めからやり直す(キーを押したとき。カーソルが動いたときは自分でやり直す)
     void RestartCursorBlink() { blinkT_ = 0; }
 

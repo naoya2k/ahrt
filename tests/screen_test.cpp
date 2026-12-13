@@ -6,6 +6,7 @@
 #include "../src/animation.h"
 #include "../src/ime.h"
 #include "../src/keys.h"
+#include "../src/app.h"
 #include <cstdio>
 #include <set>
 
@@ -67,6 +68,24 @@ static bool Consistent(const Term& t) {
 }
 
 static void Test(const char* name) { std::printf("[%s]\n", name); }
+
+// 既定のシェルは OS の層(win32/settings_store.cpp)が決める。テストでは使わない
+const wchar_t* AppSettings::DefaultShell() { return L""; }
+
+// シェルへ送ったバイトを溜めるだけの疑似端末(App のテスト用)
+struct RecordingPty : Pty {
+    std::string sent;
+    void Write(const std::string& bytes) override { sent += bytes; }
+    void Resize(int, int) override {}
+};
+
+// App に端末の出力を流し込む(Display なしで使える所だけをテストする)
+static void FeedApp(App& app, const std::string& bytes) {
+    std::vector<char32_t> text;
+    Utf8Decoder utf8;
+    utf8.Feed(bytes, text);
+    app.parser.Feed(text);
+}
 int main() {
     Test("CharWidth");
     CHECK(CharWidth(U'a') == 1);
@@ -1856,6 +1875,69 @@ int main() {
         CHECK(SelectionText(t.screen, s) == L"日本語");
         SelectWordAt(t.screen, 8, 1, s);
         CHECK(SelectionText(t.screen, s) == L"abc");
+    }
+
+    Test("マウスの報告: クリック・ドラッグ・ホバーをモードに合わせて送る");
+    {
+        App app;
+        RecordingPty pty;
+        app.pty = &pty;
+        KeyModifiers none;
+        // 求められていなければ送らない(端末の範囲選択になる)
+        CHECK(!app.MouseButton(0, true, 4, 2, none, 0, 0) && pty.sent.empty());
+
+        FeedApp(app, "\x1b[?1000h\x1b[?1006h");   // 押した・離した、SGR 形式
+        CHECK(app.MouseButton(0, true, 4, 2, none, 0, 0));
+        CHECK(app.MouseButton(0, false, 4, 2, none, 0, 0));
+        CHECK(pty.sent == "\x1b[<0;5;3M\x1b[<0;5;3m");   // 1 から数える。離したら m
+        pty.sent.clear();
+        KeyModifiers ctrl;
+        ctrl.control = true;
+        app.MouseButton(2, true, 0, 0, ctrl, 0, 0);       // 右 + Ctrl(16)
+        CHECK(pty.sent == "\x1b[<18;1;1M");
+        pty.sent.clear();
+        app.MouseMove(5, 2, 0, none);                       // 1000 では動きは送らない
+        CHECK(pty.sent.empty());
+
+        FeedApp(app, "\x1b[?1002h");                        // ボタンを押しての移動(ドラッグ)
+        app.MouseButton(0, true, 1, 1, none, 0, 0);
+        pty.sent.clear();
+        CHECK(app.MouseMove(1, 1, 0, none) && pty.sent.empty());   // 同じセルの中の動きは送らない
+        app.MouseMove(2, 1, 0, none);
+        CHECK(pty.sent == "\x1b[<32;3;2M");                 // 左 + 動き(32)
+        pty.sent.clear();
+        app.MouseMove(3, 1, -1, none);                      // ボタンなしの動きは、1002 では送らない
+        CHECK(pty.sent.empty());
+
+        FeedApp(app, "\x1b[?1003h");                        // ボタンなしの移動も(ホバー)
+        app.MouseMove(4, 1, -1, none);
+        CHECK(pty.sent == "\x1b[<35;5;2M");                 // ボタンなし(3)+ 動き(32)
+        pty.sent.clear();
+        app.MouseMove(500, -3, -1, none);                   // 窓の外: 端のセルにそろえる
+        CHECK(pty.sent == "\x1b[<35;" + std::to_string(kColumns) + ";1M");
+        pty.sent.clear();
+
+        KeyModifiers shift;
+        shift.shift = true;                                 // Shift を押していれば、端末の操作に
+        CHECK(!app.MouseButton(0, true, 1, 1, shift, 0, 0) && !app.MouseMove(6, 1, -1, shift) && pty.sent.empty());
+
+        app.ime.active = true;                              // IME で変換中は送らない(ホイールも)
+        CHECK(!app.MouseButton(0, true, 1, 1, none, 0, 0) && !app.MouseMove(7, 1, -1, none));
+        app.Wheel(1, 1, 1, false, false);
+        CHECK(pty.sent.empty());
+        app.ime.active = false;
+
+        FeedApp(app, "\x1b[?1006l");                        // 従来の形: 32 を足したバイト。離しはボタン 3
+        app.MouseButton(1, true, 2, 3, none, 0, 0);
+        app.MouseButton(1, false, 2, 3, none, 0, 0);
+        CHECK(pty.sent == std::string("\x1b[M") + char(32 + 1) + char(32 + 3) + char(32 + 4) +
+                          "\x1b[M" + char(32 + 3) + char(32 + 3) + char(32 + 4));
+        pty.sent.clear();
+
+        FeedApp(app, "\x1b[?1003l\x1b[?9h");                // X10: 押したときだけ、修飾なし
+        app.MouseButton(0, true, 0, 0, ctrl, 0, 0);
+        app.MouseButton(0, false, 0, 0, ctrl, 0, 0);
+        CHECK(pty.sent == std::string("\x1b[M") + char(32) + char(33) + char(33));
     }
 
     Test("選択: トリプルクリックで行(折り返しでつながった論理行)を選ぶ");
