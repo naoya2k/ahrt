@@ -94,6 +94,36 @@ public:
         ResizePseudoConsole(pseudoConsole_, size);
     }
 
+    // ConPTY の中のアプリが CSI ? 9001 h(win32-input-mode)を出すと、ConPTY はその後のキー入力を
+    // ESC [ 89 ; 21 ; 121 ; 1 ; 0 ; 1 _ のような形に変えてアプリへ渡すようになる。Windows の OpenSSH サーバーへ
+    // ssh でつないで(向こうの conhost がこれを出す)、Ctrl-C で ssh を止めると、切る CSI ? 9001 l が来ないまま
+    // 残り、bash に変な文字列が入る。このモードは ConPTY が持っていて、端末からの入力では切れない
+    // (ConPTY の中で出力されたときだけ効く)。そこで、シェルと同じ ConPTY(コンソール)に AHRT 自身を一時的に
+    // つないで、CSI ? 9001 l を出力する
+    void ResetModes() override {
+        if(!processHandle_) return;
+        DWORD pid = GetProcessId(processHandle_);
+        if(!pid) return;
+        // つないでいる間に Ctrl-C(0x03 の入力)が来ても、AHRT が終わらないように
+        SetConsoleCtrlHandler(nullptr, TRUE);
+        if(AttachConsole(pid)) {
+            HANDLE out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     nullptr, OPEN_EXISTING, 0, nullptr);
+            if(out != INVALID_HANDLE_VALUE) {
+                DWORD mode = 0;
+                bool hadMode = GetConsoleMode(out, &mode);
+                if(hadMode) SetConsoleMode(out, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+                DWORD written = 0;
+                const wchar_t reset[] = L"\x1b[?9001l";
+                WriteConsoleW(out, reset, (DWORD)(std::size(reset) - 1), &written, nullptr);
+                if(hadMode) SetConsoleMode(out, mode);
+                CloseHandle(out);
+            }
+            FreeConsole();
+        }
+        SetConsoleCtrlHandler(nullptr, FALSE);
+    }
+
     void Stop() {
         if(pseudoConsole_) {
             ClosePseudoConsole(pseudoConsole_);

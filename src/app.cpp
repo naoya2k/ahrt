@@ -178,6 +178,16 @@ void App::WriteToShell(const std::string& bytes) {
     }
     visual.RestartCursorBlink();   // 打っている間はカーソルを大きな矩形のままにし、明滅をやり直す
     dirty_ = true;
+    // デバッグ用: 環境変数 AHRT_INPUTLOG にファイル名を入れると、シェルへ送ったバイト(キー入力、貼り付け、
+    // マウスの報告など)を追記する(AHRT_TRACE は受け取った側)
+    static FILE* inputLog = [] {
+        const char* path = std::getenv("AHRT_INPUTLOG");
+        return (path && *path) ? fopen(path, "ab") : (FILE*)nullptr;
+    }();
+    if(inputLog) {
+        fwrite(bytes.data(), 1, bytes.size(), inputLog);
+        fflush(inputLog);
+    }
     if(pty) pty->Write(bytes);
 }
 
@@ -460,6 +470,7 @@ void App::ResetTerminal() {
     selection.Clear();
     int cols = screen.Columns(), rows = screen.Rows();
     if(pty) {
+        pty->ResetModes();
         pty->Resize(cols - 1, rows);
         pty->Resize(cols, rows);
     }
