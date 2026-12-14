@@ -1442,9 +1442,9 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, bool active) {
     const int total = screen.HistorySize() + screen.Rows();
     if(cols <= 0 || total <= 0) return;
     const float s = cell_.Scale();
-    const int colPx = std::max(1, (int)std::lround(tune.minimapColumnPx * s));
+    // 1 桁の幅は 1 px より細くてもよい(0.25 なら 4 桁で 1 点)。点の列ごとに受け持つ桁の範囲を決める
+    const int w = std::max(1, (int)std::lround(cols * tune.minimapColumnPx * s));
     const float margin = std::round(6.0f * s);
-    const int w = cols * colPx;
     const int maxH = std::max(1, (int)(height_ - margin * 2));
     const int linePx = std::max(1, std::min((int)std::lround(tune.minimapLinePx * s), maxH / total));
     const int h = total * linePx <= maxH ? total * linePx : maxH;   // 行が多ければ、窓の高さに縮める
@@ -1468,12 +1468,24 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, bool active) {
         int lo = std::min({(int)RedOf(c), (int)GreenOf(c), (int)BlueOf(c)});
         return hi - lo >= 48;
     };
+    // ふつうの色の文字の濃さを、文字の種類で変える(のっぺりしないように)。
+    // 漢字 > かな > 英字 > 数字 > 記号。字画の多い字ほど濃く見えるのに合わせる
+    auto inkMix = [](char32_t ch) -> float {
+        if((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF) || (ch >= 0xF900 && ch <= 0xFAFF) ||
+           (ch >= 0x20000 && ch <= 0x3FFFF)) return 0.24f;                               // 漢字
+        if((ch >= 0x3041 && ch <= 0x30FF) || (ch >= 0xFF66 && ch <= 0xFF9F)) return 0.19f;   // かな
+        if((ch >= U'A' && ch <= U'Z') || (ch >= U'a' && ch <= U'z') || (ch >= 0xC0 && ch <= 0x24F) ||
+           (ch >= 0xFF21 && ch <= 0xFF5A)) return 0.15f;                                  // 英字(全角も)
+        if((ch >= U'0' && ch <= U'9') || (ch >= 0xFF10 && ch <= 0xFF19)) return 0.12f;    // 数字
+        return 0.08f;                                                                     // 記号・罫線など
+    };
     auto cellColor = [&](const TerminalCell& cell, Color& out, float& mix) -> int {
-        bool ink = cell.id != 0 || (cell.ch != U' ' && cell.ch != 0 && cell.width != 0);
+        bool ink = cell.id != 0 || (cell.ch != U' ' && cell.ch != 0x3000 && cell.ch != 0 && cell.width != 0);
+        if(cell.ch == 0x3000) ink = false;   // 全角スペースは空白
         int light = 0;
         if(ink && vivid(cell.fg)) { out = cell.fg; mix = 1.0f; light = 3000; }
         else if(cell.bg != kDefaultBg) { out = cell.bg; mix = 0.8f; light = 2000; }
-        else if(ink) { out = cell.fg; mix = 0.15f; light = 1000; }
+        else if(ink) { out = cell.fg; mix = inkMix(cell.ch); light = 1000 + (int)(mix * 100); }
         else return -1;
         return light + RedOf(out) * 2 + GreenOf(out) * 3 + BlueOf(out);
     };
@@ -1497,17 +1509,30 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, bool active) {
         if(total * linePx <= maxH) { a = py / linePx; b = a + 1; }
         else { a = (int)((long long)py * total / h); b = std::max(a + 1, (int)((long long)(py + 1) * total / h)); }
         const int samples = std::min(b - a, 4);
-        for(int x = 0; x < cols; ++x) {
-            int best = -1;
-            Color color = kDefaultBg;
-            float mix = 1.0f;
-            for(int k = 0; k < samples; ++k) {
-                int line = a + (int)((long long)(b - a) * k / samples);
-                const TerminalCell& cell = screen.LineCell(line, x);
-                Color c;
-                float m = 1.0f;
-                int score = cellColor(cell, c, m);
-                if(score > best) { best = score; color = c; mix = m; }
+        int lastCa = -1, best = -1;
+        Color color = kDefaultBg;
+        float mix = 1.0f;
+        for(int px = 0; px < w; ++px) {
+            // この点の列が受け持つ桁の範囲 [ca, cb)。1 桁が何 px にもなるときは、同じ桁の点を使い回す
+            const int ca = (int)((long long)px * cols / w);
+            const int cb = std::max(ca + 1, (int)((long long)(px + 1) * cols / w));
+            if(ca != lastCa) {
+                lastCa = ca;
+                best = -1;
+                color = kDefaultBg;
+                mix = 1.0f;
+                for(int x = ca; x < cb; ++x) {
+                    for(int k = 0; k < samples; ++k) {
+                        int line = a + (int)((long long)(b - a) * k / samples);
+                        // 全角の右半分(後続のセル)は、左隣の先頭のセルと同じ点にする(空白にすると点線になる)
+                        const TerminalCell& raw = screen.LineCell(line, x);
+                        const TerminalCell& cell = raw.width == 0 && x > 0 ? screen.LineCell(line, x - 1) : raw;
+                        Color c;
+                        float m = 1.0f;
+                        int score = cellColor(cell, c, m);
+                        if(score > best) { best = score; color = c; mix = m; }
+                    }
+                }
             }
             const std::array<uint16_t, 4>& v = best < 0 ? clear : half(color, mix);
             const bool lit = glow && best >= 3000;   // 色のついた文字
@@ -1517,11 +1542,9 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, bool active) {
             for(int dy = 0; dy < rows && py + dy < h; ++dy) {
                 // 行の間に隙間を作る(3 px 以上の行は、下の 1 px を空ける)
                 if(rows >= 3 && dy == rows - 1) continue;
-                for(int dx = 0; dx < colPx; ++dx) {
-                    size_t at = (((size_t)(py + dy) * w) + x * colPx + dx) * 4;
-                    std::copy(v.begin(), v.end(), &minimapPixels_[at]);
-                    if(gv) std::copy(gv->begin(), gv->end(), &minimapGlowPixels_[at]);
-                }
+                size_t at = (((size_t)(py + dy) * w) + px) * 4;
+                std::copy(v.begin(), v.end(), &minimapPixels_[at]);
+                if(gv) std::copy(gv->begin(), gv->end(), &minimapGlowPixels_[at]);
             }
         }
     }
