@@ -116,6 +116,36 @@ bool SendKey(HWND hwnd, WPARAM vk, KeyModifiers mods) {
     return true;
 }
 
+// Ctrl を押しながらのキーで、OS が文字を作らなかったもの(日本語のキーボードでは Ctrl+Alt+キーはどれも、
+// Ctrl+% や Ctrl+; なども文字にならない)を、Ctrl・Alt を外したときの文字として App::KeyWithoutChar へ渡す。
+// AltGr で文字ができる配列(ドイツ語の Ctrl+Alt+Q = @ など)では WM_CHAR が来るので、ここでは何もしない
+bool SendKeyWithoutChar(HWND hwnd, WPARAM vk, LPARAM lParam) {
+    if((GetKeyState(VK_CONTROL) & 0x8000) == 0) return false;
+    switch(vk) {
+    case VK_SHIFT: case VK_CONTROL: case VK_MENU: case VK_LSHIFT: case VK_RSHIFT: case VK_LCONTROL:
+    case VK_RCONTROL: case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN: case VK_CAPITAL:
+        return false;
+    default: break;
+    }
+    MSG pending;
+    if(PeekMessageW(&pending, hwnd, WM_CHAR, WM_DEADCHAR, PM_NOREMOVE) ||
+       PeekMessageW(&pending, hwnd, WM_SYSCHAR, WM_SYSDEADCHAR, PM_NOREMOVE))
+        return false;
+    KeyModifiers mods;
+    mods.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    mods.alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    mods.control = true;
+    BYTE state[256] = {};
+    if(mods.shift) state[VK_SHIFT] = 0x80;
+    state[VK_CAPITAL] = (BYTE)(GetKeyState(VK_CAPITAL) & 1);
+    wchar_t buf[4];
+    // 4: キーボードの状態(デッドキー)を変えない(Windows 10 1607 以降)
+    int n = ToUnicodeEx((UINT)vk, (lParam >> 16) & 0xFF, state, buf, 4, 4, GetKeyboardLayout(0));
+    if(n != 1 || buf[0] < 0x20) return false;
+    if(DropKeyWhileComposing("key", vk)) return true;
+    return g.app.KeyWithoutChar(buf[0], mods);
+}
+
 // どれかのキーがいま押されているか(マウスのボタンは数えない)
 bool AnyKeyDown() {
     BYTE keys[256];
@@ -776,7 +806,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         KeyModifiers mods;
         mods.shift = shiftDown;
         mods.control = controlDown;
-        SendKey(hwnd, wParam, mods);
+        if(!SendKey(hwnd, wParam, mods)) SendKeyWithoutChar(hwnd, wParam, lParam);
         return 0;
     }
 

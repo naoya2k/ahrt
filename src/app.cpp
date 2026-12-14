@@ -233,6 +233,25 @@ void App::TypeChar(char32_t ch, bool control) {
     }
 }
 
+bool App::KeyWithoutChar(char32_t ch, KeyModifiers mods) {
+    if(!mods.control || ch < 0x20 || ch == 0x7f) return false;
+    // 制御文字にできる文字(英字は大文字・小文字とも)
+    int code = -1;
+    if(ch >= U'a' && ch <= U'z') code = (int)(ch - 0x60);
+    else if(ch >= U'@' && ch <= U'_') code = (int)(ch - 0x40);
+    else if(ch == U'?') code = 0x7f;
+    else if(ch == U' ') code = 0;
+    if(code >= 0) {
+        ClearSelection();
+        WriteToShell((mods.alt ? std::string("\x1b") : std::string()) + std::string(1, (char)code));
+        return true;
+    }
+    if(!settings.modifyOtherKeys) return false;
+    ClearSelection();
+    WriteToShell("\x1b[27;" + std::to_string(mods.Code()) + ";" + std::to_string((uint32_t)ch) + "~");
+    return true;
+}
+
 void App::TypeAltChar(char32_t ch) {
     if(ch == U'v') visual.HintPage(-1);   // M-v(emacs の前のページ)
     WriteToShell("\x1b" + (ch ? ToUtf8(ch) : std::string()));

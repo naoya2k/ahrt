@@ -1940,6 +1940,41 @@ int main() {
         CHECK(pty.sent == std::string("\x1b[M") + char(32) + char(33) + char(33));
     }
 
+    Test("文字にならない Ctrl のキー: C-M-a は ESC ^A、C-M-% などは設定で modifyOtherKeys の形");
+    {
+        App app;
+        RecordingPty pty;
+        app.pty = &pty;
+        KeyModifiers ctrlAlt, ctrlAltShift, ctrl, ctrlShift;
+        ctrlAlt.control = ctrlAlt.alt = true;
+        ctrlAltShift = ctrlAlt;
+        ctrlAltShift.shift = true;
+        ctrl.control = true;
+        ctrlShift = ctrl;
+        ctrlShift.shift = true;
+        CHECK(app.KeyWithoutChar(U'a', ctrlAlt) && pty.sent == "\x1b\x01");   // C-M-a
+        pty.sent.clear();
+        CHECK(app.KeyWithoutChar(U'F', ctrlAltShift) && pty.sent == "\x1b\x06");   // 大文字も同じ制御文字
+        pty.sent.clear();
+        CHECK(app.KeyWithoutChar(U'@', ctrlAlt) && pty.sent == std::string("\x1b") + '\0');
+        pty.sent.clear();
+        // 表せないキーは、設定が無効なら送らない(bash に余計な文字が入らないように)
+        CHECK(!app.KeyWithoutChar(U'%', ctrlAltShift) && pty.sent.empty());
+        CHECK(!app.KeyWithoutChar(U';', ctrl) && pty.sent.empty());
+        app.settings.modifyOtherKeys = true;
+        CHECK(app.KeyWithoutChar(U'%', ctrlAltShift) && pty.sent == "\x1b[27;8;37~");   // C-M-%(Shift も数える)
+        pty.sent.clear();
+        CHECK(app.KeyWithoutChar(U';', ctrl) && pty.sent == "\x1b[27;5;59~");           // C-;
+        pty.sent.clear();
+        CHECK(app.KeyWithoutChar(U'%', ctrlShift) && pty.sent == "\x1b[27;6;37~");      // C-%
+        pty.sent.clear();
+        CHECK(app.KeyWithoutChar(U'a', ctrlAlt) && pty.sent == "\x1b\x01");            // 表せるキーは従来の形のまま
+        pty.sent.clear();
+        KeyModifiers alt;
+        alt.alt = true;
+        CHECK(!app.KeyWithoutChar(U'%', alt) && pty.sent.empty());   // Ctrl なしは扱わない(WM_SYSCHAR で届く)
+    }
+
     Test("選択: トリプルクリックで行(折り返しでつながった論理行)を選ぶ");
     {
         Term t;

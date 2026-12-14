@@ -171,6 +171,10 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Bold (three ways, see above), italic, and underlines: single, double, curly, dotted, dashed, with their own color
   (`58`; colon forms like `4:3` and `58:2::r:g:b`)
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
+- Ctrl+Alt+letter sends ESC + control character (C-M-a is `ESC ^A`), even on keyboard layouts where Windows makes no character for Ctrl+Alt.
+  Keys with no traditional encoding, such as Ctrl+Alt+% or Ctrl+;, send nothing by default; tick the modifyOtherKeys box in the settings window
+  (`modifyOtherKeys=1` in `[settings]` of settings.ini) to send them in xterm's modifyOtherKeys form (`ESC [ 27 ; mod ; code ~`), which emacs reads (C-M-% for query-replace-regexp).
+  ConPTY does not pass on the app's request for this form (`CSI > 4 ; 1 m`), so it is a setting; in bash those keys would type stray text
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu). Double-click selects a word,
   triple-click a whole line (a wrapped line as one)

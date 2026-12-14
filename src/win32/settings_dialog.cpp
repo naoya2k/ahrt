@@ -26,6 +26,8 @@ enum : int {
     kIdLinearLight = 314,
     kIdLanguage = 315,
     kIdBoldStyle = 316,
+    kIdModifyOtherKeys = 317,
+    kIdTabs = 318,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -70,8 +72,9 @@ int Snap(const TrackRow& r, int v) {
 }
 constexpr int kRowCount = (int)(sizeof(kTrackRows) / sizeof(kTrackRows[0]));
 constexpr int kFontRows = 2;       // 先頭のこの数の行はフォントの行(この後ろに少し間を空ける)
+constexpr int kAnimationRow = 10;  // この行から後ろは「アニメーション」の枠に入れる(それより前は「見た目」の枠)
 constexpr int kSlowSpeedRow = 11;  // この行の前に「ゆっくりにするキー」を置く
-static_assert(kSlowSpeedRow < kRowCount);
+static_assert(kAnimationRow < kSlowSpeedRow && kSlowSpeedRow < kRowCount);
 
 const wchar_t* const kSlowKeyNames[] = {L"右 Ctrl", L"左 Ctrl", L"なし(ゆっくりにしない)"};
 // 太字の表し方の一覧(BoldStyle の順)
@@ -91,21 +94,26 @@ struct DialogState {
     HFONT font = nullptr;
     AppSettings saved;     // ファイルに保存されている設定(これと違えば「保存」を押せる)
     bool syncing = false;  // 画面の値を設定に合わせている間(入力欄の変更の知らせを無視する)
+    int page = 0;                          // タブの何枚目を出しているか(言語を変えて作り直しても保つ)
+    std::vector<HWND> pages[2];            // タブの各枚の中身
+    std::vector<HWND>* collecting = nullptr;   // 作っているコントロールを入れる先(タブの外なら nullptr)
 };
 DialogState g_dialog;
 
 // 配置(96 DPI のピクセル。この窓は DPI を気にしない窓として作るので、Windows が拡大する。OpenSettingsDialog)
-constexpr int kMargin = 16;
+constexpr int kMargin = 22;        // 窓の縁から中身まで(枠の内側に収まるように)
+constexpr int kGroupInset = 9;     // 窓の縁から枠まで
 constexpr int kLabelWidth = 190;
 constexpr int kTrackWidth = 240;
 constexpr int kValueWidth = 56;
-constexpr int kRowHeight = 36;
+constexpr int kRowHeight = 33;
 constexpr int kClientWidth = kMargin + kLabelWidth + kTrackWidth + 8 + kValueWidth + kMargin;
 
 HWND Child(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, g_dialog.hwnd,
                              (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, (WPARAM)g_dialog.font, FALSE);
+    if(g_dialog.collecting) g_dialog.collecting->push_back(c);   // タブの何枚目の中身か
     return c;
 }
 
@@ -166,6 +174,7 @@ void SyncControls() {
     CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdModifyOtherKeys, g_dialog.settings->modifyOtherKeys ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdBoldStyle, CB_SETCURSEL, (WPARAM)g_dialog.settings->boldStyle, 0);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
@@ -197,7 +206,16 @@ LRESULT CALLBACK TrackProc(HWND track, UINT message, WPARAM wParam, LPARAM lPara
     if(message == WM_NCDESTROY) RemoveWindowSubclass(track, TrackProc, id);
     return DefSubclassProc(track, message, wParam, lParam);
 }
+// タブの n 枚目の中身だけを出す
+void ShowPage(int n) {
+    g_dialog.page = n;
+    for(int i = 0; i < 2; ++i)
+        for(HWND c : g_dialog.pages[i]) ShowWindow(c, i == n ? SW_SHOW : SW_HIDE);
+}
+
 int CreateControls() {
+    g_dialog.pages[0].clear();
+    g_dialog.pages[1].clear();
     int y = kMargin;
     auto addTrackRow = [&](int i) {
         const TrackRow& r = kTrackRows[i];
@@ -234,32 +252,39 @@ int CreateControls() {
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kLanguageNames[i], kLanguageNamesEn[i]));
         y += kRowHeight;
     }
+    const int checkW = kClientWidth - kMargin * 2;
+    // 枠(グループボックス)。中身を作った後に作り、重なりの順でいちばん下に置く(中身の上に描かれないように)
+    int groupTop = 0;
+    auto beginGroup = [&]() {
+        y += 4;
+        groupTop = y;
+        y += 22;   // 見出しの分
+    };
+    auto endGroup = [&](const wchar_t* title) {
+        y += 6;
+        Child(L"BUTTON", title, BS_GROUPBOX, kGroupInset, groupTop, kClientWidth - kGroupInset * 2, y - groupTop, -1);
+        y += 8;
+    };
+    // タブ: 「端末」(ふつうの端末にもある設定)と「光とアニメーション」(AHRT ならではの効果)の2枚。開くと「端末」が先に見える。
+    // タブは見出しの帯だけにして、中身はその下に窓の地の色で並べる(タブの中の白い地に、つまみや文字の灰色の地が浮かないように)
+    {
+        HWND tabs = Child(WC_TABCONTROLW, L"", WS_TABSTOP | WS_CLIPSIBLINGS, kGroupInset, y + 4,
+                          kClientWidth - kGroupInset * 2, 26, kIdTabs);
+        TCITEMW item{};
+        item.mask = TCIF_TEXT;
+        item.pszText = (LPWSTR)Tr(L"端末", L"Terminal");
+        SendMessageW(tabs, TCM_INSERTITEMW, 0, (LPARAM)&item);   // W 版を明示(TabCtrl_InsertItem は A 版になる)
+        item.pszText = (LPWSTR)Tr(L"光とアニメーション", L"Light and animation");
+        SendMessageW(tabs, TCM_INSERTITEMW, 1, (LPARAM)&item);
+        TabCtrl_SetCurSel(tabs, g_dialog.page);
+        y += 4 + 26 + 12;
+    }
+    const int paneTop = y;
+    // 1 枚目「端末」: フォント、文字の大きさと行間、太字、キー入力、シェル、起動したときの大きさ
+    g_dialog.collecting = &g_dialog.pages[0];
     addFontRow(Tr(L"半角フォント(等幅)", L"Font (monospace)"), kIdFont, mono);
     addFontRow(Tr(L"全角フォント(日本語)", L"Wide font (Japanese)"), kIdWideFont, japanese);
-    for(int i = 0; i < kRowCount; ++i) {
-        if(i == kFontRows) y += 8;
-        if(i == kSlowSpeedRow) {
-            Child(L"STATIC", Tr(L"ゆっくりにするキー", L"Slow-motion key"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
-            HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                               kMargin + kLabelWidth + 6, y + 2, kTrackWidth - 12, 200, kIdSlowKey);
-            for(int k = 0; k < 3; ++k)
-                SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kSlowKeyNames[k], kSlowKeyNamesEn[k]));
-            y += kRowHeight;
-        }
-        addTrackRow(i);
-    }
-    const int checkW = kClientWidth - kMargin * 2;
-    Child(L"BUTTON", Tr(L"どのキーでも、押している間はゆっくり(1/2 の速さ)", L"Any key: slow motion while held (1/2 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
-          kMargin, y + 2, checkW, 24, kIdAnyKeySlow);
-    y += 28;
-    Child(L"BUTTON", Tr(L"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)",
-                        L"Slow motion for 1/15 s after Enter (1/10 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
-          kMargin, y + 2, checkW, 24, kIdEnterSlow);
-    y += 28;
-    Child(L"BUTTON", Tr(L"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)",
-                        L"Compute light linearly (untick for the 0.2.0 look)"), WS_TABSTOP | BS_AUTOCHECKBOX,
-          kMargin, y + 2, checkW, 24, kIdLinearLight);
-    y += 28;
+    for(int i = 0; i < kFontRows; ++i) addTrackRow(i);
     {
         Child(L"STATIC", Tr(L"太字の表し方", L"Bold text"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
         HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
@@ -269,6 +294,12 @@ int CreateControls() {
         y += kRowHeight;
     }
     y += 8;
+    Child(L"BUTTON", Tr(L"C-M-% や C-; のように従来の形で表せないキーを、modifyOtherKeys の形で送る\n"
+                        L"(emacs 用。bash では、そのまま文字が入ってしまう)",
+                        L"Send keys with no traditional encoding (C-M-%, C-;) in xterm's modifyOtherKeys form\n"
+                        L"(for emacs; bash would get stray text)"),
+          WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, kMargin, y + 2, checkW, 40, kIdModifyOtherKeys);
+    y += 46;
     Child(L"STATIC", Tr(L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)",
                         L"Shell (from the next launch; pick one or type a command)"), SS_LEFT,
           kMargin, y, checkW, 20, -1);
@@ -298,7 +329,42 @@ int CreateControls() {
               kIdCurrentSize);
         y += kRowHeight;
     }
+    const int pane1End = y;
+    // 2 枚目「光とアニメーション」: 明るさと効果(光の計算も)、アニメーションの速さとゆっくりにするキー。それぞれ枠で囲む
+    y = paneTop - 8;
+    g_dialog.collecting = &g_dialog.pages[1];
+    beginGroup();
+    for(int i = kFontRows; i < kAnimationRow; ++i) addTrackRow(i);
+    Child(L"BUTTON", Tr(L"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)",
+                        L"Compute light linearly (untick for the 0.2.0 look)"), WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdLinearLight);
+    y += 28;
+    endGroup(Tr(L"光と花火", L"Light and sparks"));
+    beginGroup();
+    for(int i = kAnimationRow; i < kRowCount; ++i) {
+        if(i == kSlowSpeedRow) {
+            Child(L"STATIC", Tr(L"ゆっくりにするキー", L"Slow-motion key"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+            HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                               kMargin + kLabelWidth + 6, y + 2, kTrackWidth - 12, 200, kIdSlowKey);
+            for(int k = 0; k < 3; ++k)
+                SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kSlowKeyNames[k], kSlowKeyNamesEn[k]));
+            y += kRowHeight;
+        }
+        addTrackRow(i);
+    }
+    Child(L"BUTTON", Tr(L"どのキーでも、押している間はゆっくり(1/2 の速さ)", L"Any key: slow motion while held (1/2 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdAnyKeySlow);
+    y += 28;
+    Child(L"BUTTON", Tr(L"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)",
+                        L"Slow motion for 1/15 s after Enter (1/10 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdEnterSlow);
+    y += 28;
+    endGroup(Tr(L"アニメーション", L"Animation"));
+    g_dialog.collecting = nullptr;
+    y = std::max(y, pane1End) + 6;
+    Child(L"STATIC", L"", SS_ETCHEDHORZ, kGroupInset, y, kClientWidth - kGroupInset * 2, 2, -1);
     y += 12;
+    ShowPage(g_dialog.page);
     const int buttonW = 110, buttonH = 28;
     Child(L"BUTTON", Tr(L"端末のリセット…", L"Reset terminal…"), WS_TABSTOP | BS_PUSHBUTTON, kMargin, y, buttonW, buttonH, kIdReset);
     Child(L"BUTTON", Tr(L"既定に戻す", L"Defaults"), WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - buttonW * 3 - 16, y,
@@ -343,6 +409,14 @@ void Changed() {
 
 LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch(message) {
+    case WM_NOTIFY: {
+        const NMHDR* n = (const NMHDR*)lParam;
+        if(n->idFrom == kIdTabs && n->code == TCN_SELCHANGE) {
+            ShowPage(TabCtrl_GetCurSel(n->hwndFrom));
+            return 0;
+        }
+        break;
+    }
     case WM_HSCROLL: {
         int id = GetDlgCtrlID((HWND)lParam);
         int row = id - kIdFirstTrack;
@@ -438,10 +512,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         case kIdAnyKeySlow:
         case kIdEnterSlow:
         case kIdLinearLight:
+        case kIdModifyOtherKeys:
             if(HIWORD(wParam) == BN_CLICKED) {
                 bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
                 else if(LOWORD(wParam) == kIdEnterSlow) g_dialog.settings->enterSlow = on;
+                else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
                 else g_dialog.settings->linearLight = on;
                 Changed();
             }
@@ -507,7 +583,7 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
     } restore{previous};
     static bool registered = false;
     if(!registered) {
-        INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS};
+        INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS | ICC_TAB_CLASSES};
         InitCommonControlsEx(&icc);
         WNDCLASSW wc{};
         wc.lpfnWndProc = SettingsProc;
@@ -534,6 +610,7 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
     g_dialog.hwnd = CreateWindowExW(kDialogExStyle, L"AhrtSettings", Tr(L"設定", L"Settings"), kDialogStyle,
                                     0, 0, 100, 100, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     if(!g_dialog.hwnd) return;
+    g_dialog.page = 0;   // 開くときは「見た目」から
     int clientH = CreateControls();
     SyncControls();
 

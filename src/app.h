@@ -71,6 +71,11 @@ public:
     void TypeChar(char32_t ch, bool control);
     // Alt を押しながら文字が打たれた(ESC を前につけて送る。ch = 0 なら ESC だけ)
     void TypeAltChar(char32_t ch);
+    // Ctrl を押しながらのキーで、OS が文字を作らなかったもの(日本語のキーボードの Ctrl+Alt+キー、Ctrl+% など)。
+    // ch は Ctrl・Alt を外したときにできる文字。送ったら true
+    //   * Ctrl+Alt+英字や @[\]^_?: ESC + 制御文字(C-M-a = ESC ^A。いつも)
+    //   * それ以外: 設定の modifyOtherKeys が有効なら ESC [ 27 ; 修飾 ; 文字コード ~(C-M-% = ESC [ 27 ; 8 ; 37 ~)
+    bool KeyWithoutChar(char32_t ch, KeyModifiers mods);
     // マウスホイール。notches は回した段数(正 = 奥へ = 上へ)。col / row はマウスのあるセル
     void Wheel(int notches, int col, int row, bool shift, bool control);
     // スクロールバッファをさかのぼって見る位置を動かす(正 = 過去へ)

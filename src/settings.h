@@ -22,6 +22,10 @@ struct AppSettings {
     SlowKey slowKey = SlowKey::RightCtrl;
     bool anyKeySlow = false;      // どのキーでも、押している間は kAnyKeySpeed の速さにする
     bool enterSlow = false;       // Enter を押した直後の kEnterSlowSeconds 秒は kEnterSlowSpeed の速さにする
+    // Ctrl+記号・Ctrl+数字・Ctrl+Alt+記号のように、従来の送り方では表せないキーを、xterm の modifyOtherKeys の形
+    // (ESC [ 27 ; 修飾 ; 文字コード ~)で送る。emacs の C-M-% や C-; などのため。アプリが頼んだか(CSI > 4 ; 1 m)は
+    // ConPTY が握りつぶして分からないので、設定で決める。bash などでは、この形がそのまま文字として入ってしまう
+    bool modifyOtherKeys = false;
     // 光をリニア(光の量)で計算する: 文字のアンチエイリアス、重ね合わせ、加算、ブルームを物理的に正しく混ぜる。
     // 外すと、ガンマのかかった値のまま計算する(0.2.0 までの描き方。見比べ用)
     bool linearLight = true;
