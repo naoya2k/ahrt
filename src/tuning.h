@@ -97,6 +97,7 @@ struct Tuning {
     float bulkFadeIn;           // 2行以上の出現: 元の色になるまで(tick)
     float revealFadeIn;         // 再表示: 元の色になるまで(tick)
     float eraseFade;            // 消去のフェードアウト(tick)
+    float eraseStartLight;      // 消え始めた瞬間の光の量(リニア)
     float follow;               // 移動の追従率(4tick あたり)
     float cursorSettle;         // カーソルが落ち着いたとみなすまで(tick)
     float cursorHideGrace;      // カーソルの非表示がこの時間続いたら消す(tick)
@@ -205,6 +206,7 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
         {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
         {"erase.fadeMs", &T::eraseFade, float(53 / kMsToTicks), float(53 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"erase.startLight", &T::eraseStartLight, 0.5f, 0.5f, 0, 1, "", 1},
         {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},
         {"cursor.settleMs", &T::cursorSettle, float(10 / kMsToTicks), float(10 / kMsToTicks), 0, 1000, "ms", kMsToTicks},
         {"cursor.hideGraceMs", &T::cursorHideGrace, 250, 250, 0, 5000, "ms", kMsToTicks},

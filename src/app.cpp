@@ -434,6 +434,7 @@ void App::ApplySettings() {
     c.bulk.fadeInTicks = tune.bulkFadeIn;
     c.reveal.fadeInTicks = tune.revealFadeIn;
     c.fadeTicks = tune.eraseFade;
+    c.fadeStart = tune.eraseStartLight;
     c.follow = tune.follow;
     c.cursorSettleTicks = tune.cursorSettle;
     c.cursorHideGraceTicks = tune.cursorHideGrace;

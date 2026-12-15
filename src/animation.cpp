@@ -149,12 +149,14 @@ static bool AnimateMove(float t, const AnimState& s, const AnimationConfig& c,
 }
 
 // 消去: 背景色へ溶ける(フェードアウト)。終わったら文字を捨てる
+// 消去のフェード: 不透明度で、下の背景(そのセルの背景色)へ溶かす。消え始めた瞬間に fadeStart(0.5 なら半分)にし、
+// そこから 0 へ下げる。光をリニアで計算するときは、不透明度の重ね合わせも光の量で混ざるので、光の量でちょうど半分になる。
+// 色を背景色へ寄せるやり方と違い、色のついた背景の上でも黒っぽいしみにならず、重なった新しい文字を暗く隠さない
 static bool AnimateVanish(float t, const AnimState&, const AnimationConfig& c,
                           const GlyphLook& base, GlyphLook& out) {
     out = base;
     if(!c.fadeEnabled || t >= c.fadeTicks) return false;
-    out.color = Lerp(out.color, kDefaultBg, t / c.fadeTicks);
-    out.fade *= 1.0f - t / c.fadeTicks;
+    out.alpha *= std::clamp(c.fadeStart, 0.0f, 1.0f) * (1.0f - t / c.fadeTicks);   // 残っている不透明度
     return true;
 }
 

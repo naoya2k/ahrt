@@ -658,6 +658,23 @@ int main() {
         CHECK(!animating && v.ParticleCount() == 0);
     }
 
+    Test("消去のフェード: 不透明度で背景へ溶かす。消え始めた瞬間は半分から始めて、0 へ下げる。色は変えない");
+    {
+        AnimationConfig c;
+        AnimState s;
+        s.active = true;
+        GlyphLook base, out;
+        base.color = Rgb(255, 255, 255);
+        CHECK(AnimateGlyph(AnimKind::Vanish, 0.0f, s, c, base, out));
+        CHECK(std::fabs(out.alpha - 0.5f) < 1e-3f && out.color == base.color);
+        AnimateGlyph(AnimKind::Vanish, c.fadeTicks * 0.5f, s, c, base, out);
+        CHECK(std::fabs(out.alpha - 0.25f) < 1e-3f);
+        CHECK(!AnimateGlyph(AnimKind::Vanish, c.fadeTicks, s, c, base, out));
+        c.fadeStart = 1.0f;   // 1 なら元の濃さから
+        AnimateGlyph(AnimKind::Vanish, 0.0f, s, c, base, out);
+        CHECK(std::fabs(out.alpha - 1.0f) < 1e-3f);
+    }
+
     Test("IME の変換中の文字列: カーソルから並べ、右端を越える全角は次の行へ折り返す");
     {
         std::vector<int> index;
