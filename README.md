@@ -218,6 +218,9 @@ Put `--settings <file>` first (`bin/ahrt.exe --settings try.ini`) to read and wr
 if it does not exist, AHRT starts with the defaults and creates it when you save. Use it to try settings without touching your own.
 Fine-grained effect values (spark shape and light, bloom, lens flare and more) are not in the settings window: write them in the `[tuning]` section of settings.ini (listed in [doc/TUNING.md](doc/TUNING.md), in Japanese).
 **Ctrl+Shift+F5** reloads settings.ini and applies it at once.
+**Ctrl+Shift+F11** shows or hides a frame graph in the bottom-right corner (or start with `AHRT_FRAMEGRAPH=1`).
+It scrolls through the last 300 frames, drawn additively over the text: the cyan line is the frame interval and the orange bars are
+the time each frame took to update and draw (0–50 ms, with marks at 60 and 30 fps). It stops when nothing is animating.
 
 On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR automatically. Ordinary text keeps the \"SDR content brightness\", while the bell, sparks, bold light and bloom cores glow brighter than white. At startup, on a switch and on reload, a badge such as \"HDR 591 nit\" shows in the top-right corner for a few seconds (in HDR its letters light up from white to the peak brightness), and the title shows it while HDR is on. The `hdr.*` tuning keys set the peak brightness and more.
 

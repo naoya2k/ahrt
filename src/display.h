@@ -60,4 +60,6 @@ public:
     virtual void InkCenter(char32_t ch, int cells, float& cx, float& cy) = 0;
     virtual int Palette(char32_t ch, Color* colors, int max) = 0;
     virtual DisplayStats Stats() const = 0;
+    // このフレームで表示の状態を進めるのにかかった時間(ms)。フレームのグラフの処理時間に足す
+    virtual void NoteTickMs(double) {}
 };

@@ -90,14 +90,18 @@ void App::Frame(bool waited) {
         scale = std::min(scale, speed * AppSettings::kEnterSlowSpeed);
     dt *= scale;
     display->SetTimeScale(scale);
+    double tickMs = 0;
     if(dirty_ || animating_) {
+        Clock::time_point tickStart = Clock::now();
         animating_ = visual.Tick(screen, dt, realDt);
+        tickMs = std::chrono::duration<double, std::milli>(Clock::now() - tickStart).count();
         LogTick(dt);
         syncHeldFrames_ = 0;
         packetsSinceTick_ = 0;
         bytesSinceTick_ = 0;
         dirty_ = false;
     }
+    display->NoteTickMs(tickMs);
     display->Draw(screen, visual, selection);
     // 変換中の文字列の動き(押しのけ、下線、走る光)が続いている間は描き続ける
     needsDraw_ = display->CompositionAnimating();

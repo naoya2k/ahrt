@@ -852,6 +852,128 @@ void Renderer::CaptureFrame() {
     PostMessageW(hwnd_, WM_AHRT_CAPTURED, ok ? 1 : 0, 0);
 }
 
+// バックバッファ(後処理の後の、画面に出す絵)へ Direct2D で描くための描き先
+bool Renderer::EnsureBackBitmap() {
+    if(backBitmap_) return true;
+    IDXGISurface* surface = nullptr;
+    if(FAILED(swapChain_->GetBuffer(0, __uuidof(IDXGISurface), reinterpret_cast<void**>(&surface)))) return false;
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM,
+                          D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    HRESULT hr = dc_->CreateBitmapFromDxgiSurface(surface, &props, &backBitmap_);
+    surface->Release();
+    if(FAILED(hr)) { backBitmap_ = nullptr; return false; }
+    return true;
+}
+
+void Renderer::SetFrameGraph(bool on) {
+    if(on == frameGraph_) return;
+    frameGraph_ = on;
+    graphHead_ = graphCount_ = 0;
+    graphLastStart_.QuadPart = 0;
+    if(!on && badgeT_ < 0.0f) SafeRelease(backBitmap_);
+}
+
+// フレームのグラフ: 横軸は直近のフレーム(右端が今)、縦軸は時間(ms。下が 0、上が 50ms)。
+// 線 = フレームの間隔(1/fps)、棒 = そのフレームの処理時間。16.7ms と 33.3ms(60fps / 30fps)に目盛り。
+// 止まっていた後の最初のフレーム(間隔が 250ms を超える)は間隔を描かず、線をそこで切る。
+// 下地は敷かず、すべて加算で重ねる(端末の文字は見えたまま)
+void Renderer::DrawFrameGraph(const LARGE_INTEGER& frameStart) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const double freq = (double)frequency_.QuadPart;
+    FrameSample sample;
+    sample.workMs = (float)(tickMs_ + (now.QuadPart - frameStart.QuadPart) * 1000.0 / freq);
+    if(graphLastStart_.QuadPart != 0) {
+        sample.intervalMs = (float)((frameStart.QuadPart - graphLastStart_.QuadPart) * 1000.0 / freq);
+        sample.gap = sample.intervalMs > 250.0f;
+    }
+    graphLastStart_ = frameStart;
+    graph_[graphHead_] = sample;
+    graphHead_ = (graphHead_ + 1) % kGraphSamples;
+    graphCount_ = std::min(graphCount_ + 1, kGraphSamples);
+    if(!EnsureBackBitmap()) return;
+
+    // 大きさ: 文字の大きさに合わせる(1 フレーム = step px)
+    const float size = std::max(11.0f, cell_.fontHeight * 0.95f);
+    const float step = std::max(1.0f, std::round(cell_.fontHeight / 16.0f));
+    const float w = step * kGraphSamples, h = std::round(size * 4.5f);
+    const float margin = std::round(size * 0.6f);
+    float right = width_ - margin;
+    if(minimapShown_) right = std::min(right, minimapRect_.left - margin);
+    const float left = right - w, bottom = height_ - margin, top = bottom - h;
+    const float kTopMs = 50.0f;
+    auto Y = [&](float ms) { return bottom - std::min(ms, kTopMs) / kTopMs * h; };
+    // 明るさ(HDR の描き先は scRGB: 1 = 80 nit。SDR は 0〜1)。ふつうの白を超えない
+    const float white = hdr_ ? hdrWhite_ : 1.0f;
+    auto C = [&](float r, float g, float b) { return D2D1::ColorF(r * white, g * white, b * white, 1.0f); };
+
+    dc_->SetTarget(backBitmap_);
+    dc_->BeginDraw();
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+    // 枠の底と目盛り(60fps / 30fps)
+    brush_->SetColor(C(0.10f, 0.10f, 0.12f));
+    dc_->DrawLine(D2D1::Point2F(left, bottom + 0.5f), D2D1::Point2F(right, bottom + 0.5f), brush_, 1.0f);
+    brush_->SetColor(C(0.07f, 0.09f, 0.07f));
+    dc_->DrawLine(D2D1::Point2F(left, Y(1000.0f / 60) + 0.5f), D2D1::Point2F(right, Y(1000.0f / 60) + 0.5f), brush_, 1.0f);
+    brush_->SetColor(C(0.09f, 0.07f, 0.05f));
+    dc_->DrawLine(D2D1::Point2F(left, Y(1000.0f / 30) + 0.5f), D2D1::Point2F(right, Y(1000.0f / 30) + 0.5f), brush_, 1.0f);
+    // 古い順に並べる(i = 0 がいちばん古い。右端に今のフレーム)
+    auto At = [&](int i) -> const FrameSample& {
+        return graph_[(graphHead_ - graphCount_ + i + kGraphSamples) % kGraphSamples];
+    };
+    const float x0 = right - step * graphCount_;
+    // 処理時間の棒(橙)。上限を超えたものは明るく
+    for(int i = 0; i < graphCount_; ++i) {
+        const FrameSample& s = At(i);
+        const float x = x0 + step * i;
+        brush_->SetColor(s.workMs > kTopMs ? C(0.55f, 0.18f, 0.05f) : C(0.30f, 0.15f, 0.03f));
+        dc_->FillRectangle(D2D1::RectF(x, Y(s.workMs), x + step, bottom), brush_);
+    }
+    // フレームの間隔の線(水色)。止まっていた後の所で切る
+    brush_->SetColor(C(0.15f, 0.55f, 0.65f));
+    const float stroke = std::max(1.0f, step * 1.25f);
+    for(int i = 1; i < graphCount_; ++i) {
+        const FrameSample& a = At(i - 1);
+        const FrameSample& b = At(i);
+        if(a.gap || b.gap) continue;
+        dc_->DrawLine(D2D1::Point2F(x0 + step * (i - 0.5f), Y(a.intervalMs)),
+                      D2D1::Point2F(x0 + step * (i + 0.5f), Y(b.intervalMs)), brush_, stroke);
+    }
+    // 数字: 直近 0.5 秒の平均(fps、間隔、処理時間)
+    float sumInterval = 0, sumWork = 0;
+    int n = 0;
+    for(int i = graphCount_ - 1; i >= 0 && sumInterval < 500.0f; --i) {
+        const FrameSample& s = At(i);
+        if(s.gap) break;
+        sumInterval += s.intervalMs;
+        sumWork += s.workMs;
+        ++n;
+    }
+    IDWriteTextFormat* format = nullptr;
+    IDWriteTextLayout* layout = nullptr;
+    wchar_t text[96];
+    if(n > 0) swprintf(text, 96, L"%.0f fps   %.1f ms / frame   work %.1f ms",
+                       n * 1000.0f / sumInterval, sumInterval / n, sumWork / n);
+    else swprintf(text, 96, L"-- fps   work %.1f ms", sample.workMs);
+    if(SUCCEEDED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                           DWRITE_FONT_STRETCH_NORMAL, size * 0.72f, L"en-us", &format)) &&
+       SUCCEEDED(dwrite_->CreateTextLayout(text, (UINT32)wcslen(text), format, w, 100, &layout))) {
+        DWRITE_TEXT_METRICS m{};
+        layout->GetMetrics(&m);
+        GlyphShape shape;
+        shape.layout = layout;
+        DrawTextLight(shape, left, top - m.height, C(0.55f, 0.58f, 0.6f), true);
+    }
+    SafeRelease(layout);
+    SafeRelease(format);
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    dc_->EndDraw();
+    dc_->SetTarget(nullptr);
+}
+
 void Renderer::DrawHdrBadge() {
     if(badgeT_ < 0.0f) return;
     LARGE_INTEGER now;
@@ -859,22 +981,12 @@ void Renderer::DrawHdrBadge() {
     badgeT_ += (float)((now.QuadPart - badgeLast_.QuadPart) / (double)frequency_.QuadPart);
     badgeLast_ = now;
     const float kIn = 0.25f, kHold = 3.5f, kOut = 1.0f;
-    if(badgeT_ >= kHold + kOut) {   // 消えた: 描き先を捨てる(次の切り替えまで要らない)
+    if(badgeT_ >= kHold + kOut) {   // 消えた: 描き先を捨てる(次の切り替えまで要らない。グラフを出していれば残す)
         badgeT_ = -1.0f;
-        SafeRelease(backBitmap_);
+        if(!frameGraph_) SafeRelease(backBitmap_);
         return;
     }
-    if(!backBitmap_) {
-        IDXGISurface* surface = nullptr;
-        if(FAILED(swapChain_->GetBuffer(0, __uuidof(IDXGISurface), reinterpret_cast<void**>(&surface)))) return;
-        D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM,
-                              D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-        HRESULT hr = dc_->CreateBitmapFromDxgiSurface(surface, &props, &backBitmap_);
-        surface->Release();
-        if(FAILED(hr)) { backBitmap_ = nullptr; badgeT_ = -1.0f; return; }
-    }
+    if(!EnsureBackBitmap()) { badgeT_ = -1.0f; return; }
     // 濃さ: すっと出て、しばらく残り、ゆっくり消える
     float fade = badgeT_ < kIn ? badgeT_ / kIn
                : badgeT_ < kHold ? 1.0f : 1.0f - (badgeT_ - kHold) / kOut;
@@ -1322,6 +1434,7 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     QueryPerformanceCounter(&beforeEnd);
     PostProcess();
     DrawHdrBadge();
+    if(frameGraph_) DrawFrameGraph(start);
     if(!captureBase_.empty()) CaptureFrame();
     swapChain_->Present(1, 0);
 
