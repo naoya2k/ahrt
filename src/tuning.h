@@ -96,6 +96,19 @@ struct Tuning {
     float recolorHueSpeed;      // 色相の回転(度/tick)
     float bulkFadeIn;           // 2行以上の出現: 元の色になるまで(tick)
     float revealFadeIn;         // 再表示: 元の色になるまで(tick)
+    float ligaturePop;          // 合字の形の変化: ふくらんで戻るまで(tick)
+    float ligaturePopScale;     // 最大の拡大(0.6 で 1.6 倍)
+    float ligatureGlow;         // 光が引くまで(tick)
+    float ligatureHueSpeed;     // 色相の回転(度/tick)
+    float ligatureIntensity;    // 光った瞬間の明るさの上乗せ
+    float ligatureSparks;       // 継ぎ目1つあたりの火花の数
+    float ligatureRainbow;      // 光と火花の虹色の混ぜ具合(0 = 文字の色、1 = 虹色)
+    // 合字が切れた(離れた)とき
+    float ligatureSplitPopScale;
+    float ligatureSplitGlow;
+    float ligatureSplitIntensity;
+    float ligatureSplitRainbow;
+    float ligatureSplitSparks;
     float eraseFade;            // 消去のフェードアウト(tick)
     float follow;               // 移動の追従率(4tick あたり)
     float cursorSettle;         // カーソルが落ち着いたとみなすまで(tick)
@@ -204,6 +217,18 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"recolor.hueSpeed", &T::recolorHueSpeed, 720, 720, 0, 10000, "deg/s", kPerSecondToPerTick},
         {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
         {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
+        {"ligature.popMs", &T::ligaturePop, 350, 350, 0, 5000, "ms", kMsToTicks},
+        {"ligature.popScale", &T::ligaturePopScale, 0.6f, 0.6f, 0, 10, "", 1},
+        {"ligature.glowMs", &T::ligatureGlow, 900, 900, 0, 5000, "ms", kMsToTicks},
+        {"ligature.hueSpeed", &T::ligatureHueSpeed, 960, 960, 0, 10000, "deg/s", kPerSecondToPerTick},
+        {"ligature.intensity", &T::ligatureIntensity, 3, 3, 0, 20, "", 1},
+        {"ligature.sparks", &T::ligatureSparks, 24, 24, 0, 200, "", 1},
+        {"ligature.rainbow", &T::ligatureRainbow, 1, 1, 0, 1, "", 1},
+        {"ligature.split.popScale", &T::ligatureSplitPopScale, 0.15f, 0.15f, 0, 10, "", 1},
+        {"ligature.split.glowMs", &T::ligatureSplitGlow, 500, 500, 0, 5000, "ms", kMsToTicks},
+        {"ligature.split.intensity", &T::ligatureSplitIntensity, 1, 1, 0, 20, "", 1},
+        {"ligature.split.rainbow", &T::ligatureSplitRainbow, 0, 0, 0, 1, "", 1},
+        {"ligature.split.sparks", &T::ligatureSplitSparks, 0, 0, 0, 200, "", 1},
         {"erase.fadeMs", &T::eraseFade, float(53 / kMsToTicks), float(53 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
         {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},
         {"cursor.settleMs", &T::cursorSettle, float(10 / kMsToTicks), float(10 / kMsToTicks), 0, 1000, "ms", kMsToTicks},

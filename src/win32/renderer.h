@@ -70,6 +70,9 @@ public:
     // カラーの絵文字の主な色(最大 max 個)。ふつうの文字なら 0。Visual層が花火の色に使う。
     // 描いている途中(Draw の中)では呼ばない(絵文字の絵を作るのに、自分で描き始めるため)
     int Palette(char32_t ch, Color* colors, int max) override;
+    // 合字: 半角の文字の並びを、フォントの前後の文字による形の置き換えをかけて並べ、文字ごとの形
+    // (字形の番号。その文字だけのときと同じなら 0)を返す。style は 1 = 太字、2 = 斜体
+    void ShapeRun(const char32_t* text, int n, int style, uint16_t* forms) override;
 
     // ブルーム(しきい値・幅・強さ)とレンズフレア(ゴーストの間隔・ハロー・色収差・大きさによる弱め)の細かい値は
     // tune(tuning.h)にある。光の量で描くときは、にじみの薄い裾がガンマで明るく見える(光の量の 0.05 は、
@@ -189,9 +192,15 @@ private:
     static constexpr float kEmojiSupersample = 2.0f;
     EmojiSprite* Sprite(char32_t ch, int cells);   // 無ければ作る(描いている途中では呼ばない)
 
-    // 1文字ぶんの形。セルの左上を原点にした値
+    // 1文字ぶんの形。セルの左上を原点にした値。
+    // ふつうは layout(1文字のレイアウト)で描く。合字の形(字形の番号)は face と glyph で描く
     struct GlyphShape {
         IDWriteTextLayout* layout = nullptr;
+        IDWriteFontFace* face = nullptr;   // 合字の形のとき(face は primaryFaces_ のもの。ここでは解放しない)
+        UINT16 glyph = 0;
+        float emSize = 0;
+        float originX = 0;          // 字形の原点(ベースラインの左端)のセルの左端からの位置
+        bool Drawable() const { return layout || face; }
         float originY = 0;          // レイアウトの上端(ベースラインを半角フォントにそろえる)
         float inkCX = 0, inkCY = 0; // インクの範囲の中心(拡大の支点)
         // セルに収めるための縮小率(1 = そのまま)。半角の ★ など、フォントに無い字を
@@ -235,6 +244,19 @@ private:
     // style: 書体の違い(kStyleHeavy | kStyleItalic)。違う書体の字はセルからはみ出してよい(縮めない)
     static constexpr int kStyleHeavy = 1, kStyleItalic = 2, kStyleCount = 4;
     const GlyphShape& Shape(char32_t ch, int cells, int style = 0);
+    // 描く文字の形(合字の形なら、その字形)と書体
+    const GlyphShape& ShapeOf(const GlyphDraw& d, int style);
+    const GlyphShape& FormShape(UINT16 glyph, int style);
+    int StyleOf(const GlyphDraw& d) const;
+    int StyleOfBits(int bits) const;   // VisualTerminal::shapeRun の style(1 = 太字、2 = 斜体)から
+    // 拡大の変換(インクの中心か、合字の真ん中を支点に)
+    D2D1::Matrix3x2F ZoomOf(const GlyphDraw& d, const GlyphShape& shape) const;
+    // 形を (x, y)(セルの左上)に描く(いまのブラシ・変換のまま)
+    void DrawShape(const GlyphShape& shape, float x, float y);
+    // 書体ごとの半角フォントの顔(合字の形を描く。合字は、この顔で並べたものだけを使う)
+    IDWriteFontFace* primaryFaces_[4] = {};
+    void CapturePrimaryFaces();
+    std::unordered_map<uint32_t, GlyphShape> formShapes_;   // 合字の形(字形の番号 | 書体 << 16)
     // 下線(セルごとに、同じ形・同じ色の続きをまとめて引く)
     void DrawUnderlines(const TerminalScreen& screen);
     // スクロールバッファをさかのぼって見ている間、右端に出す全体の縮小(ミニマップ)と、見ている範囲の枠

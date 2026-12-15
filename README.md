@@ -58,6 +58,15 @@ A line of output ripples in from left to right, with sparks firing along the wav
 The wave takes longer for longer lines, but never drags (its length grows with the square root of the
 character count). Bulk output just fades in quietly, so `ls` and `cat` stay calm.
 
+### Ligatures
+
+With a ligature font such as Cascadia Code or Fira Code, `->`, `=>`, `!=`, `===`, `<=` and friends are drawn
+as joined shapes. When one forms while you type (`-` then `>`), or falls apart, the whole ligature swells
+from its middle and flashes a rainbow that flows left to right, while big rainbow sparks shoot up and down
+from the seam where the two characters joined. A ligature falling apart is quieter: a small swell and a short
+glow in the text's own color. Joining and splitting each have their own `[tuning]` values
+(`ligature.rainbow=0` glows in the text's color instead of a rainbow).
+
 ### Editing and scrolling
 
 Inserted text pushes the rest of the line aside; deleted text pulls it back.
@@ -170,6 +179,10 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Full-width (CJK) characters, surrogate pairs and color emoji
 - Bold (three ways, see above), italic, and underlines: single, double, curly, dotted, dashed, with their own color
   (`58`; colon forms like `4:3` and `58:2::r:g:b`)
+- Programming-font ligatures (on by default; untick *Use ligatures* in the settings window, or `ligatures=0`).
+  These fonts keep one glyph per cell and swap in contextual forms (OpenType `calt`), so AHRT shapes each run of
+  same-style half-width text with DirectWrite and draws each cell with the glyph it gets; every character still
+  slides, glows and fades on its own. Colors do not break a ligature; bold/italic boundaries and wide characters do
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does
 - Ctrl+Alt+letter sends ESC + control character (C-M-a is `ESC ^A`), even on keyboard layouts where Windows makes no character for Ctrl+Alt.
   Keys with no traditional encoding, such as Ctrl+Alt+% or Ctrl+;, send nothing by default; tick the modifyOtherKeys box in the settings window

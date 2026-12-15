@@ -28,6 +28,7 @@ enum : int {
     kIdBoldStyle = 316,
     kIdModifyOtherKeys = 317,
     kIdTabs = 318,
+    kIdLigatures = 319,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -175,6 +176,7 @@ void SyncControls() {
     SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdModifyOtherKeys, g_dialog.settings->modifyOtherKeys ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdLigatures, g_dialog.settings->ligatures ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdBoldStyle, CB_SETCURSEL, (WPARAM)g_dialog.settings->boldStyle, 0);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
@@ -293,6 +295,10 @@ int CreateControls() {
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kBoldStyleNames[k], kBoldStyleNamesEn[k]));
         y += kRowHeight;
     }
+    Child(L"BUTTON", Tr(L"合字(リガチャ)を使う(Cascadia Code などの -> や != を、つながった形で描く)",
+                        L"Use ligatures (draw -> and != as joined shapes in fonts like Cascadia Code)"),
+          WS_TABSTOP | BS_AUTOCHECKBOX, kMargin, y + 2, checkW, 24, kIdLigatures);
+    y += 28;
     y += 8;
     Child(L"BUTTON", Tr(L"C-M-% や C-; のように従来の形で表せないキーを、modifyOtherKeys の形で送る\n"
                         L"(emacs 用。bash では、そのまま文字が入ってしまう)",
@@ -513,11 +519,13 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         case kIdEnterSlow:
         case kIdLinearLight:
         case kIdModifyOtherKeys:
+        case kIdLigatures:
             if(HIWORD(wParam) == BN_CLICKED) {
                 bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
                 else if(LOWORD(wParam) == kIdEnterSlow) g_dialog.settings->enterSlow = on;
                 else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
+                else if(LOWORD(wParam) == kIdLigatures) g_dialog.settings->ligatures = on;
                 else g_dialog.settings->linearLight = on;
                 Changed();
             }

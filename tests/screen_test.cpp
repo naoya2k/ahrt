@@ -550,6 +550,14 @@ int main() {
         CHECK(near(d.bulkFadeIn, c.bulk.fadeInTicks) && near(d.revealFadeIn, c.reveal.fadeInTicks) &&
               near(d.eraseFade, c.fadeTicks) && near(d.follow, c.follow) &&
               near(d.cursorSettle, c.cursorSettleTicks) && near(d.cursorHideGrace, c.cursorHideGraceTicks));
+        CHECK(near(d.ligaturePop, c.ligature.popTicks) && near(d.ligaturePopScale, c.ligature.popScale) &&
+              near(d.ligatureGlow, c.ligature.glowTicks) && near(d.ligatureHueSpeed, c.ligature.hueSpeed) &&
+              near(d.ligatureIntensity, c.ligature.glowIntensity) && near(d.ligatureSparks, (float)c.ligature.sparks) &&
+              near(d.ligatureRainbow, c.ligature.rainbow));
+        CHECK(near(d.ligatureSplitPopScale, c.ligature.split.popScale) && near(d.ligatureSplitGlow, c.ligature.split.glowTicks) &&
+              near(d.ligatureSplitIntensity, c.ligature.split.glowIntensity) &&
+              near(d.ligatureSplitRainbow, c.ligature.split.rainbow) &&
+              near(d.ligatureSplitSparks, (float)c.ligature.split.sparks));
         CHECK(near(d.sparkLifeMin, 50) && near(d.sparkLifeRange, 40) && near(d.sparkHot, 12) && near(d.sparkInterval, 12));
         CHECK(d.burstStartDelay == 30.0f);   // ms から直しても、tick の値がちょうどになる(丸めの誤差で時刻がずれない)
         // 重ね方: 既定 → [tuning] → いまの描き方の節
@@ -590,6 +598,152 @@ int main() {
         t.Feed("a");
         v.Tick(t.screen, 4);
         CHECK(v.stats.fireworks == 0 && v.ParticleCount() == 0);
+    }
+
+    Test("合字: 形が変わった合字は全体の真ん中を支点に光る。初めて出た合字・同じ形のままの文字は光らない");
+    {
+        Term t;
+        VisualTerminal v;
+        int calls = 0;
+        // 「->」の「-」を 200、「>」を 201 の形にするフォントのつもり
+        v.shapeRun = [&](const char32_t* text, int n, int, uint16_t* forms) {
+            ++calls;
+            for(int i = 0; i < n; ++i) forms[i] = 0;
+            for(int i = 0; i + 1 < n; ++i)
+                if(text[i] == U'-' && text[i + 1] == U'>') { forms[i] = 200; forms[i + 1] = 201; }
+        };
+        auto at = [&](int col, int row) { return v.Find(t.screen.CellAt(col, row).id); };
+        t.Feed("a-");
+        v.Tick(t.screen, 4);
+        CHECK(at(1, 0) && at(1, 0)->form == 0 && v.stats.ligatures == 0);
+        t.Feed(">");
+        v.Tick(t.screen, 4);
+        const VisualGlyph* minus = at(1, 0);
+        const VisualGlyph* arrow = at(2, 0);
+        CHECK(minus && minus->form == 200 && arrow && arrow->form == 201);
+        CHECK(v.stats.ligatures == 1);
+        // 火花は「-」と「>」の継ぎ目(「-」のセルの右端)から
+        CHECK(v.seamsX.size() == 1 && std::fabs(v.seamsX[0] - 2 * kCellWidth) < 1e-3f);
+        CHECK(v.stats.ligatureSplits == 0 && !minus->Anim(AnimKind::Ligature).split && v.ParticleCount() > 0);
+        // 「-」も「>」も光り、支点は「->」の真ん中(「-」のセルの右端、「>」のセルの左端)。「a」は光らない
+        CHECK(minus->Anim(AnimKind::Ligature).active && arrow->Anim(AnimKind::Ligature).active);
+        CHECK(!at(0, 0)->Anim(AnimKind::Ligature).active);
+        CHECK(std::fabs(minus->Anim(AnimKind::Ligature).fromX - kCellWidth) < 1e-3f);
+        CHECK(std::fabs(arrow->Anim(AnimKind::Ligature).fromX - 0.0f) < 1e-3f);
+        std::vector<GlyphDraw> list;
+        v.CollectGlyphs(list);
+        bool pivoted = false;
+        for(const GlyphDraw& d : list)
+            if(d.ch == U'-' && d.form == 200 && d.pivot) pivoted = true;
+        CHECK(pivoted);
+        // 何も変わらない更新では、並べ直さず(覚えた結果を使い)、光らせない
+        int before = calls;
+        v.Tick(t.screen, 4);
+        CHECK(calls == before && v.stats.ligatures == 0);
+        // 合字が崩れた(「>」を消した)ら、残った「-」も形が戻って光る
+        t.Feed("\b\x1b[K");
+        v.Tick(t.screen, 4);
+        CHECK(at(1, 0) && at(1, 0)->form == 0 && v.stats.ligatures == 1);
+        // 継ぎ目は、消えた「>」のいた側(「-」の右端)。切れたので、控えめな光(既定では虹色も火花も無し)
+        CHECK(v.seamsX.size() == 1 && std::fabs(v.seamsX[0] - 2 * kCellWidth) < 1e-3f);
+        CHECK(v.stats.ligatureSplits == 1 && at(1, 0)->Anim(AnimKind::Ligature).split);
+        {
+            GlyphLook base, out;
+            base.color = Rgb(200, 200, 200);
+            AnimateGlyph(AnimKind::Ligature, 10.0f, at(1, 0)->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(out.color == base.color && out.intensity > 1.0f);   // 文字の色のまま光る
+        }
+        // 「->」の間に空白を入れて分けると、空白の真ん中から(「-」「>」の両方が光っても、継ぎ目は1つ)
+        t.Feed(">");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.ligatures == 1 && v.seamsX.size() == 1);
+        t.Feed("\b\x1b[@ ");   // 「>」の前に1文字分あけて、空白を書く(「a- >」)
+        v.Tick(t.screen, 4);
+        CHECK(at(1, 0)->form == 0 && at(3, 0)->form == 0);
+        CHECK(v.stats.ligatures == 2 && v.stats.ligatureSplits == 2 && v.seamsX.size() == 1 &&
+              std::fabs(v.seamsX[0] - 2.5f * kCellWidth) < 1e-3f);
+        // 空白を消してつなぎ直すと、また継ぎ目から
+        t.Feed("\b\x1b[P");
+        v.Tick(t.screen, 4);
+        CHECK(at(1, 0)->form == 200 && v.seamsX.size() == 1 && std::fabs(v.seamsX[0] - 2 * kCellWidth) < 1e-3f);
+
+        // 隣り合う別々の合字(「==」と「__」)は、1つの合字として扱わない。
+        // 並びを境目で切って並べ直しても形が変わらなければ、つながっていない
+        {
+            Term tj;
+            VisualTerminal vj;
+            vj.shapeRun = [&](const char32_t* text, int n, int, uint16_t* forms) {
+                for(int i = 0; i < n; ++i) forms[i] = 0;
+                for(int i = 0; i + 1 < n; ++i) {
+                    if(text[i] == U'=' && text[i + 1] == U'=' && !forms[i]) { forms[i] = 300; forms[i + 1] = 301; ++i; }
+                    else if(text[i] == U'_' && text[i + 1] == U'_' && !forms[i]) { forms[i] = 400; forms[i + 1] = 401; ++i; }
+                }
+            };
+            auto atj = [&](int col) { return vj.Find(tj.screen.CellAt(col, 0).id); };
+            tj.Feed("x==_");
+            vj.Tick(tj.screen, 4);
+            tj.Feed("_");
+            vj.Tick(tj.screen, 4);
+            CHECK(atj(1)->form == 300 && atj(3)->form == 400 && atj(4)->form == 401);
+            CHECK(vj.stats.ligatures == 1 && !atj(1)->Anim(AnimKind::Ligature).active &&
+                  !atj(2)->Anim(AnimKind::Ligature).active);
+            CHECK(atj(3)->Anim(AnimKind::Ligature).active &&
+                  std::fabs(atj(3)->Anim(AnimKind::Ligature).fromX - kCellWidth) < 1e-3f);   // 支点は「__」の真ん中
+            CHECK(vj.seamsX.size() == 1 && std::fabs(vj.seamsX[0] - 4 * kCellWidth) < 1e-3f);
+
+            // 「==」の手前に文字を入れて行を書き直すと、2つの「=」のどちらが動いたかが入れ替わることがある。
+            // 形の組の集まりは同じなので、光らせない
+            Term tk;
+            VisualTerminal vk;
+            vk.shapeRun = vj.shapeRun;
+            tk.Feed("x ==");
+            vk.Tick(tk.screen, 4);
+            tk.Feed("\b\ba==");   // 「=」の上から「a==」と書き直す(readline の挿入と同じ)
+            vk.Tick(tk.screen, 4);
+            CHECK(vk.Find(tk.screen.CellAt(3, 0).id)->form == 300 && vk.Find(tk.screen.CellAt(4, 0).id)->form == 301);
+            CHECK(vk.stats.ligatures == 0 && vk.seamsX.empty());
+        }
+
+        // 一度に出た合字(cat の出力など)は光らない
+        Term t2;
+        VisualTerminal v2;
+        v2.shapeRun = v.shapeRun;
+        t2.Feed("x->y\r\nz->w");
+        v2.Tick(t2.screen, 4);
+        const VisualGlyph* g = v2.Find(t2.screen.CellAt(1, 1).id);
+        CHECK(g && g->form == 200 && !g->Anim(AnimKind::Ligature).active && v2.stats.ligatures == 0);
+        // 形を忘れたら、次の更新で決め直す(光らない)
+        v2.ResetForms();
+        v2.Tick(t2.screen, 4);
+        g = v2.Find(t2.screen.CellAt(1, 1).id);
+        CHECK(g && g->form == 200 && v2.stats.ligatures == 0);
+        // 合字の効果を全部切ったら、形は決めるが、光らせず、つながりも確かめない(境目で並べ直さない)
+        {
+            Term te;
+            VisualTerminal ve;
+            int shapes = 0;
+            ve.shapeRun = [&](const char32_t* text, int n, int style, uint16_t* forms) {
+                ++shapes;
+                v.shapeRun(text, n, style, forms);
+            };
+            LigatureConfig& lc = ve.config.ligature;
+            lc.popScale = lc.split.popScale = lc.glowIntensity = lc.split.glowIntensity = 0;
+            lc.rainbow = lc.split.rainbow = 0;
+            lc.sparks = lc.split.sparks = 0;
+            te.Feed("a-");
+            ve.Tick(te.screen, 4);
+            te.Feed(">");
+            ve.Tick(te.screen, 4);
+            const VisualGlyph* m = ve.Find(te.screen.CellAt(1, 0).id);
+            CHECK(m && m->form == 200 && !m->Anim(AnimKind::Ligature).active && ve.stats.ligatures == 0);
+            CHECK(shapes == 2);   // 行ごとに1回ずつ並べるだけ
+        }
+        // 合字を使わない(shapeRun が無い)なら、形はいつも 0
+        Term t3;
+        VisualTerminal v3;
+        t3.Feed("->");
+        v3.Tick(t3.screen, 4);
+        CHECK(v3.Find(t3.screen.CellAt(0, 0).id)->form == 0);
     }
 
     Test("花火: 1文字の入力でだけ文字の中心から出て、いつか消え、アニメーションが止まる");

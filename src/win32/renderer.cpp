@@ -445,6 +445,7 @@ bool Renderer::CreateFonts() {
     probe->GetLineMetrics(&line, 1, &lines);
     baseline_ = line.baseline;
     probe->Release();
+    CapturePrimaryFaces();
 
     // 下線の位置と太さ: 半角フォントの値(ベースラインから下へ)。セルの中に収める
     float position = baseline_ + 2.0f, thickness = 1.0f;   // 測れないときの値
@@ -462,6 +463,8 @@ bool Renderer::CreateFonts() {
 void Renderer::ReleaseFonts() {
     for(auto& kv : shapes_) SafeRelease(kv.second.layout);
     shapes_.clear();
+    formShapes_.clear();   // 顔は primaryFaces_ のもの(下で解放する)
+    for(auto& face : primaryFaces_) SafeRelease(face);
     for(auto& kv : sprites_) {
         SafeRelease(kv.second.bitmap);
         SafeRelease(kv.second.linearBitmap);
@@ -1298,6 +1301,189 @@ int Renderer::Palette(char32_t ch, Color* colors, int max) {
 }
 
 // ---------------------------------------------------------------------------
+// 合字(リガチャ)
+//
+// 文字の並びを DirectWrite のレイアウトで並べ、描く代わりに、並べた結果の字形(glyph run)を受け取る。
+// フォントの前後の文字による形の置き換え(calt・liga)は、レイアウトが既定でかける。
+// 文字ごとに、その文字だけのときの字形(cmap)と違えば、その字形の番号を形として返す。
+// 半角フォントの顔で並べた字形だけを使う(フォントに無い文字を別のフォントで代わりに描いた所は、合字にしない)
+// ---------------------------------------------------------------------------
+namespace {
+// レイアウトが並べた字形を受け取る(描かない)
+struct GlyphRunSink : IDWriteTextRenderer {
+    // 受け取った字形の使い道: 顔を1つ覚える(primary が null のとき)か、文字ごとの形を決める
+    IDWriteFontFace* primary = nullptr;
+    IDWriteFontFace* firstFace = nullptr;      // 最初に受け取った顔(AddRef 済み)
+    const char32_t* text = nullptr;
+    const int* charOf = nullptr;               // UTF-16 の位置 → 文字の番号
+    uint16_t* forms = nullptr;
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if(id == __uuidof(IUnknown) || id == __uuidof(IDWritePixelSnapping) || id == __uuidof(IDWriteTextRenderer)) {
+            *out = this;
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* disabled) override { *disabled = TRUE; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* m) override { *m = {1, 0, 0, 1, 0, 0}; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* ppd) override { *ppd = 1; return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT, FLOAT, DWRITE_MEASURING_MODE, const DWRITE_GLYPH_RUN* run,
+                                           const DWRITE_GLYPH_RUN_DESCRIPTION* desc, IUnknown*) override {
+        if(!firstFace && run->fontFace) {
+            firstFace = run->fontFace;
+            firstFace->AddRef();
+        }
+        if(!forms || run->fontFace != primary || !desc->clusterMap) return S_OK;
+        const UINT32 base = desc->textPosition, length = desc->stringLength;
+        for(UINT32 i = 0; i < length; ++i) {
+            const int ch = charOf[base + i];
+            if(base + i > 0 && charOf[base + i - 1] == ch) continue;   // サロゲートの後半
+            const UINT16 cluster = desc->clusterMap[i];
+            // この文字がまとまり(cluster)の先頭か。まとまりの字形の数
+            const bool head = i == 0 || desc->clusterMap[i - 1] != cluster;
+            UINT32 next = i + 1;
+            while(next < length && desc->clusterMap[next] == cluster) ++next;
+            const UINT32 glyphEnd = next < length ? desc->clusterMap[next] : run->glyphCount;
+            if(glyphEnd != (UINT32)cluster + 1u) continue;   // 1文字が2つ以上の字形になった: 置き換えない
+            if(!head) { forms[ch] = kHiddenForm; continue; } // 前の文字とまとめて1つの字形になった: 何も描かない
+            UINT32 cp = text[ch];
+            UINT16 alone = 0;
+            run->fontFace->GetGlyphIndices(&cp, 1, &alone);
+            const UINT16 glyph = run->glyphIndices[cluster];
+            if(glyph != alone && glyph != kHiddenForm) forms[ch] = glyph;
+        }
+        return S_OK;
+    }
+    static constexpr uint16_t kHiddenForm = 0xFFFF;
+};
+}   // namespace
+
+int Renderer::StyleOfBits(int bits) const {
+    return ((bits & 1) && boldStyle == BoldStyle::Heavy ? kStyleHeavy : 0) | ((bits & 2) ? kStyleItalic : 0);
+}
+
+int Renderer::StyleOf(const GlyphDraw& d) const {
+    if(d.cells == 2 && IsColorEmoji(d.ch)) return 0;
+    return StyleOfBits((d.bold ? 1 : 0) | (d.italic ? 2 : 0));
+}
+
+// 書体ごとに、半角フォントで「M」を並べて、使われる顔を覚える(合字はこの顔で並べたものだけを使う)
+void Renderer::CapturePrimaryFaces() {
+    for(int s = 0; s < kStyleCount; ++s) {
+        SafeRelease(primaryFaces_[s]);
+        IDWriteTextLayout* layout = nullptr;
+        if(!formats_[s][Narrow] ||
+           FAILED(dwrite_->CreateTextLayout(L"M", 1, formats_[s][Narrow], 1000.0f, 1000.0f, &layout))) continue;
+        GlyphRunSink sink;
+        layout->Draw(nullptr, &sink, 0, 0);
+        primaryFaces_[s] = sink.firstFace;   // AddRef 済み
+        layout->Release();
+    }
+}
+
+void Renderer::ShapeRun(const char32_t* text, int n, int style, uint16_t* forms) {
+    for(int i = 0; i < n; ++i) forms[i] = 0;
+    const int s = StyleOfBits(style);
+    if(n <= 0 || !dwrite_ || !primaryFaces_[s] || !formats_[s][Narrow]) return;
+    std::wstring w;
+    std::vector<int> charOf;
+    w.reserve(n);
+    charOf.reserve(n);
+    for(int i = 0; i < n; ++i) {
+        wchar_t units[2];
+        int length = ToUtf16(text[i], units);
+        for(int k = 0; k < length; ++k) {
+            w.push_back(units[k]);
+            charOf.push_back(i);
+        }
+    }
+    IDWriteTextLayout* layout = nullptr;
+    if(FAILED(dwrite_->CreateTextLayout(w.data(), (UINT32)w.size(), formats_[s][Narrow], 100000.0f,
+                                        (float)cell_.height * 4, &layout))) return;
+    GlyphRunSink sink;
+    sink.primary = primaryFaces_[s];
+    sink.text = text;
+    sink.charOf = charOf.data();
+    sink.forms = forms;
+    layout->Draw(nullptr, &sink, 0, 0);
+    SafeRelease(sink.firstFace);
+    layout->Release();
+}
+
+// 合字の形(字形の番号)を描くための形。原点はセルの左上で、送り幅をセルの真ん中に置く
+// (1文字のレイアウトと同じ。レイアウトは真ん中寄せ)。インクの範囲はフォントの字形の値から
+const Renderer::GlyphShape& Renderer::FormShape(UINT16 glyph, int style) {
+    uint32_t key = glyph | ((uint32_t)style << 16);
+    auto it = formShapes_.find(key);
+    if(it != formShapes_.end()) return it->second;
+    GlyphShape shape;
+    shape.inkCX = cell_.width * 0.5f;
+    shape.inkCY = cell_.height * 0.5f;
+    IDWriteFontFace* face = primaryFaces_[style];
+    if(face && glyph != GlyphRunSink::kHiddenForm && formats_[style][Narrow]) {
+        shape.face = face;
+        shape.glyph = glyph;
+        shape.emSize = formats_[style][Narrow]->GetFontSize();
+        DWRITE_FONT_METRICS fm{};
+        DWRITE_GLYPH_METRICS gm{};
+        face->GetMetrics(&fm);
+        if(fm.designUnitsPerEm > 0 && SUCCEEDED(face->GetDesignGlyphMetrics(&glyph, 1, &gm, FALSE))) {
+            const float unit = shape.emSize / fm.designUnitsPerEm;
+            const float advance = gm.advanceWidth * unit;
+            const float box = cell_.width * std::max(1.0f, std::round(advance / cell_.width));
+            shape.originX = (box - advance) * 0.5f;
+            shape.originY = baseline_;
+            const float left = gm.leftSideBearing * unit, right = ((float)gm.advanceWidth - gm.rightSideBearing) * unit;
+            const float top = ((float)gm.topSideBearing - gm.verticalOriginY) * unit;
+            const float bottom = ((float)gm.advanceHeight - gm.bottomSideBearing - gm.verticalOriginY) * unit;
+            if(right > left && bottom > top) {
+                shape.inkCX = shape.originX + (left + right) * 0.5f;
+                shape.inkCY = baseline_ + (top + bottom) * 0.5f;
+            }
+        }
+    }
+    return formShapes_.emplace(key, shape).first->second;
+}
+
+const Renderer::GlyphShape& Renderer::ShapeOf(const GlyphDraw& d, int style) {
+    if(d.form != 0 && d.cells == 1) return FormShape(d.form, style);
+    return Shape(d.ch, d.cells, style);
+}
+
+D2D1::Matrix3x2F Renderer::ZoomOf(const GlyphDraw& d, const GlyphShape& shape) const {
+    D2D1::Matrix3x2F m = D2D1::Matrix3x2F::Identity();
+    const D2D1_POINT_2F ink = D2D1::Point2F(d.x + shape.inkCX, d.y + shape.inkCY);
+    if(shape.fit != 1.0f) m = D2D1::Matrix3x2F::Scale(shape.fit, shape.fit, ink);
+    if(d.look.scale != 1.0f) {
+        // 合字の形の変化では、合字の全体の真ん中を支点にする(セルごとの支点だと、つながった形がばらける)
+        D2D1_POINT_2F pivot = d.pivot ? D2D1::Point2F(d.x + d.pivotX, d.y + d.pivotY) : ink;
+        m = m * D2D1::Matrix3x2F::Scale(d.look.scale, d.look.scale, pivot);
+    }
+    return m;
+}
+
+void Renderer::DrawShape(const GlyphShape& shape, float x, float y) {
+    if(shape.layout) {
+        dc_->DrawTextLayout(D2D1::Point2F(x, y + shape.originY), shape.layout, brush_,
+                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    } else if(shape.face) {
+        DWRITE_GLYPH_RUN run{};
+        run.fontFace = shape.face;
+        run.fontEmSize = shape.emSize;
+        run.glyphCount = 1;
+        run.glyphIndices = &shape.glyph;
+        dc_->DrawGlyphRun(D2D1::Point2F(x + shape.originX, y + shape.originY), &run, brush_);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 描画
 // ---------------------------------------------------------------------------
 void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
@@ -1403,8 +1589,7 @@ void Renderer::DrawTextLight(const GlyphShape& shape, float x, float y, D2D1_COL
         D2D1_COLOR_F part{std::min(rest.r, 1.0f), std::min(rest.g, 1.0f), std::min(rest.b, 1.0f), 1};
         brush_->SetColor(part);
         if(!first || additiveFirst) dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-        dc_->DrawTextLayout(D2D1::Point2F(x, y + shape.originY), shape.layout, brush_,
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        DrawShape(shape, x, y);
         rest = {rest.r - part.r, rest.g - part.g, rest.b - part.b, 1};
         if(std::max({rest.r, rest.g, rest.b}) <= 1e-4f) break;
     }
@@ -1689,14 +1874,12 @@ bool Renderer::DrawGlyphLayer(ID2D1Bitmap1* target, std::vector<DarkGlyph>& list
     dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
     for(const DarkGlyph& g : list) {
         const GlyphDraw& d = g.d;
-        const GlyphShape& shape = Shape(d.ch, d.cells, g.style);
+        const GlyphShape& shape = ShapeOf(d, g.style);
+        if(!shape.Drawable()) continue;
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
         if(d.clipped) dc_->PushAxisAlignedClip(D2D1::RectF(0, d.clipTop, (float)width_, d.clipBottom),
                                                D2D1_ANTIALIAS_MODE_ALIASED);
-        float scale = d.look.scale * shape.fit;
-        dc_->SetTransform(scale != 1.0f
-            ? D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(d.x + shape.inkCX, d.y + shape.inkCY))
-            : D2D1::Matrix3x2F::Identity());
+        dc_->SetTransform(ZoomOf(d, shape));
         DrawTextLight(shape, d.x, d.y, g.dark, true);
         dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         if(d.clipped) dc_->PopAxisAlignedClip();
@@ -1830,10 +2013,9 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     for(GlyphDraw d : list_) {
         if(d.look.alpha <= 0.0f) continue;
         const bool emoji = d.cells == 2 && IsColorEmoji(d.ch);
-        const int style = emoji ? 0 : ((d.bold && boldStyle == BoldStyle::Heavy ? kStyleHeavy : 0) |
-                                       (d.italic ? kStyleItalic : 0));
-        const GlyphShape& shape = Shape(d.ch, d.cells, style);
-        if(!shape.layout) continue;
+        const int style = StyleOf(d);
+        const GlyphShape& shape = ShapeOf(d, style);
+        if(!shape.Drawable()) continue;
         bool overlapped = false;
         // 変換中は、カーソルより後ろの文字を押しのけて描く
         if(compShift_ > 0.0f) {
@@ -1882,10 +2064,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             dc_->PushAxisAlignedClip(D2D1::RectF(0, d.clipTop, (float)width_, d.clipBottom),
                                      D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        float scale = d.look.scale * shape.fit;
-        D2D1::Matrix3x2F zoom = scale != 1.0f
-            ? D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(d.x + shape.inkCX, d.y + shape.inkCY))
-            : D2D1::Matrix3x2F::Identity();
+        D2D1::Matrix3x2F zoom = ZoomOf(d, shape);
         EmojiSprite* sprite = (colorMatrix_ && d.cells == 2 && IsColorEmoji(d.ch)) ? Sprite(d.ch, d.cells) : nullptr;
         if(sprite) {
             // カラーの絵文字: 絵に、明るさ(HDR の倍率。1 を超えるとブルームとレンズフレアで光る)と

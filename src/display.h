@@ -59,5 +59,10 @@ public:
     // 文字のインクの中心(花火を出す位置)と、カラーの絵文字の主な色(花火の色)
     virtual void InkCenter(char32_t ch, int cells, float& cx, float& cy) = 0;
     virtual int Palette(char32_t ch, Color* colors, int max) = 0;
+    // 合字: 半角の文字の並びの、文字ごとの形(VisualTerminal::shapeRun)。合字の無い描き方では何もしない(全部 0)
+    virtual void ShapeRun(const char32_t* text, int n, int style, uint16_t* forms) {
+        (void)text; (void)style;
+        for(int i = 0; i < n; ++i) forms[i] = 0;
+    }
     virtual DisplayStats Stats() const = 0;
 };

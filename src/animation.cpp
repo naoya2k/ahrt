@@ -124,6 +124,28 @@ static bool AnimateReveal(float t, const AnimState&, const AnimationConfig& c,
 #endif
 }
 
+// 合字の形が変わった: 合字の全体が真ん中を支点にふくらんで戻り(支点は描画側が GlyphDraw::pivot で使う)、
+// 虹色に光って元の色へ戻る。虹色は合字の左から右へ流れる(セルごとに、真ん中からの距離 fromX で色相をずらす)
+static bool AnimateLigature(float t, const AnimState& s, const AnimationConfig& c,
+                            const GlyphLook& base, GlyphLook& out) {
+    const LigatureConfig& p = c.ligature;
+    // つながったときと切れたときで、強さを変える
+    const float popScale = s.split ? p.split.popScale : p.popScale;
+    const float glowTicks = s.split ? p.split.glowTicks : p.glowTicks;
+    const float glowIntensity = s.split ? p.split.glowIntensity : p.glowIntensity;
+    const float rainbow = s.split ? p.split.rainbow : p.rainbow;
+    out = base;
+    if(t >= p.popTicks && t >= glowTicks) return false;
+    if(t < p.popTicks && p.popTicks > 0)
+        out.scale *= 1.0f + popScale * std::sin(3.14159265f * t / p.popTicks);
+    if(t < glowTicks && glowTicks > 0) {
+        float k = 1.0f - t / glowTicks;
+        out.color = Lerp(out.color, Rainbow(t * p.hueSpeed + s.fromX * p.hueSpread, 1.0f), k * rainbow);
+        out.intensity = 1.0f + glowIntensity * k;   // HDR: 形が変わった瞬間がいちばん明るい
+    }
+    return true;
+}
+
 // 2行以上でも、行が続いていて(間に空いた行が無い)、全部で30文字以内なら「数文字」の扱いにする。
 // コマンドの短い出力と次のプロンプトが同じ更新で届いたときに、1行ずつ届いたときと同じに見せるため
 AnimKind ClassifyAppear(int newGlyphs, int newRows, bool rowsContiguous) {
@@ -165,6 +187,7 @@ static const Animation kAnimations[kAnimKindCount] = {
     {"recolor", AnimateRecolor},
     {"bulk",   AnimateBulk},
     {"reveal", AnimateReveal},
+    {"ligature", AnimateLigature},
     {"move",   AnimateMove},
     {"vanish", AnimateVanish},
 };
@@ -1169,6 +1192,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     for(size_t i = 0; i < bulkEmoji.size() && i < kBulkEmojiFires; ++i)
         if(bulkEmoji[i] != left && bulkEmoji[i] != right) fire(*bulkEmoji[i]);
 
+    // 合字の形を決め直す(文字の状態の入れ替えが済んだ後に見る)
+    UpdateForms(screen);
+
     // パーティクルの時間を進め、寿命が尽きたものを捨てる
     bool animating = false;
     for(size_t i = 0; i < particles_.size();) {
@@ -1481,6 +1507,7 @@ bool BellAt(float t, BellDraw& out, float bellPeak, float bellRadius) {
 // セルの大きさの変更
 // ---------------------------------------------------------------------------
 void VisualTerminal::SetCellMetrics(const CellMetrics& cell) {
+    if(!(cell == cell_)) ResetForms();   // フォントが変われば合字の形(字形の番号)も変わる
     float sx = (float)cell.width / cell_.width, sy = (float)cell.height / cell_.height;
     cell_ = cell;
     if(sx == 1.0f && sy == 1.0f) return;
@@ -1660,6 +1687,284 @@ void VisualTerminal::SparkClick(float x, float y) {
     ++stats.fireworks;
 }
 
+// ---------------------------------------------------------------------------
+// 合字(リガチャ)
+//
+// Cascadia Code や Fira Code のようなプログラミング用のフォントは、「->」「!=」「===」などを、
+// 文字の数(セルの数)を変えずに、前後の文字に合わせた形へ置き換える(OpenType の calt)。
+// 「->」なら「-」が矢印の軸、「>」が矢じりの形になり、並ぶと1本の矢印に見える。「!=」なら「!」が
+// 2セル分の幅の ≠ になり、「=」は何も描かない形になる。どちらも1文字 = 1つの形なので、
+// 文字ごとの表示の状態(滑る・光る)はそのまま使える。
+//
+// 行を、半角の文字が同じ書体で続く並びに分け、並びごとに描画側(shapeRun)に形を決めてもらう。
+// 結果は並びの中身で覚えておく(同じ行を何度も並べ直さない)。
+// 前の更新で形を決めた文字の形が変わったら、その文字を含む合字の全体(形が置き換わっている文字の続き)を光らせる。
+// 初めて見る文字は光らせない(cat で合字だらけのファイルを出しても、光らない)
+// ---------------------------------------------------------------------------
+void VisualTerminal::ResetForms() {
+    formCache_.clear();
+    joinCache_.clear();
+    for(auto& kv : glyphs_) {
+        kv.second.form = 0;
+        kv.second.formKnown = false;
+        kv.second.joinLeft = kv.second.joinRight = 0;
+    }
+}
+
+void VisualTerminal::UpdateForms(const TerminalScreen& screen) {
+    seamsX.clear();
+    if(!shapeRun) return;
+    // 合字の効果(ふくらみ・光・火花)が1つも無いなら、合字の形を描くだけでよい。
+    // どの文字が同じ合字か(境目ごとの並べ直し)も、形の変化を探すことも要らない
+    const LigatureConfig& lc = config.ligature;
+    const bool effects = lc.popScale > 0 || lc.split.popScale > 0 || lc.glowIntensity > 0 ||
+                         lc.split.glowIntensity > 0 || (lc.rainbow > 0 && lc.glowTicks > 0) ||
+                         (lc.split.rainbow > 0 && lc.split.glowTicks > 0) || lc.sparks > 0 || lc.split.sparks > 0;
+    if(effects != formCacheJoins_) {   // 覚えている結果は、つながりを確かめたかどうかが違う
+        formCache_.clear();
+        formCacheJoins_ = effects;
+    }
+    const int cols = screen.Columns();
+    std::vector<char32_t> text(cols);
+    std::vector<GlyphId> ids(cols);
+    std::vector<uint16_t> forms(cols);
+    std::vector<uint8_t> changed(cols);
+    std::vector<uint8_t> joinR(cols);   // 右隣と同じ合字につながっている
+    std::vector<uint8_t> known(cols);   // 前の更新で形を決めたことがある
+    std::vector<uint16_t> oldForms(cols);
+    auto styleOf = [](const TerminalCell& c) { return (c.bold ? 1 : 0) | (c.italic ? 2 : 0); };
+    for(int y = 0; y < screen.Rows(); ++y) {
+        int x = 0;
+        while(x < cols) {
+            const TerminalCell& first = screen.CellAt(x, y);
+            if(first.width != 1) {   // 全角(とその後続のセル)は合字にしない
+                if(first.id) {
+                    auto it = glyphs_.find(first.id);
+                    if(it != glyphs_.end()) {
+                        it->second.form = 0;
+                        it->second.formKnown = true;
+                        it->second.joinLeft = it->second.joinRight = 0;
+                    }
+                }
+                ++x;
+                continue;
+            }
+            // 半角の文字が同じ書体で続く並び(空白も含める。空白をはさむ合字は無いが、並びを分けずに済む)
+            const int style = styleOf(first);
+            const int start = x;
+            int n = 0;
+            bool ink = false;
+            uint64_t h = 1469598103934665603ull ^ (uint64_t)style;
+            while(x < cols) {
+                const TerminalCell& c = screen.CellAt(x, y);
+                if(c.width != 1 || styleOf(c) != style) break;
+                char32_t ch = c.id ? c.ch : U' ';
+                text[n] = ch;
+                ids[n] = c.id;
+                if(ch != U' ') ink = true;
+                h = (h ^ (uint64_t)ch) * 1099511628211ull;
+                ++n;
+                ++x;
+            }
+            std::fill(forms.begin(), forms.begin() + n, 0);
+            std::fill(joinR.begin(), joinR.begin() + n, 0);
+            if(n >= 2 && ink) {
+                uint64_t key = h ^ ((uint64_t)n << 48);
+                auto it = formCache_.find(key);
+                if(it == formCache_.end() || (int)it->second.forms.size() != n) {
+                    if(formCache_.size() >= 8192) formCache_.clear();   // 覚えすぎない(また並べればよい)
+                    ShapedRun shaped;
+                    shaped.forms.assign(n, 0);
+                    shaped.joinRight.assign(n, 0);
+                    shapeRun(text.data(), n, style, shaped.forms.data());
+                    // 隣り合う2文字がどちらも置き換わった形でも、同じ合字とは限らない(「===___」は「===」と「___」の
+                    // 2つの合字)。そこで、その境目で並びを2つに切って並べ直し、境目の両側の形が変わるかを見る。
+                    // 変わるなら、その2文字は同じ合字としてつながっている。切った先は境目から 8 文字まで並べる
+                    constexpr int kWindow = 8, kMaxChecks = 32;
+                    int checks = 0;
+                    std::vector<uint16_t> part(kWindow);
+                    for(int b = 1; effects && b < n; ++b) {
+                        if(!shaped.forms[b - 1] || !shaped.forms[b]) continue;
+                        // 同じ文字の続き(「======」「------」)は、1つの合字とみなす(確かめると、長い区切り線で重い)
+                        if(text[b - 1] == text[b] || ++checks > kMaxChecks) {   // 確かめすぎる並びも、つながっているとみなす
+                            shaped.joinRight[b - 1] = 1;
+                            continue;
+                        }
+                        const int l = std::max(0, b - kWindow), r = std::min(n, b + kWindow);
+                        // 同じ前後の文字なら、答えも同じ(よく似た行が続くときに、並べ直さずに済む)
+                        uint64_t jk = 1469598103934665603ull ^ ((uint64_t)style << 8) ^ (uint64_t)(b - l);
+                        for(int k = l; k < r; ++k) jk = (jk ^ (uint64_t)text[k]) * 1099511628211ull;
+                        jk ^= (uint64_t)shaped.forms[b - 1] << 32 ^ (uint64_t)shaped.forms[b] << 48;
+                        auto jit = joinCache_.find(jk);
+                        bool joinedHere;
+                        if(jit != joinCache_.end()) {
+                            joinedHere = jit->second;
+                        } else {
+                            shapeRun(text.data() + l, b - l, style, part.data());
+                            joinedHere = part[b - l - 1] != shaped.forms[b - 1];
+                            if(!joinedHere) {
+                                shapeRun(text.data() + b, r - b, style, part.data());
+                                joinedHere = part[0] != shaped.forms[b];
+                            }
+                            if(joinCache_.size() >= 8192) joinCache_.clear();
+                            joinCache_[jk] = joinedHere;
+                        }
+                        shaped.joinRight[b - 1] = joinedHere ? 1 : 0;
+                    }
+                    it = formCache_.insert_or_assign(key, std::move(shaped)).first;
+                    ++stats.shapedRuns;
+                }
+                std::copy(it->second.forms.begin(), it->second.forms.end(), forms.begin());
+                std::copy(it->second.joinRight.begin(), it->second.joinRight.end(), joinR.begin());
+            }
+            for(int i = 0; i < n; ++i) {
+                changed[i] = 0;
+                known[i] = 0;
+                oldForms[i] = 0;
+                if(!ids[i]) continue;
+                auto it = glyphs_.find(ids[i]);
+                if(it == glyphs_.end()) continue;
+                VisualGlyph& g = it->second;
+                known[i] = g.formKnown ? 1 : 0;
+                oldForms[i] = g.form;
+                if(g.formKnown && g.form != forms[i]) changed[i] = 1;
+                g.form = forms[i];
+                g.formKnown = true;
+            }
+            // 形が変わった文字を含む合字(同じ合字につながっている文字の続き)を光らせる
+            auto joined = [&](int j) { return j + 1 < n && ids[j] && ids[j + 1] && joinR[j]; };
+            const float w = (float)cell_.width;
+            struct Group { int a, b; float left, right; };   // 光らせる合字(並びの中の範囲と、左端・右端の px)
+            std::vector<Group> groups;
+            for(int i = 0; effects && i < n; ++i) {
+                if(!changed[i]) continue;
+                int a = i, b = i;
+                while(a > 0 && joined(a - 1)) --a;
+                while(joined(b)) ++b;
+                i = b;
+                // 同じ文字の入れ替わりは、形の変化ではない。「==」の手前に文字を入れると、行の書き直しから
+                // 文字の移動を求めるときに、2つの「=」のどちらが動いたかを取り違えることがある(右の「=」を
+                // その場に残し、左の「=」を右端へ動かす)。すると「=」ごとの形が入れ替わるが、見た目は何も
+                // 変わっていない。合字の文字がどれも前からあり、(文字, 形)の組の集まりが前と同じなら、光らせない
+                bool allKnown = true;
+                std::vector<std::pair<char32_t, uint16_t>> before, after;
+                for(int j = a; j <= b; ++j) {
+                    if(!known[j]) { allKnown = false; break; }
+                    before.push_back({text[j], oldForms[j]});
+                    after.push_back({text[j], forms[j]});
+                }
+                if(allKnown) {
+                    std::sort(before.begin(), before.end());
+                    std::sort(after.begin(), after.end());
+                    if(before == after) {
+                        for(int j = a; j <= b; ++j) changed[j] = 0;
+                        continue;
+                    }
+                }
+                groups.push_back({a, b, (start + a) * w, (start + b + 1) * w});
+            }
+            // 継ぎ目: 合字としてつながった・切れた、隣り合う2文字の間。
+            // 前の更新でつながっていた相手と比べる。
+            // 切れたときは、相手がまだ同じ並びにいればその間(空白をはさんで分かれたなら空白の真ん中)、
+            // 相手が消えたなら、残った文字の、相手のいた側の端
+            auto indexOf = [&](GlyphId id) {
+                for(int k = 0; k < n; ++k)
+                    if(ids[k] == id) return k;
+                return -1;
+            };
+            struct Seam { float x; bool split; Color color; };   // 継ぎ目の x(px)、切れたか、火花の色の元(文字の色)
+            std::vector<Seam> seams;
+            auto addSeam = [&](float sx, bool split, int i) {
+                for(const Seam& o : seams)
+                    if(std::fabs(o.x - sx) < w * 0.3f) return;
+                seams.push_back({sx, split, glyphs_[ids[i]].fg});
+            };
+            if(!groups.empty()) {
+                for(int i = 0; i < n; ++i) {
+                    if(!ids[i]) continue;
+                    const VisualGlyph& g = glyphs_[ids[i]];
+                    const GlyphId newRight = joined(i) ? ids[i + 1] : 0;
+                    const GlyphId newLeft = (i > 0 && joined(i - 1)) ? ids[i - 1] : 0;
+                    if(newRight && newRight != g.joinRight && (changed[i] || changed[i + 1]))
+                        addSeam((start + i + 1) * w, false, i);                           // つながった
+                    if(!changed[i]) continue;
+                    if(g.joinRight && g.joinRight != newRight) {                          // 右の相手と切れた
+                        const int k = indexOf(g.joinRight);
+                        if(k > i) addSeam(((start + i + 1) * w + (start + k) * w) * 0.5f, true, i);
+                        else if(k < 0) addSeam((start + i + 1) * w, true, i);
+                    }
+                    if(g.joinLeft && g.joinLeft != newLeft && indexOf(g.joinLeft) < 0)    // 左の相手が消えた
+                        addSeam((start + i) * w, true, i);
+                }
+                // 合字ごとに、つながったのか切れたのかを決める(つながった継ぎ目が1つでもあれば、つながった)。
+                // 継ぎ目が見つからなかった合字は、今も置き換わった形の文字があればつながった扱いで、真ん中から
+                const float cy = (float)(y * cell_.height) + cell_.height * 0.5f;
+                for(const Group& gr : groups) {
+                    bool join = false, split = false;
+                    for(const Seam& sm : seams)
+                        if(sm.x >= gr.left - w * 0.5f && sm.x <= gr.right + w * 0.5f) (sm.split ? split : join) = true;
+                    if(!join && !split) {
+                        for(int j = gr.a; j <= gr.b; ++j)
+                            if(forms[j]) join = true;
+                        addSeam((gr.left + gr.right) * 0.5f, !join, gr.a);
+                    }
+                    const bool isSplit = !join;
+                    const float center = (gr.left + gr.right) * 0.5f;
+                    for(int j = gr.a; j <= gr.b; ++j) {
+                        VisualGlyph& g = glyphs_[ids[j]];
+                        g.Anim(AnimKind::Ligature) = AnimState{};
+                        StartAnim(g, AnimKind::Ligature, config, center - (start + j) * w, cell_.height * 0.5f);
+                        g.Anim(AnimKind::Ligature).split = isSplit;
+                    }
+                    ++stats.ligatures;
+                    if(isSplit) ++stats.ligatureSplits;
+                }
+                const LigatureConfig& lc = config.ligature;
+                for(const Seam& sm : seams) {
+                    const int count = sm.split ? lc.split.sparks : lc.sparks;
+                    const float rainbow = sm.split ? lc.split.rainbow : lc.rainbow;
+                    SparkLigature(sm.x, cy, count, sm.color, rainbow);   // 数が 0 なら出さない
+                    seamsX.push_back(sm.x);
+                }
+            }
+            for(int i = 0; i < n; ++i) {
+                if(!ids[i]) continue;
+                auto it = glyphs_.find(ids[i]);
+                if(it == glyphs_.end()) continue;
+                it->second.joinRight = joined(i) ? ids[i + 1] : 0;
+                it->second.joinLeft = (i > 0 && joined(i - 1)) ? ids[i - 1] : 0;
+            }
+        }
+    }
+}
+
+// 合字の継ぎ目(x, y)から、上下へ大きめの火花を噴き出す。
+// 色は、文字の色 base と虹色を rainbow(0〜1)で混ぜたもの(0 なら文字の色だけ、1 なら虹色)
+void VisualTerminal::SparkLigature(float x, float y, int count, Color base, float rainbow) {
+    if(count <= 0 || config.sparkBrightness <= 0.0f) return;
+    const float s = cell_.Scale();
+    const Tuning& tune = config.tune;
+    uint32_t burst = nextBurst_++;
+    const float hue0 = Random() * 360.0f;
+    for(int i = 0; i < count; ++i) {
+        Particle p;
+        p.x0 = x + (Random() - 0.5f) * cell_.width * 0.3f;
+        p.y0 = y + (Random() - 0.5f) * cell_.height * 0.5f;
+        const float dir = (i % 2 == 0) ? -1.0f : 1.0f;   // 半分は上へ、半分は下へ
+        float speed = (tune.sparkSpeedMin + Random() * tune.sparkSpeedRange) * s * 2.2f;
+        p.vx = (Random() - 0.5f) * 0.4f * speed;          // 縦から ±10° くらい
+        p.vy = dir * speed;
+        p.life = (tune.sparkLifeMin + Random() * tune.sparkLifeRange) * 1.5f;
+        p.size = (tune.sparkSize + Random() * tune.sparkSizeRange) * s * 2.2f;   // ふつうの花火より大きい粒
+        p.gravity = 0.0f;
+        p.color = Lerp(base, Rainbow(hue0 + i * (360.0f / count), 1.0f), std::clamp(rainbow, 0.0f, 1.0f));
+        p.whiten = 0.4f;
+        p.burst = burst;
+        particles_.push_back(p);
+    }
+    ++stats.fireworks;
+}
+
 // カーソルが (x0, y0) から (x1, y1) へ動いた区間に、細かい火花を撒く。
 // カーソルはセルの大きさの矩形なので、矩形の中のどこかから出す。火花は進む向きの逆へ少し流れ、すぐ消える。
 // 色はカーソルに近い青白い色(花火の虹色とは違う)
@@ -1769,6 +2074,12 @@ void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {
         d.clipped = g.clipped;
         d.clipTop = g.clipTop;
         d.clipBottom = g.clipBottom;
+        d.form = g.form;
+        if(const AnimState& s = g.Anim(AnimKind::Ligature); s.active) {
+            d.pivot = true;
+            d.pivotX = s.fromX;
+            d.pivotY = s.fromY;
+        }
         out.push_back(d);
     };
     // 消えていく文字を先に描き、そのあとに残っている文字・出現する文字を上に重ねる。

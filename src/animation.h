@@ -75,6 +75,29 @@ struct RevealConfig {
     float fadeInTicks = 24.0f;      // 元の色になるまで(100ms)
 };
 
+// 合字(リガチャ)の形が変わった(「-」の後に「>」を打って矢印になった、など): 合字の全体が
+// 真ん中を支点にふくらんで戻り、虹色に光って元の色へ戻る。虹色は合字の左から右へ流れる。
+// 真ん中から虹色の火花も散らす
+struct LigatureConfig {
+    float popTicks = 84.0f;         // ふくらんで戻るまで(350ms)
+    float popScale = 0.6f;          // 最大の拡大(0.6 = 1.6倍)
+    float glowTicks = 216.0f;       // 光が引くまで(900ms)
+    float hueSpeed = 4.0f;          // 色相の回転速度(度/tick)
+    float hueSpread = 3.0f;         // 横 1px あたりの色相のずれ(度)。合字の左右で色が違う
+    float glowIntensity = 3.0f;     // 光った瞬間の明るさの上乗せ(HDR。3 なら 4倍)
+    float rainbow = 1.0f;           // 光の色をどれだけ虹色にするか(0 = 文字の色のまま光る、1 = 虹色)
+    int   sparks = 24;              // 継ぎ目1つあたりの火花の数(0 で出さない)
+    // 合字が切れた(離れた)とき。つながったときより控えめにする。
+    // ふくらみ・光が引くまで・明るさ・虹色・火花を、つながったときとは別に決める(時間と色相の速さは共通)
+    struct Split {
+        float popScale = 0.15f;
+        float glowTicks = 120.0f;   // 500ms
+        float glowIntensity = 1.0f;
+        float rainbow = 0.0f;
+        int   sparks = 0;
+    } split;
+};
+
 // ---------------------------------------------------------------------------
 // 設定: ここの数値を変えるだけで見た目が変わる(時間はすべて tick)
 // ---------------------------------------------------------------------------
@@ -93,6 +116,8 @@ struct AnimationConfig {
     RecolorConfig recolor;
     // 再表示: 前からあった文字が、また見えるようになった
     RevealConfig reveal;
+    // 合字の形の変化(shapeRun が設定されているときだけ起きる)
+    LigatureConfig ligature;
 
     // 消去: フェードアウト
     bool  fadeEnabled = true;
@@ -142,6 +167,7 @@ enum class AnimKind {
     Recolor,  // 色の付け直し: 打ち終えたキーワードに、シンタックスハイライトの色が付いた
     Bulk,     // 出現: 2行以上にわたって書かれた
     Reveal,   // 再表示: 前からあった文字がまた見えるようになった(代替画面からの復帰)
+    Ligature, // 合字の形が変わった(fromX は合字の真ん中の、セルの左上からの位置 px)
     Move,     // 文字が別のセルへ移った(スクロール・挿入・削除)
     Vanish,   // 文字が消えた(消去)
     Count
@@ -153,6 +179,7 @@ struct AnimState {
     bool active = false;
     float t = 0;                    // その効果が始まってからの時間(tick)
     float fromX = 0, fromY = 0;     // Move: 開始時の、目標位置からのずれ(px)
+    bool split = false;             // Ligature: 合字が切れた(つながったのではない)
 };
 
 // 効果関数が返す見た目
@@ -197,6 +224,13 @@ struct VisualGlyph {
     // 出た瞬間に強く光り、kEmojiLightTicks で落ち着いた明るさ(steady)になって止まる
     bool lit = false;
     float lightT = 0;
+    // 合字の形(フォントの字形の番号。0 = その文字だけのときの形)。shapeRun が決める。
+    // formKnown: 前の更新で形を決めたことがある(初めて見る文字の形が決まっても、変化とはみなさない)
+    uint16_t form = 0;
+    bool formKnown = false;
+    // 前の更新で、合字としてつながっていた左右の文字(0 = つながっていない)。
+    // 合字ができた・切れた継ぎ目を見つけるのに使う(継ぎ目から縦に火花を出す)
+    GlyphId joinLeft = 0, joinRight = 0;
 
     AnimState& Anim(AnimKind k) { return anims[(int)k]; }
     const AnimState& Anim(AnimKind k) const { return anims[(int)k]; }
@@ -290,6 +324,11 @@ struct GlyphDraw {
     bool italic = false;            // 斜体
     bool clipped = false;           // 縦の範囲 clipTop〜clipBottom(px)で切り抜いて描く
     float clipTop = 0, clipBottom = 0;
+    uint16_t form = 0;              // 合字の形(フォントの字形の番号。0 = その文字だけのときの形)
+    // 拡大の支点(セルの左上 x, y から。px)。pivot が false ならインクの中心。
+    // 合字は形がセルをまたぐので、合字の全体の真ん中を支点にする
+    bool pivot = false;
+    float pivotX = 0, pivotY = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -345,6 +384,8 @@ public:
     // 描くパーティクルを並べる
     void CollectParticles(std::vector<ParticleDraw>& out) const;
     size_t ParticleCount() const { return particles_.size(); }
+    // この更新で火花を出した合字の継ぎ目の x(px)。テスト・調査用
+    std::vector<float> seamsX;
 
     // 文字のインクの中心(セルの左上から)を答える関数。描画側(Renderer)が設定する。
     // 設定されていなければセルの中心を使う。花火を文字の中心から出すため
@@ -353,6 +394,15 @@ public:
     // 文字の主な色(最大 max 個)を colors に入れて、その数を返す関数。描画側(Renderer)が設定する。
     // カラーの絵文字なら、その絵文字の色。0 を返したら(ふつうの文字)、花火は虹色からひとつ選ぶ
     std::function<int(char32_t ch, Color* colors, int max)> glyphPalette;
+
+    // 合字(リガチャ): 半角の文字の並び text(n 文字。同じ書体)を、フォントの前後の文字による形の
+    // 置き換え(calt・liga)をかけて並べ、文字ごとの形を forms に返す関数。描画側(Renderer)が設定する。
+    // 0 = その文字だけのときと同じ形。style は 1 = 太字、2 = 斜体。
+    // 設定されていなければ合字にしない(どの文字も form = 0)
+    std::function<void(const char32_t* text, int n, int style, uint16_t* forms)> shapeRun;
+    // 合字の形を全部忘れる(フォントを変えたとき、合字を使う・使わないを切り替えたとき)。
+    // 次の Tick で形を決め直す(変化とはみなさないので光らない)
+    void ResetForms();
 
     // カーソル(ブロック)を描くか、描く位置(セルの左上、px)
     bool CursorDrawn() const { return cursorDrawn_; }
@@ -421,6 +471,9 @@ public:
         int bells = 0;          // この更新で鳴ったベルの数
         int scrolledOut = 0;    // スクロールで範囲の外へ流れ去り始めた文字の数
         int scrolledIn = 0;     // スクロールで範囲の外から滑り込み始めた文字の数
+        int ligatures = 0;      // 形が変わって光らせた合字の数
+        int ligatureSplits = 0; // そのうち、切れた(離れた)合字の数
+        int shapedRuns = 0;     // 合字のために新しく並べた(覚えていなかった)文字の並びの数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
         bool inferFromHint = false;    // 推定に、ページ送りのキーの手がかりを使ったか
@@ -446,6 +499,18 @@ private:
     void ShiftRunDelete(const TerminalScreen& screen);
     // 文字(セルの左上が x, y)のインクの中心から花火を出す。戻り値: その花火の番号
     uint32_t SpawnFirework(char32_t ch, int cells, float x, float y);
+    // 合字の形を決め直し、形が変わった合字を光らせる(Tick の中で、文字の状態が決まった後に呼ぶ)
+    void UpdateForms(const TerminalScreen& screen);
+    // 合字の継ぎ目(x, y)から、上下へ大きめの火花(色は文字の色 base と虹色を rainbow で混ぜる)
+    void SparkLigature(float x, float y, int count, Color base, float rainbow);
+    // 並べた結果(文字の並びと書体のハッシュ → 文字ごとの形と、右隣と同じ合字につながっているか)
+    struct ShapedRun {
+        std::vector<uint16_t> forms;
+        std::vector<uint8_t> joinRight;
+    };
+    std::unordered_map<uint64_t, ShapedRun> formCache_;
+    std::unordered_map<uint64_t, bool> joinCache_;   // 境目の前後の文字 → その境目でつながっているか
+    bool formCacheJoins_ = true;   // formCache_ の結果が、つながりを確かめたものか(合字の効果があるときだけ確かめる)
     void SpawnCursorTrail(float x0, float y0, float x1, float y1);
     float Random();                     // 0 以上 1 未満
 

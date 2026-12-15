@@ -135,6 +135,8 @@ private:
 
     Utf8Decoder utf8_;
     bool dirty_ = true;          // 画面内容が変わった(Tick が必要)
+    double tickMs_ = 0;          // 直前の Visual層の Tick にかかった時間(合字の並べ直しを含む。調査用)
+    BoldStyle appliedBoldStyle_ = BoldStyle::Light;   // 合字の形を決めたときの太字の表し方(変わったら決め直す)
     bool animating_ = false;     // アニメーション継続中
     bool needsDraw_ = true;      // 描き直しが要る(窓の再描画、選択の変化など)
     bool exposureDraw_ = false;  // 露出(目の慣れ)が動いている間だけ描き続ける(画面の中身は変わらない)

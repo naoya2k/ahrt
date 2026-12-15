@@ -76,6 +76,7 @@ void AppSettings::Load() {
     anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
     enterSlow = read(L"enterSlow", enterSlow) != 0;
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
+    ligatures = read(L"ligatures", ligatures) != 0;
     linearLight = read(L"linearLight", linearLight) != 0;
     boldStyle = (BoldStyle)read(L"boldStyle", (int)boldStyle);
     wchar_t text[1024];
@@ -119,6 +120,7 @@ void AppSettings::Save() const {
     write(L"anyKeySlow", anyKeySlow ? 1 : 0);
     write(L"enterSlow", enterSlow ? 1 : 0);
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);
+    write(L"ligatures", ligatures ? 1 : 0);
     write(L"linearLight", linearLight ? 1 : 0);
     write(L"boldStyle", (int)boldStyle);
     WritePrivateProfileStringW(L"settings", L"shell", shell.c_str(), path.c_str());

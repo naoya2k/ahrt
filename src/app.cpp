@@ -47,13 +47,13 @@ void App::LogTick(float dt) {
     double nowMs = std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
     DisplayStats d = display->Stats();
     // draw / glyphs は直前に描いたフレームのもの(垂直同期の待ちを含む)
-    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s recolor=%d keyword=%d restyle=%d | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f | sync=%d\n",
+    fprintf(log, "%10.1fms dt=%4.1f pk=%d bytes=%zu | new=%d rows=%d -> %s recolor=%d keyword=%d restyle=%d | rewriteMove=%d runShift=%d move=%d vanish=%d reveal=%d | scroll=%d%s%s out=%d in=%d infer(changed=%d best=%d votes=%d rows=%d-%d) | fw=%d(skip=%d) vanishFw=%d | lig=%d shaped=%d tick=%.2fms | draw=%.2fms endDraw=%.2fms glyphs=%d | exposure=%.2f bright=%.4f luma=%.4f around=%.4f | sync=%d\n",
         nowMs, dt, packetsSinceTick_, bytesSinceTick_,
         s.written, s.writtenRows, AnimKindName(s.appear), s.recolored, s.keywords, s.restyled, s.rewrittenMoves, s.runShifts, s.moved,
         s.vanished, s.revealed, s.scrollDelta, s.inferredScroll ? "*" : "", s.inferFromHint ? "(key)" : "",
         s.scrolledOut, s.scrolledIn,
         s.inferChangedRows, s.inferBest, s.inferVotes, s.inferTop, s.inferBottom, s.fireworks, s.fireworksSuppressed, s.vanishFireworks,
-        d.drawMs, d.endDrawMs, d.glyphs, d.exposure, d.bright, d.luma, d.around, syncHeldFrames_);
+        s.ligatures, s.shapedRuns, tickMs_, d.drawMs, d.endDrawMs, d.glyphs, d.exposure, d.bright, d.luma, d.around, syncHeldFrames_);
     fflush(log);
 }
 
@@ -91,7 +91,9 @@ void App::Frame(bool waited) {
     dt *= scale;
     display->SetTimeScale(scale);
     if(dirty_ || animating_) {
+        const auto tickStart = Clock::now();
         animating_ = visual.Tick(screen, dt, realDt);
+        tickMs_ = MillisecondsSince(tickStart);
         LogTick(dt);
         syncHeldFrames_ = 0;
         packetsSinceTick_ = 0;
@@ -433,6 +435,33 @@ void App::ApplySettings() {
     c.recolor.hueSpeed = tune.recolorHueSpeed;
     c.bulk.fadeInTicks = tune.bulkFadeIn;
     c.reveal.fadeInTicks = tune.revealFadeIn;
+    c.ligature.popTicks = tune.ligaturePop;
+    c.ligature.popScale = tune.ligaturePopScale;
+    c.ligature.glowTicks = tune.ligatureGlow;
+    c.ligature.hueSpeed = tune.ligatureHueSpeed;
+    c.ligature.glowIntensity = tune.ligatureIntensity;
+    c.ligature.sparks = (int)std::lround(tune.ligatureSparks);
+    c.ligature.rainbow = tune.ligatureRainbow;
+    c.ligature.split.popScale = tune.ligatureSplitPopScale;
+    c.ligature.split.glowTicks = tune.ligatureSplitGlow;
+    c.ligature.split.glowIntensity = tune.ligatureSplitIntensity;
+    c.ligature.split.rainbow = tune.ligatureSplitRainbow;
+    c.ligature.split.sparks = (int)std::lround(tune.ligatureSplitSparks);
+    // 合字: 使うなら、文字の並びの形の求め方を Visual層へ渡す。使う・使わないや太字の表し方(太字の顔が変わる)を
+    // 変えたら、覚えている形を忘れる(次の更新で決め直す。光らない)
+    const bool ligatures = settings.ligatures;
+    if(ligatures != (bool)visual.shapeRun || settings.boldStyle != appliedBoldStyle_) {
+        if(ligatures) {
+            visual.shapeRun = [this](const char32_t* text, int n, int style, uint16_t* forms) {
+                display->ShapeRun(text, n, style, forms);
+            };
+        } else {
+            visual.shapeRun = nullptr;
+        }
+        visual.ResetForms();
+        appliedBoldStyle_ = settings.boldStyle;
+        dirty_ = true;
+    }
     c.fadeTicks = tune.eraseFade;
     c.follow = tune.follow;
     c.cursorSettleTicks = tune.cursorSettle;
