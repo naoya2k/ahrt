@@ -2026,6 +2026,36 @@ int main() {
         CHECK(clip.size() == 2);
     }
 
+    Test("OSC 0 / 2: タイトル。制御文字を除き、リセットで空に。形の文字列の置き換え");
+    {
+        App app;
+        int notified = 0;
+        app.titleChanged = [&] { ++notified; };
+        FeedApp(app, "\x1b]0;/home/chika\x07");
+        CHECK(app.AppTitle() == L"/home/chika" && notified == 1);
+        FeedApp(app, "\x1b]2;vim \xe6\x97\xa5\xe6\x9c\xac\x1b\\");   // ST で終わる、日本語
+        CHECK(app.AppTitle() == L"vim 日本" && notified == 2);
+        FeedApp(app, "\x1b]2;vim \xe6\x97\xa5\xe6\x9c\xac\x07");     // 同じなら知らせない
+        CHECK(notified == 2);
+        FeedApp(app, "\x1b]1;icon\x07");                              // アイコン名は読み捨てる
+        CHECK(app.AppTitle() == L"vim 日本");
+        FeedApp(app, "\x1b]0;a\x7f" "b\xc2\x85" "c\x07");              // DEL と C1 は取り除く
+        CHECK(app.AppTitle() == L"abc");
+        FeedApp(app, "\x1b]0;" + std::string(400, 'x') + "\x07");     // 長すぎる分は切る
+        CHECK(app.AppTitle().size() == kTitleMax);
+        FeedApp(app, "\x1b" "c");                                     // RIS で空に
+        CHECK(app.AppTitle().empty());
+        FeedApp(app, "\x1b]0;t\x07");
+        app.ResetTerminal();                                          // 端末のリセットでも空に
+        CHECK(app.AppTitle().empty());
+
+        const std::vector<std::pair<std::wstring, std::wstring>> v = {
+            {L"title", L"/home"}, {L"size", L"80×24"}, {L"app", L"AHRT"}, {L"hdr", L""}};
+        CHECK(FormatTitle(L"{title}{hdr}", v) == L"/home");
+        CHECK(FormatTitle(L"{title} - {app}  [{size}]", v) == L"/home - AHRT  [80×24]");
+        CHECK(FormatTitle(L"{unknown} {title", v) == L"{unknown} {title");   // 知らない名前と閉じていない { はそのまま
+    }
+
     Test("文字にならない Ctrl のキー: C-M-a は ESC ^A、C-M-% などは設定で modifyOtherKeys の形");
     {
         App app;

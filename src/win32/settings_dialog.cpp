@@ -3,6 +3,7 @@
 #include "settings_dialog.h"
 #include <commctrl.h>
 #include "lang.h"
+#include "../version.h"
 
 namespace {
 
@@ -29,6 +30,8 @@ enum : int {
     kIdModifyOtherKeys = 317,
     kIdTabs = 318,
     kIdClipboardWrite = 319,
+    kIdTitleFormat = 320,
+    kIdTitleFormatEmpty = 321,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -93,6 +96,7 @@ struct DialogState {
     AppSettings* settings = nullptr;
     SettingsDialogHooks hooks;
     HFONT font = nullptr;
+    HFONT boldFont = nullptr;   // 選んでいるタブの見出し
     AppSettings saved;     // ファイルに保存されている設定(これと違えば「保存」を押せる)
     bool syncing = false;  // 画面の値を設定に合わせている間(入力欄の変更の知らせを無視する)
     int page = 0;                          // タブの何枚目を出しているか(言語を変えて作り直しても保つ)
@@ -179,6 +183,8 @@ void SyncControls() {
     CheckDlgButton(g_dialog.hwnd, kIdClipboardWrite, g_dialog.settings->clipboardWrite ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdBoldStyle, CB_SETCURSEL, (WPARAM)g_dialog.settings->boldStyle, 0);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
+    SetDlgItemTextW(g_dialog.hwnd, kIdTitleFormat, g_dialog.settings->titleFormat.c_str());
+    SetDlgItemTextW(g_dialog.hwnd, kIdTitleFormatEmpty, g_dialog.settings->titleFormatEmpty.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
     SetDlgItemInt(g_dialog.hwnd, kIdRows, (UINT)g_dialog.settings->rows, FALSE);
     g_dialog.syncing = false;
@@ -252,6 +258,8 @@ int CreateControls() {
                            kMargin + kLabelWidth + 6, y + 2, kTrackWidth - 12, 200, kIdLanguage);
         for(int i = 0; i < 3; ++i)
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kLanguageNames[i], kLanguageNamesEn[i]));
+        // バージョン(言語の行の右端)
+        Child(L"STATIC", L"AHRT " AHRT_VERSION_STRING, SS_RIGHT, kClientWidth - kMargin - 62, y + 6, 62, 20, -1);
         y += kRowHeight;
     }
     const int checkW = kClientWidth - kMargin * 2;
@@ -268,10 +276,13 @@ int CreateControls() {
         y += 8;
     };
     // タブ: 「端末」(ふつうの端末にもある設定)と「光とアニメーション」(AHRT ならではの効果)の2枚。開くと「端末」が先に見える。
-    // タブは見出しの帯だけにして、中身はその下に窓の地の色で並べる(タブの中の白い地に、つまみや文字の灰色の地が浮かないように)
+    // タブは見出しの帯だけにして、中身はその下に窓の地の色で並べる(タブの中の白い地に、つまみや文字の灰色の地が浮かないように)。
+    // 見出しは自分で描く(DrawTab): 選んでいるタブは太字で、下に色の帯を引く。選んでいないタブは灰色の字
     {
-        HWND tabs = Child(WC_TABCONTROLW, L"", WS_TABSTOP | WS_CLIPSIBLINGS, kGroupInset, y + 4,
-                          kClientWidth - kGroupInset * 2, 26, kIdTabs);
+        const int tabH = 34;
+        HWND tabs = Child(WC_TABCONTROLW, L"", WS_TABSTOP | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH,
+                          kGroupInset, y + 4, kClientWidth - kGroupInset * 2, tabH, kIdTabs);
+        SendMessageW(tabs, TCM_SETITEMSIZE, 0, MAKELPARAM(200, tabH - 4));
         TCITEMW item{};
         item.mask = TCIF_TEXT;
         item.pszText = (LPWSTR)Tr(L"端末", L"Terminal");
@@ -279,7 +290,7 @@ int CreateControls() {
         item.pszText = (LPWSTR)Tr(L"光とアニメーション", L"Light and animation");
         SendMessageW(tabs, TCM_INSERTITEMW, 1, (LPARAM)&item);
         TabCtrl_SetCurSel(tabs, g_dialog.page);
-        y += 4 + 26 + 12;
+        y += 4 + tabH + 12;
     }
     const int paneTop = y;
     // 1 枚目「端末」: フォント、文字の大きさと行間、太字、キー入力、シェル、起動したときの大きさ
@@ -315,6 +326,24 @@ int CreateControls() {
     for(const wchar_t* preset : kShellPresets) SendMessageW(shell, CB_ADDSTRING, 0, (LPARAM)preset);
     y += 30;
     y += 8;
+    // ウィンドウのタイトルの形: アプリが付けているとき / まだ無いとき
+    Child(L"STATIC", Tr(L"ウィンドウのタイトル", L"Window title"), SS_LEFT, kMargin, y, checkW, 20, -1);
+    y += 22;
+    Child(L"STATIC", Tr(L"( {title}: アプリが設定した文字列, {size}: 桁数×行数, {app}: AHRT, {hdr}: HDR 状態 )",
+                        L"( {title}: text set by the app, {size}: cols×rows, {app}: AHRT, {hdr}: HDR state )"),
+          SS_LEFT, kMargin, y, checkW, 20, -1);
+    y += 24;
+    {
+        const int setW = 104, unsetW = 150, gap = 16;
+        const int editW = (checkW - setW - unsetW - gap) / 2;
+        int x = kMargin;
+        Child(L"STATIC", Tr(L"設定されたとき", L"When set"), SS_LEFT, x, y + 5, setW, 20, -1);
+        Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, x + setW, y + 2, editW, 24, kIdTitleFormat);
+        x += setW + editW + gap;
+        Child(L"STATIC", Tr(L"設定されていないとき", L"When not set"), SS_LEFT, x, y + 5, unsetW, 20, -1);
+        Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, x + unsetW, y + 2, editW, 24, kIdTitleFormatEmpty);
+        y += kRowHeight + 4;
+    }
     // 起動したときの大きさ: [桁] 桁 × [行] 行 [いまの大きさ]
     {
         Child(L"STATIC", Tr(L"起動したときの大きさ", L"Size at startup"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
@@ -413,8 +442,38 @@ void Changed() {
     UpdateSaveState();
 }
 
+// タブの見出しを描く(TCS_OWNERDRAWFIXED)
+void DrawTab(const DRAWITEMSTRUCT* d) {
+    const bool selected = (int)d->itemID == TabCtrl_GetCurSel(d->hwndItem);
+    RECT r = d->rcItem;
+    FillRect(d->hDC, &r, GetSysColorBrush(COLOR_BTNFACE));
+    wchar_t text[64] = L"";
+    TCITEMW item{};
+    item.mask = TCIF_TEXT;
+    item.pszText = text;
+    item.cchTextMax = (int)std::size(text);
+    SendMessageW(d->hwndItem, TCM_GETITEMW, d->itemID, (LPARAM)&item);
+    HGDIOBJ old = SelectObject(d->hDC, selected ? g_dialog.boldFont : g_dialog.font);
+    SetBkMode(d->hDC, TRANSPARENT);
+    SetTextColor(d->hDC, GetSysColor(selected ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
+    DrawTextW(d->hDC, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(d->hDC, old);
+    if(selected) {   // 下に色の帯
+        RECT bar{r.left + 6, r.bottom - 4, r.right - 6, r.bottom};
+        FillRect(d->hDC, &bar, GetSysColorBrush(COLOR_HIGHLIGHT));
+    }
+}
+
 LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch(message) {
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT* d = (const DRAWITEMSTRUCT*)lParam;
+        if(d->CtlID == kIdTabs) {
+            DrawTab(d);
+            return TRUE;
+        }
+        break;
+    }
     case WM_NOTIFY: {
         const NMHDR* n = (const NMHDR*)lParam;
         if(n->idFrom == kIdTabs && n->code == TCN_SELCHANGE) {
@@ -474,6 +533,17 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                     else g_dialog.settings->wideFontName = name;
                     Changed();
                 }
+            }
+            return 0;
+        case kIdTitleFormat:
+        case kIdTitleFormatEmpty:
+            if(HIWORD(wParam) == EN_CHANGE && !g_dialog.syncing) {
+                wchar_t text[512];
+                GetDlgItemTextW(hwnd, LOWORD(wParam), text, (int)std::size(text));
+                (LOWORD(wParam) == kIdTitleFormat ? g_dialog.settings->titleFormat
+                                                  : g_dialog.settings->titleFormatEmpty) = text;
+                if(g_dialog.hooks.titleFormatChanged) g_dialog.hooks.titleFormatChanged();
+                UpdateSaveState();
             }
             return 0;
         case kIdShell:
@@ -540,11 +610,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         case kIdReset:
-            if(MessageBoxW(hwnd, Tr(L"端末をリセットしますか?\n画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
-                                  L"Reset the terminal?\nThis clears the screen and the scrollback, and restores colors and modes."),
-                           Tr(L"端末のリセット", L"Reset terminal"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK) {
-                if(g_dialog.hooks.resetTerminal) g_dialog.hooks.resetTerminal();
-            }
+            if(ConfirmResetTerminal(hwnd) && g_dialog.hooks.resetTerminal) g_dialog.hooks.resetTerminal();
             return 0;
         case IDCANCEL:
         case IDOK:
@@ -560,7 +626,9 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_DESTROY:   // 閉じても保存はしない(変えた値は、この起動の間だけ有効)
         if(g_dialog.font) DeleteObject(g_dialog.font);
+        if(g_dialog.boldFont) DeleteObject(g_dialog.boldFont);
         g_dialog.font = nullptr;
+        g_dialog.boldFont = nullptr;
         g_dialog.hwnd = nullptr;
         if(HWND owner = GetWindow(hwnd, GW_OWNER)) SetActiveWindow(owner);
         return 0;
@@ -569,6 +637,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
 }
 
 }  // namespace
+
+bool ConfirmResetTerminal(HWND owner) {
+    return MessageBoxW(owner, Tr(L"端末をリセットしますか?\n画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
+                                 L"Reset the terminal?\nThis clears the screen and the scrollback, and restores colors and modes."),
+                       Tr(L"端末のリセット", L"Reset terminal"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK;
+}
 
 bool SettingsDialogOpen() { return g_dialog.hwnd != nullptr; }
 
@@ -614,6 +688,9 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
     metrics.cbSize = sizeof(metrics);
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
     g_dialog.font = CreateFontIndirectW(&metrics.lfMessageFont);
+    LOGFONTW bold = metrics.lfMessageFont;
+    bold.lfWeight = FW_BOLD;
+    g_dialog.boldFont = CreateFontIndirectW(&bold);
 
     g_dialog.hwnd = CreateWindowExW(kDialogExStyle, L"AhrtSettings", Tr(L"設定", L"Settings"), kDialogStyle,
                                     0, 0, 100, 100, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -622,13 +699,21 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
     int clientH = CreateControls();
     SyncControls();
 
-    // 大きさを中身に合わせ、端末の窓の中央に置く
+    // 大きさを中身に合わせ、上端を端末の窓の上端にそろえて、左右は端末の窓の中央に置く。
+    // 画面(作業領域)からはみ出すなら、中に収める(タイトルバーが画面の外に出ないように、上端を優先)
     RECT r{0, 0, kClientWidth, clientH};
     AdjustWindowRectEx(&r, kDialogStyle, FALSE, kDialogExStyle);
     int w = r.right - r.left, h = r.bottom - r.top;
     RECT ownerRect;
     GetWindowRect(owner, &ownerRect);
-    FitWindow(clientH, true, (ownerRect.left + ownerRect.right - w) / 2, (ownerRect.top + ownerRect.bottom - h) / 2);
+    int x = (ownerRect.left + ownerRect.right - w) / 2, y = ownerRect.top;
+    MONITORINFO monitor{sizeof(monitor)};
+    if(GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        const RECT& work = monitor.rcWork;
+        x = std::max((int)work.left, std::min(x, (int)work.right - w));
+        y = std::max((int)work.top, std::min(y, (int)work.bottom - h));
+    }
+    FitWindow(clientH, true, x, y);
     ShowWindow(g_dialog.hwnd, SW_SHOW);
     SetFocus(GetDlgItem(g_dialog.hwnd, kIdFont));
 }

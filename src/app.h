@@ -15,6 +15,7 @@
 #include "screen.h"
 #include "selection.h"
 #include "settings.h"
+#include "title_format.h"
 #include "unicode.h"
 #include "vt_parser.h"
 #include <chrono>
@@ -45,6 +46,10 @@ public:
     std::function<bool()> anyKeyHeld;              // どれかのキーがいま押されているか
     // アプリがクリップボードに書いた(OSC 52)。OS のクリップボードに入れる。設定の clipboardWrite が有効なときだけ呼ぶ
     std::function<void(const std::wstring& text)> setClipboard;
+    // アプリが付けたタイトル(OSC 0 / 2)か、桁数・行数が変わった。タイトルは AppTitle()。OS の層が、設定の形でタイトルバーに出す
+    std::function<void()> titleChanged;
+    // アプリが付けたタイトル(制御文字を取り除いたもの。付いていなければ空。リセットで空に戻る)
+    const std::wstring& AppTitle() const { return appTitle_; }
 
     // display と cell を決めた後、最初に1回呼ぶ
     void Start();
@@ -138,6 +143,8 @@ private:
     void LogTick(float dt);
     double MillisecondsSince(Clock::time_point start) const;
 
+    void SetAppTitle(std::wstring title);
+    std::wstring appTitle_;
     Utf8Decoder utf8_;
     bool dirty_ = true;          // 画面内容が変わった(Tick が必要)
     bool animating_ = false;     // アニメーション継続中

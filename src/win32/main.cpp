@@ -17,6 +17,7 @@
 constexpr UINT kSysCommandSettings = 0x0010;   // 「設定」
 constexpr UINT kSysCommandCopy = 0x0020;       // 「コピー」
 constexpr UINT kSysCommandPaste = 0x0030;      // 「貼り付け」
+constexpr UINT kSysCommandReset = 0x0040;      // 「端末のリセット」
 
 struct Win32State {
     App app;
@@ -406,6 +407,21 @@ void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// ウィンドウのタイトルを、設定の形(titleFormat / titleFormatEmpty)で組み立てて付ける。
+// アプリが付けたタイトル・大きさ・HDR・設定のどれかが変わったときに呼ぶ(同じなら付け直さない)
+void UpdateTitle(HWND hwnd) {
+    const std::wstring& appTitle = g.app.AppTitle();
+    wchar_t size[32], hdr[64] = L"";
+    swprintf(size, std::size(size), L"%d×%d", g.app.screen.Columns(), g.app.screen.Rows());
+    if(g.renderer.HdrActive()) swprintf(hdr, std::size(hdr), L"  ·  HDR %.0f nit", g.renderer.HdrPeakNits());
+    std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
+                                     {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
+    if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
+    wchar_t current[600];
+    GetWindowTextW(hwnd, current, (int)std::size(current));
+    if(title != current) SetWindowTextW(hwnd, title.c_str());
+}
+
 // HDR で出すかを決め直す(窓が別の画面へ移った・画面の設定が変わった・設定を読み直した)。
 // 切り替わったら、Renderer が窓の右上に札を数秒出す。タイトルにもずっと出し、調査用の記録にも書く
 void RefreshHdr(HWND hwnd) {
@@ -416,11 +432,7 @@ void RefreshHdr(HWND hwnd) {
         fflush(log);
     }
     InvalidateRect(hwnd, nullptr, FALSE);
-    // タイトルにも出す(ずっと見える場所に)
-    wchar_t title[64];
-    if(g.renderer.HdrActive()) swprintf(title, 64, L"AHRT  \u00b7  HDR %.0f nit", g.renderer.HdrPeakNits());
-    else swprintf(title, 64, L"AHRT");
-    SetWindowTextW(hwnd, title);
+    UpdateTitle(hwnd);   // タイトルの {hdr} にも出す(ずっと見える場所に)
 }
 
 // ミニマップのクリックとドラッグ: 指した行が画面の真ん中に来るよう、さかのぼる位置を動かす。
@@ -513,9 +525,11 @@ void ShowSettings(HWND hwnd) {
         g_language = g.app.settings.language;
         g.app.ApplySettings();
         ApplyFont(hwnd);
+        UpdateTitle(hwnd);   // 「既定に戻す」でタイトルの形も戻る
         if(previous) SetThreadDpiAwarenessContext(previous);
     };
     hooks.resetTerminal = [] { g.app.ResetTerminal(); };
+    hooks.titleFormatChanged = [hwnd] { UpdateTitle(hwnd); };
     hooks.listFonts = Renderer::ListFonts;
     hooks.currentSize = [](int& columns, int& rows) {
         columns = g.app.screen.Columns();
@@ -622,6 +636,7 @@ void AppendMenuItems(HMENU menu) {
     AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kSysCommandReset, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
 }
 
@@ -631,6 +646,8 @@ void UpdateMenuItems(HMENU menu) {
                 Tr(L"コピー(&C)\tCtrl+Shift+C", L"&Copy\tCtrl+Shift+C"));
     ModifyMenuW(menu, kSysCommandPaste, MF_BYCOMMAND | MF_STRING, kSysCommandPaste,
                 Tr(L"貼り付け(&P)\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
+    ModifyMenuW(menu, kSysCommandReset, MF_BYCOMMAND | MF_STRING, kSysCommandReset,
+                Tr(L"端末のリセット(&R)…", L"&Reset terminal…"));
     ModifyMenuW(menu, kSysCommandSettings, MF_BYCOMMAND | MF_STRING, kSysCommandSettings,
                 Tr(L"設定(&S)…", L"&Settings…"));
     EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (g.app.selection.active ? MF_ENABLED : MF_GRAYED));
@@ -643,6 +660,9 @@ bool RunMenuCommand(HWND hwnd, UINT command) {
     case kSysCommandSettings: ShowSettings(hwnd); return true;
     case kSysCommandCopy: CopySelectionToClipboard(hwnd); return true;
     case kSysCommandPaste: PasteFromClipboard(hwnd); return true;
+    case kSysCommandReset:
+        if(ConfirmResetTerminal(hwnd)) g.app.ResetTerminal();
+        return true;
     }
     return false;
 }
@@ -675,6 +695,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.slowKeyHeld = SlowKeyDown;
         app.anyKeyHeld = AnyKeyDown;
         app.setClipboard = [hwnd](const std::wstring& text) { SetClipboardFromApp(hwnd, text); };
+        app.titleChanged = [hwnd] { UpdateTitle(hwnd); };
         app.Start();
         {
             const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;

@@ -155,7 +155,8 @@ are dropped instead of moving the shell's cursor out from under it.
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
 Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
-(system menu → Settings, or Alt+Space). Changes apply immediately and are written to disk only when you press Save.
+(system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version next to *Language*.
+Changes apply immediately and are written to disk only when you press Save. The system menu and the right-click menu also have *Reset terminal…*.
 The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;
 *Language* at the top of the settings window switches it.
 
@@ -183,6 +184,10 @@ The settings window, menus and messages are in English, or in Japanese when Wind
   were copied. Reading the clipboard is never answered (ConPTY does not pass the request on anyway), as in most terminals.
   Turn writing off on the Terminal tab of the settings window (`clipboardWrite=0`). For `emacs -nw`, add
   `(setq xterm-extra-capabilities '(setSelection))` to `~/.emacs`, since ConPTY answers emacs's capability query itself
+- Apps can set the window title with OSC 0 / 2. The title bar is built from two formats on the Terminal tab of the settings window:
+  one while the app has set a title (`titleFormat`, default `{title}{hdr}`) and one while it has not (`titleFormatEmpty`, default `{app}{hdr}`).
+  `{title}` is the app's title, `{size}` cols×rows, `{app}` `AHRT`, `{hdr}` the HDR brightness while in HDR. Set both to `{app}` to keep the title fixed.
+  Reading the title back (`CSI 21 t`) is never answered
 - 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
 
 Not there yet: combining characters, mouse reporting in pixels (`?1016`).

@@ -31,6 +31,13 @@ App::App() {
         }
         if(!text.empty()) setClipboard(text);
     };
+    parser.titleChanged = [this](const std::u32string& title) { SetAppTitle(SanitizeTitle(title)); };
+}
+
+void App::SetAppTitle(std::wstring title) {
+    if(title == appTitle_) return;
+    appTitle_ = std::move(title);
+    if(titleChanged) titleChanged();
 }
 
 void App::Start() {
@@ -424,6 +431,7 @@ void App::ResizeToClient(int width, int height) {
     selection.Clear();   // セル座標の選択は、大きさが変わると意味を失う
     dirty_ = true;
     if(invalidate) invalidate();
+    if(titleChanged) titleChanged();   // タイトルの形に {size} があれば変わる
 }
 
 void App::ApplySettings() {
@@ -491,6 +499,7 @@ bool App::SetCell(const CellMetrics& next) {
 void App::ResetTerminal() {
     screen.Reset();
     selection.Clear();
+    SetAppTitle(L"");
     int cols = screen.Columns(), rows = screen.Rows();
     if(pty) {
         pty->ResetModes();

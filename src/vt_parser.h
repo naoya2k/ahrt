@@ -44,6 +44,9 @@ public:
     // 宛先(c・p・s など)は区別しない。読み出しの要求(base64 の代わりに ?)と、base64 でない中身は無視する
     // (読み出しは ConPTY が端末へ渡さない。渡ってきても、ほかの端末と同じく答えない)
     std::function<void(const std::string& utf8)> clipboardWrite;
+    // OSC 0 / 2(アプリがウィンドウのタイトルを付ける)を受けたとき、そのタイトルを渡す。RIS(ESC c)では空を渡す。
+    // OSC 1(アイコン名)は読み捨てる。タイトルを読み出す要求(CSI 21 t)には答えない
+    std::function<void(const std::u32string& title)> titleChanged;
     // OSC の中身の上限(文字)。超えたら捨てる(base64 で約 1.5MB = 中身で約 1MB)
     static constexpr size_t kOscMax = 1536 * 1024;
 
@@ -93,6 +96,7 @@ private:
                 state_ = State::Ground;
             } else if(ch == L'c') {
                 screen_.Reset();            // RIS
+                if(titleChanged) titleChanged(U"");
                 state_ = State::Ground;
             } else {
                 state_ = State::Ground;
@@ -151,10 +155,13 @@ private:
         state_ = State::Ground;
     }
 
-    // OSC の終わり(BEL か ST)。いま解釈するのは 52(クリップボードへの書き込み)だけ。ほかは読み捨てる
+    // OSC の終わり(BEL か ST)。いま解釈するのは 0 / 2(ウィンドウのタイトル)と 52(クリップボードへの書き込み)だけ。
+    // ほかは読み捨てる
     void FinishOsc() {
-        if(oscOverflow_ || !clipboardWrite) { osc_.clear(); return; }
-        if(osc_.size() >= 3 && osc_[0] == U'5' && osc_[1] == U'2' && osc_[2] == U';') {
+        if(oscOverflow_) { osc_.clear(); return; }
+        if(osc_.size() >= 2 && (osc_[0] == U'0' || osc_[0] == U'2') && osc_[1] == U';') {
+            if(titleChanged) titleChanged(osc_.substr(2));
+        } else if(clipboardWrite && osc_.size() >= 3 && osc_[0] == U'5' && osc_[1] == U'2' && osc_[2] == U';') {
             size_t semi = osc_.find(U';', 3);
             if(semi != std::u32string::npos) {
                 std::u32string data = osc_.substr(semi + 1);
