@@ -1281,6 +1281,39 @@ int main() {
         CHECK(!v.Find(u.At(0, kRows - 1).id)->clipped);         // 滑り込み終えたら切り抜きを外す
     }
 
+    Test("スクロール: 切り抜きの外に出切った文字は描かず、流れ去る文字は出切ったら動き終わる前に捨てる");
+    {
+        Term u;
+        VisualTerminal v;
+        for(int i = 0; i < kRows - 1; ++i) u.Feed("line" + std::to_string(i) + "\r\n");
+        u.Feed("last");
+        for(int i = 0; i < 1000; ++i) v.Tick(u.screen, 4);   // 効果を終わらせる
+        GlyphId top = u.At(0, 0).id;                           // "line0" の l
+        u.Feed("\r\nA1\r\nA2\r\nA3\r\nA4\r\nZ5");            // 5行スクロール
+        v.Tick(u.screen, 0);
+        GlyphId z = u.At(0, kRows - 1).id;                     // 5行下から滑り込む Z
+        std::vector<GlyphDraw> list;
+        v.CollectGlyphs(list);
+        bool zDrawn = false, outside = false;
+        for(const GlyphDraw& d : list) {
+            if(d.ch == U'Z') zDrawn = true;
+            // 縁から 1/4 セルまでは、はみ出すインクのぶんとして描く
+            if(d.clipped && (d.y + kCellHeight * 1.25f <= d.clipTop || d.y - kCellHeight * 0.25f >= d.clipBottom))
+                outside = true;
+        }
+        CHECK(!zDrawn && !outside);                            // まだ範囲の外: 描かない
+        int ticks = 0;
+        while(v.Find(top) && ticks < 600) { v.Tick(u.screen, 1); ++ticks; }
+        CHECK(v.Find(top) == nullptr && ticks < 600);
+        const VisualGlyph* in = v.Find(z);
+        CHECK(in && in->Anim(AnimKind::Move).active);           // ほかの文字はまだ動いている: 出切った所で捨てた
+        for(int i = 0; i < 600; ++i) v.Tick(u.screen, 4);
+        v.CollectGlyphs(list);
+        bool zNow = false;
+        for(const GlyphDraw& d : list) if(d.ch == U'Z' && !d.clipped) zNow = true;
+        CHECK(zNow);                                           // 滑り込み終えたら、切り抜かずに描く
+    }
+
     Test("スクロール: 同じ更新でスクロールの前に書かれた行も、書かれた所から滑る(ls の1行目)");
     {
         Term u;

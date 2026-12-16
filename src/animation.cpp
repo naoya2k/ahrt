@@ -1266,6 +1266,14 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             }
         }
         if(g.exiting && !g.Anim(AnimKind::Move).active) erase = true;
+        // 流れ去る文字が、向かっている側の範囲の外へ出切った: もう戻ってこないので、動き終わるのを待たずに捨てる
+        // (大量の出力では、毎フレーム画面まるごとの行が押し出されるので、残すと更新が重くなる)。
+        // 滑り込む途中で押し出された文字は、反対側の外から範囲を横切っていくので、向かう側だけを見る
+        if(g.exiting && !erase && g.clipped) {
+            const float h = (float)cell_.height, y = g.y + LookOf(g).offsetY;
+            const bool up = g.y < y;   // 行き先(g.y)が上
+            if(up ? y + h * 1.25f <= g.clipTop : y - h * 0.25f >= g.clipBottom) erase = true;
+        }
         if(erase) {
             it = glyphs_.erase(it);
             continue;
@@ -1771,6 +1779,16 @@ void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {
         d.clipped = g.clipped;
         d.clipTop = g.clipTop;
         d.clipBottom = g.clipBottom;
+        // 切り抜きの範囲の外に出切った文字(スクロールで押し出されて流れ去る途中、滑り込む前)は描かない。
+        // 大量の出力では、毎フレーム画面まるごとの行が押し出され、見えないまま何フレームも流れ続けるので、
+        // 描く文字の数が見えている数の何倍にもなる。拡大の効果ではみ出すぶんは余白に見込む
+        if(d.clipped) {
+            const float h = (float)cell_.height;
+            const float pad = h * std::max(0.0f, d.look.scale - 1.0f) + h * 0.25f;
+            if(d.y + h + pad <= d.clipTop || d.y - pad >= d.clipBottom) return;
+            // 範囲の中に収まり切っている文字は、切り抜かずに描く(文字ごとの切り抜きは重い。要るのは縁の行だけ)
+            if(d.y - pad >= d.clipTop && d.y + h + pad <= d.clipBottom) d.clipped = false;
+        }
         out.push_back(d);
     };
     // 消えていく文字を先に描き、そのあとに残っている文字・出現する文字を上に重ねる。
