@@ -28,6 +28,7 @@ enum : int {
     kIdBoldStyle = 316,
     kIdModifyOtherKeys = 317,
     kIdTabs = 318,
+    kIdClipboardWrite = 319,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -175,6 +176,7 @@ void SyncControls() {
     SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdModifyOtherKeys, g_dialog.settings->modifyOtherKeys ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdClipboardWrite, g_dialog.settings->clipboardWrite ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdBoldStyle, CB_SETCURSEL, (WPARAM)g_dialog.settings->boldStyle, 0);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemInt(g_dialog.hwnd, kIdColumns, (UINT)g_dialog.settings->columns, FALSE);
@@ -299,6 +301,10 @@ int CreateControls() {
                         L"Send keys with no traditional encoding (C-M-%, C-;) in xterm's modifyOtherKeys form\n"
                         L"(for emacs; bash would get stray text)"),
           WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, kMargin, y + 2, checkW, 40, kIdModifyOtherKeys);
+    y += 46;
+    Child(L"BUTTON", Tr(L"アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux のコピー。読み出しは許さない)",
+                        L"Let apps write to the clipboard (OSC 52: copy from emacs, vim, tmux; reading is never allowed)"),
+          WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, kMargin, y + 2, checkW, 40, kIdClipboardWrite);
     y += 46;
     Child(L"STATIC", Tr(L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)",
                         L"Shell (from the next launch; pick one or type a command)"), SS_LEFT,
@@ -513,11 +519,13 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         case kIdEnterSlow:
         case kIdLinearLight:
         case kIdModifyOtherKeys:
+        case kIdClipboardWrite:
             if(HIWORD(wParam) == BN_CLICKED) {
                 bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
                 else if(LOWORD(wParam) == kIdEnterSlow) g_dialog.settings->enterSlow = on;
                 else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
+                else if(LOWORD(wParam) == kIdClipboardWrite) g_dialog.settings->clipboardWrite = on;
                 else g_dialog.settings->linearLight = on;
                 Changed();
             }

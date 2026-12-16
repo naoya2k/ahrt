@@ -178,6 +178,11 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu). Double-click selects a word,
   triple-click a whole line (a wrapped line as one)
+- Apps can write to the clipboard with OSC 52 (`ESC ] 52 ; c ; base64 BEL`), so copying in emacs, vim or tmux — even over ssh — puts the
+  real text on the Windows clipboard, without the `\` continuation marks you get by selecting on screen. A tip shows how many characters
+  were copied. Reading the clipboard is never answered (ConPTY does not pass the request on anyway), as in most terminals.
+  Turn writing off on the Terminal tab of the settings window (`clipboardWrite=0`). For `emacs -nw`, add
+  `(setq xterm-extra-capabilities '(setSelection))` to `~/.emacs`, since ConPTY answers emacs's capability query itself
 - 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
 
 Not there yet: combining characters, mouse reporting in pixels (`?1016`).

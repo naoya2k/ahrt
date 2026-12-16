@@ -1840,9 +1840,9 @@ int main() {
         t.Feed("hello   \r\nworld");
         Selection s;
         s.Set(0, 0, 4, 1);
-        CHECK(SelectionText(t.screen, s) == L"hello\r\nworld");
+        CHECK(SelectionText(t.screen, s) == L"hello\nworld");
         s.Set(4, 1, 0, 0);   // 逆向きにドラッグしても同じ
-        CHECK(SelectionText(t.screen, s) == L"hello\r\nworld");
+        CHECK(SelectionText(t.screen, s) == L"hello\nworld");
         s.Set(1, 0, 3, 0);   // 1行の一部
         CHECK(SelectionText(t.screen, s) == L"ell");
         s.Set(2, 0, 2, 0);   // 1セルだけ
@@ -1860,7 +1860,7 @@ int main() {
         s.Set(0, 0, 2, 1);
         CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd");
         s.Set(0, 0, 2, 2);   // 明示的な改行(CRLF)は残す
-        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd\r\nxyz");
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd\nxyz");
     }
 
     Test("選択: 全角が入りきらず空けた最右列は、折り返しの連結で取り除く");
@@ -1988,6 +1988,42 @@ int main() {
         app.MouseButton(0, true, 0, 0, ctrl, 0, 0);
         app.MouseButton(0, false, 0, 0, ctrl, 0, 0);
         CHECK(pty.sent == std::string("\x1b[M") + char(32) + char(33) + char(33));
+    }
+
+    Test("OSC 52: アプリがクリップボードに書く(BEL / ST、分かれて届く、日本語)。読み出しと壊れた中身は無視");
+    {
+        Term t;
+        std::vector<std::string> got;
+        t.parser.clipboardWrite = [&](const std::string& s) { got.push_back(s); };
+        t.Feed("a\x1b]52;c;aGVsbG8=\x07" "b");                    // "hello"、終わりは BEL
+        CHECK(got.size() == 1 && got[0] == "hello");
+        CHECK(t.At(0).ch == U'a' && t.At(1).ch == U'b');          // 前後の文字はふつうに出る
+        t.Feed("\x1b]52;;5pel5pys6Kqe\x1b\\");                    // "日本語"、宛先なし、終わりは ST
+        CHECK(got.size() == 2 && got[1] == "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e");
+        t.Feed("\x1b]52;p;d29y");                                 // 分かれて届く
+        t.Feed("bGQ=\x07");
+        CHECK(got.size() == 3 && got[2] == "world");
+        t.Feed("\x1b]52;c;?\x07");                                // 読み出しの要求: 答えない
+        t.Feed("\x1b]52;c;not*base64\x07");                       // base64 でない
+        t.Feed("\x1b]52;c;\x07");                                 // 空
+        t.Feed("\x1b]0;title\x07\x1b]8;;http://x\x07");           // ほかの OSC は読み捨てる
+        CHECK(got.size() == 3);
+        std::string big = "\x1b]52;c;" + std::string(VtParser::kOscMax, 'A') + "\x07";
+        t.Feed(big);                                              // 上限を超えたものは捨てる
+        CHECK(got.size() == 3);
+        t.Feed("\x1b]52;c;eA==\x07");                             // その後もふつうに使える
+        CHECK(got.size() == 4 && got[3] == "x");
+
+        App app;
+        std::vector<std::wstring> clip;
+        app.setClipboard = [&](const std::wstring& s) { clip.push_back(s); };
+        FeedApp(app, "\x1b]52;c;5pel5pys6Kqe\x07");
+        CHECK(clip.size() == 1 && clip[0] == L"日本語");
+        FeedApp(app, "\x1b]52;c;YQpiDQpj\x07");                  // "a\nb\r\nc": 改行は送られたまま(CR LF にするのは OS の層)
+        CHECK(clip.size() == 2 && clip[1] == L"a\nb\r\nc");
+        app.settings.clipboardWrite = false;                      // 設定で切ると入れない
+        FeedApp(app, "\x1b]52;c;aGVsbG8=\x07");
+        CHECK(clip.size() == 2);
     }
 
     Test("文字にならない Ctrl のキー: C-M-a は ESC ^A、C-M-% などは設定で modifyOtherKeys の形");

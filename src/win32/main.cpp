@@ -248,24 +248,90 @@ void ShowValueTip(HWND hwnd, const wchar_t* text) {
     SetTimer(hwnd, kTimerHideTip, kValueTipMs, nullptr);
 }
 
+// 打っている所を隠さない札: ふだんはウィンドウの中央に出す。カーソルの行が中央の近く(上下 kTipAvoidRows 行)にあれば、
+// 窓の中の下寄り(下端から kTipBottomRows 行の所)の中央に出す
+constexpr int kTipAvoidRows = 3, kTipBottomRows = 3;
+void ShowValueTipAvoidingCursor(HWND hwnd, const wchar_t* text) {
+    RECT client;
+    GetClientRect(hwnd, &client);
+    const int cellH = std::max(1, g.app.cell.height);
+    const int center = (client.top + client.bottom) / 2;
+    const int cursorTop = g.app.screen.CursorY() * cellH;
+    const bool nearCenter = g.app.screen.ViewOffset() == 0 &&
+                            cursorTop + cellH > center - kTipAvoidRows * cellH &&
+                            cursorTop < center + kTipAvoidRows * cellH;
+    if(!nearCenter) {
+        ShowValueTip(hwnd, text);
+        return;
+    }
+    const int y = std::min(std::max(center + kTipAvoidRows * cellH, (int)client.bottom - kTipBottomRows * cellH),
+                           (int)client.bottom - cellH);   // 小さな窓でも窓の中に
+    POINT topLeft{client.left, y}, bottomRight{client.right, y};
+    ClientToScreen(hwnd, &topLeft);
+    ClientToScreen(hwnd, &bottomRight);
+    ShowTip(hwnd, text, RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y});
+    SetTimer(hwnd, kTimerHideTip, kValueTipMs, nullptr);
+}
+
 // ---------------------------------------------------------------------------
 // クリップボード
 // ---------------------------------------------------------------------------
-void CopySelectionToClipboard(HWND hwnd) {
-    std::wstring text = g.app.SelectedText();
-    if(text.empty() || !OpenClipboard(hwnd)) return;
+// 改行を、Windows のクリップボードの決まりの CR LF にそろえる(LF だけ・CR だけの改行を CR LF に。CR LF はそのまま)。
+// 範囲選択のコピーも OSC 52 も、OS に依らない部分では LF のまま作り、ここで合わせる
+std::wstring ToCrLf(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size() + text.size() / 16);
+    for(size_t i = 0; i < text.size(); ++i) {
+        if(text[i] == L'\r') {
+            out += L"\r\n";
+            if(i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+        } else if(text[i] == L'\n') {
+            out += L"\r\n";
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+bool SetClipboardText(HWND hwnd, const std::wstring& lfText) {
+    if(lfText.empty() || !OpenClipboard(hwnd)) return false;
+    const std::wstring text = ToCrLf(lfText);
     EmptyClipboard();
+    bool ok = false;
     size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     if(HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
         if(void* dest = GlobalLock(memory)) {
             memcpy(dest, text.c_str(), bytes);
             GlobalUnlock(memory);
-            if(!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+            ok = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+            if(!ok) GlobalFree(memory);
         } else {
             GlobalFree(memory);
         }
     }
     CloseClipboard();
+    return ok;
+}
+
+// アプリがクリップボードに書いた(OSC 52): クリップボードに入れ、何文字入れたかを札で知らせる
+// (知らないうちにクリップボードが書き換わらないように)
+void SetClipboardFromApp(HWND hwnd, const std::wstring& text) {
+    if(!SetClipboardText(hwnd, text)) return;
+    size_t chars = 0;
+    for(size_t i = 0; i < text.size(); ++i) {
+        const wchar_t unit = text[i];
+        if(unit >= 0xDC00 && unit <= 0xDFFF) continue;                                  // サロゲートの後半は数えない
+        if(unit == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') continue;     // CR LF は1文字
+        ++chars;
+    }
+    std::wstring tip = Tr(L"アプリがクリップボードにコピーしました(", L"App copied to the clipboard (") +
+                       std::to_wstring(chars) + Tr(L" 文字)", chars == 1 ? L" character)" : L" characters)");
+    ShowValueTipAvoidingCursor(hwnd, tip.c_str());
+}
+
+void CopySelectionToClipboard(HWND hwnd) {
+    SetClipboardText(hwnd, g.app.SelectedText());
 }
 
 void PasteFromClipboard(HWND hwnd) {
@@ -608,6 +674,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.invalidate = [hwnd] { InvalidateRect(hwnd, nullptr, FALSE); };
         app.slowKeyHeld = SlowKeyDown;
         app.anyKeyHeld = AnyKeyDown;
+        app.setClipboard = [hwnd](const std::wstring& text) { SetClipboardFromApp(hwnd, text); };
         app.Start();
         {
             const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;

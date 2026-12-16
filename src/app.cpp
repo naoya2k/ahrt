@@ -15,6 +15,24 @@ double App::MillisecondsSince(Clock::time_point start) const {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
+App::App() {
+    // アプリがクリップボードに書く(OSC 52): UTF-8 を UTF-16 にして OS の層へ渡す。読み出しには答えない。
+    // 改行はアプリが送ったまま渡す(OS の決まりに合わせるのは OS の層)
+    parser.clipboardWrite = [this](const std::string& utf8) {
+        if(!settings.clipboardWrite || !setClipboard) return;
+        Utf8Decoder decoder;
+        std::vector<char32_t> chars;
+        decoder.Feed(utf8, chars);
+        std::wstring text;
+        text.reserve(chars.size());
+        for(char32_t c : chars) {
+            wchar_t unit[2];
+            text.append(unit, ToUtf16(c, unit));
+        }
+        if(!text.empty()) setClipboard(text);
+    };
+}
+
 void App::Start() {
     lastTick_ = Clock::now();
     visual.SetCellMetrics(cell);

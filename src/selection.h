@@ -93,7 +93,7 @@ inline void SelectLineAt(const TerminalScreen& screen, int y, Selection& selecti
 // 選択範囲のテキスト(UTF-16)。
 //   * 行末の空白は削る
 //   * 自動折り返しで続いている行は、改行を入れずにつなぐ
-//   * 改行は CRLF(Windowsのクリップボードの慣習)
+//   * 改行は LF。OS の決まり(Windows のクリップボードは CR LF)には、OS の層がクリップボードに入れるときに合わせる
 //   * 全角の後続セルは飛ばす
 // ---------------------------------------------------------------------------
 inline std::wstring SelectionText(const TerminalScreen& screen, const Selection& selection) {
@@ -130,7 +130,7 @@ inline std::wstring SelectionText(const TerminalScreen& screen, const Selection&
             while(!line.empty() && line.back() == L' ') line.pop_back();
         }
         out += line;
-        if(y < ey && !joinsNext) out += L"\r\n";
+        if(y < ey && !joinsNext) out += L'\n';
     }
     return out;
 }
