@@ -170,6 +170,13 @@ public:
         return s;
     }
 
+    // フレームのグラフ(Ctrl+Shift+F11 で出し入れ)。フレームの間隔と、そのフレームの処理時間(表示の状態を進める +
+    // 描く。表示の待ちは含まない)を、窓の右下に流れるグラフにして加算合成で重ねる。描くフレームが無い間
+    // (アニメーションが止まっている間)はグラフも止まる
+    void SetFrameGraph(bool on);
+    bool FrameGraph() const { return frameGraph_; }
+    void NoteTickMs(double ms) override { tickMs_ = ms; }
+
     // 直前の Draw の集計。調査用(AHRT_ANIMLOG で記録できる)
     double lastDrawMs = 0;          // Draw 全体
     double lastEndDrawMs = 0;       // そのうち Direct2D の EndDraw から Present まで(GPU への送り出し)
@@ -314,7 +321,17 @@ private:
     void DrawHdrBadge();
     float badgeT_ = -1.0f;             // 札が出てからの秒数(負なら出ていない)
     LARGE_INTEGER badgeLast_{};
-    ID2D1Bitmap1* backBitmap_ = nullptr;   // バックバッファの Direct2D の描画先(札を出す間だけ作る)
+    ID2D1Bitmap1* backBitmap_ = nullptr;   // バックバッファの Direct2D の描画先(札・フレームのグラフを出す間だけ作る)
+    bool EnsureBackBitmap();
+    // フレームのグラフ
+    void DrawFrameGraph(const LARGE_INTEGER& frameStart);
+    struct FrameSample { float intervalMs = 0, workMs = 0; bool gap = true; };
+    static constexpr int kGraphSamples = 300;   // 60fps で 5 秒ぶん
+    FrameSample graph_[kGraphSamples];
+    int graphHead_ = 0, graphCount_ = 0;      // 次に書く所 / たまっている数
+    bool frameGraph_ = false;
+    LARGE_INTEGER graphLastStart_{};          // 前のフレームを描き始めた時刻(0 なら、まだ無い)
+    double tickMs_ = 0;                       // このフレームで表示の状態を進めるのにかかった時間
     HANDLE frameWait_ = nullptr;
     ID3D11RenderTargetView* backBuffer_ = nullptr;
     RenderTexture scene_;                       // HDR の絵(FP16)

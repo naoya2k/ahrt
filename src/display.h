@@ -65,4 +65,6 @@ public:
         for(int i = 0; i < n; ++i) forms[i] = 0;
     }
     virtual DisplayStats Stats() const = 0;
+    // このフレームで表示の状態を進めるのにかかった時間(ms)。フレームのグラフの処理時間に足す
+    virtual void NoteTickMs(double) {}
 };

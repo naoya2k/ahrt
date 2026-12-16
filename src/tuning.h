@@ -110,6 +110,7 @@ struct Tuning {
     float ligatureSplitRainbow;
     float ligatureSplitSparks;
     float eraseFade;            // 消去のフェードアウト(tick)
+    float eraseStartLight;      // 消え始めた瞬間の光の量(リニア)
     float follow;               // 移動の追従率(4tick あたり)
     float cursorSettle;         // カーソルが落ち着いたとみなすまで(tick)
     float cursorHideGrace;      // カーソルの非表示がこの時間続いたら消す(tick)
@@ -230,6 +231,7 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"ligature.split.rainbow", &T::ligatureSplitRainbow, 0, 0, 0, 1, "", 1},
         {"ligature.split.sparks", &T::ligatureSplitSparks, 0, 0, 0, 200, "", 1},
         {"erase.fadeMs", &T::eraseFade, float(53 / kMsToTicks), float(53 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"erase.startLight", &T::eraseStartLight, 0.5f, 0.5f, 0, 1, "", 1},
         {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},
         {"cursor.settleMs", &T::cursorSettle, float(10 / kMsToTicks), float(10 / kMsToTicks), 0, 1000, "ms", kMsToTicks},
         {"cursor.hideGraceMs", &T::cursorHideGrace, 250, 250, 0, 5000, "ms", kMsToTicks},

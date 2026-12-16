@@ -630,6 +630,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.ApplySettings();
         RefreshHdr(hwnd);
         g.renderer.ShowHdrBadge();   // 起動したときも、HDR か SDR かを数秒出す
+        // 環境変数 AHRT_FRAMEGRAPH=1 なら、フレームのグラフを出した状態で始める(Ctrl+Shift+F11 と同じ)
+        if(const char* fg = std::getenv("AHRT_FRAMEGRAPH"); fg && *fg && *fg != '0') g.renderer.SetFrameGraph(true);
         // システムメニュー(タイトルバーの右クリック、Alt+Space)に「コピー」「貼り付け」「設定」を足す
         if(HMENU menu = GetSystemMenu(hwnd, FALSE)) {
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -797,6 +799,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         if(wParam == VK_F12 && controlDown && shiftDown) {   // Ctrl+Shift+F12: 窓の絵を保存する
             PostMessageW(hwnd, WM_AHRT_CAPTURE, 0, 0);
+            return 0;
+        }
+        if(wParam == VK_F11 && controlDown && shiftDown) {   // Ctrl+Shift+F11: フレームのグラフを出し入れする
+            g.renderer.SetFrameGraph(!g.renderer.FrameGraph());
+            app.NeedsDraw();
             return 0;
         }
         if(wParam == VK_F5 && controlDown && shiftDown) {   // Ctrl+Shift+F5: 設定を読み直す
