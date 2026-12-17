@@ -1435,6 +1435,39 @@ int main() {
         CHECK(!v.Find(u.At(0, kRows - 1).id)->clipped);         // 滑り込み終えたら切り抜きを外す
     }
 
+    Test("スクロール: 切り抜きの外に出切った文字は描かず、流れ去る文字は出切ったら動き終わる前に捨てる");
+    {
+        Term u;
+        VisualTerminal v;
+        for(int i = 0; i < kRows - 1; ++i) u.Feed("line" + std::to_string(i) + "\r\n");
+        u.Feed("last");
+        for(int i = 0; i < 1000; ++i) v.Tick(u.screen, 4);   // 効果を終わらせる
+        GlyphId top = u.At(0, 0).id;                           // "line0" の l
+        u.Feed("\r\nA1\r\nA2\r\nA3\r\nA4\r\nZ5");            // 5行スクロール
+        v.Tick(u.screen, 0);
+        GlyphId z = u.At(0, kRows - 1).id;                     // 5行下から滑り込む Z
+        std::vector<GlyphDraw> list;
+        v.CollectGlyphs(list);
+        bool zDrawn = false, outside = false;
+        for(const GlyphDraw& d : list) {
+            if(d.ch == U'Z') zDrawn = true;
+            // 縁から 1/4 セルまでは、はみ出すインクのぶんとして描く
+            if(d.clipped && (d.y + kCellHeight * 1.25f <= d.clipTop || d.y - kCellHeight * 0.25f >= d.clipBottom))
+                outside = true;
+        }
+        CHECK(!zDrawn && !outside);                            // まだ範囲の外: 描かない
+        int ticks = 0;
+        while(v.Find(top) && ticks < 600) { v.Tick(u.screen, 1); ++ticks; }
+        CHECK(v.Find(top) == nullptr && ticks < 600);
+        const VisualGlyph* in = v.Find(z);
+        CHECK(in && in->Anim(AnimKind::Move).active);           // ほかの文字はまだ動いている: 出切った所で捨てた
+        for(int i = 0; i < 600; ++i) v.Tick(u.screen, 4);
+        v.CollectGlyphs(list);
+        bool zNow = false;
+        for(const GlyphDraw& d : list) if(d.ch == U'Z' && !d.clipped) zNow = true;
+        CHECK(zNow);                                           // 滑り込み終えたら、切り抜かずに描く
+    }
+
     Test("スクロール: 同じ更新でスクロールの前に書かれた行も、書かれた所から滑る(ls の1行目)");
     {
         Term u;
@@ -1961,9 +1994,9 @@ int main() {
         t.Feed("hello   \r\nworld");
         Selection s;
         s.Set(0, 0, 4, 1);
-        CHECK(SelectionText(t.screen, s) == L"hello\r\nworld");
+        CHECK(SelectionText(t.screen, s) == L"hello\nworld");
         s.Set(4, 1, 0, 0);   // 逆向きにドラッグしても同じ
-        CHECK(SelectionText(t.screen, s) == L"hello\r\nworld");
+        CHECK(SelectionText(t.screen, s) == L"hello\nworld");
         s.Set(1, 0, 3, 0);   // 1行の一部
         CHECK(SelectionText(t.screen, s) == L"ell");
         s.Set(2, 0, 2, 0);   // 1セルだけ
@@ -1981,7 +2014,7 @@ int main() {
         s.Set(0, 0, 2, 1);
         CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd");
         s.Set(0, 0, 2, 2);   // 明示的な改行(CRLF)は残す
-        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd\r\nxyz");
+        CHECK(SelectionText(t.screen, s) == std::wstring(kColumns, L'a') + L"bcd\nxyz");
     }
 
     Test("選択: 全角が入りきらず空けた最右列は、折り返しの連結で取り除く");
@@ -2109,6 +2142,72 @@ int main() {
         app.MouseButton(0, true, 0, 0, ctrl, 0, 0);
         app.MouseButton(0, false, 0, 0, ctrl, 0, 0);
         CHECK(pty.sent == std::string("\x1b[M") + char(32) + char(33) + char(33));
+    }
+
+    Test("OSC 52: アプリがクリップボードに書く(BEL / ST、分かれて届く、日本語)。読み出しと壊れた中身は無視");
+    {
+        Term t;
+        std::vector<std::string> got;
+        t.parser.clipboardWrite = [&](const std::string& s) { got.push_back(s); };
+        t.Feed("a\x1b]52;c;aGVsbG8=\x07" "b");                    // "hello"、終わりは BEL
+        CHECK(got.size() == 1 && got[0] == "hello");
+        CHECK(t.At(0).ch == U'a' && t.At(1).ch == U'b');          // 前後の文字はふつうに出る
+        t.Feed("\x1b]52;;5pel5pys6Kqe\x1b\\");                    // "日本語"、宛先なし、終わりは ST
+        CHECK(got.size() == 2 && got[1] == "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e");
+        t.Feed("\x1b]52;p;d29y");                                 // 分かれて届く
+        t.Feed("bGQ=\x07");
+        CHECK(got.size() == 3 && got[2] == "world");
+        t.Feed("\x1b]52;c;?\x07");                                // 読み出しの要求: 答えない
+        t.Feed("\x1b]52;c;not*base64\x07");                       // base64 でない
+        t.Feed("\x1b]52;c;\x07");                                 // 空
+        t.Feed("\x1b]0;title\x07\x1b]8;;http://x\x07");           // ほかの OSC は読み捨てる
+        CHECK(got.size() == 3);
+        std::string big = "\x1b]52;c;" + std::string(VtParser::kOscMax, 'A') + "\x07";
+        t.Feed(big);                                              // 上限を超えたものは捨てる
+        CHECK(got.size() == 3);
+        t.Feed("\x1b]52;c;eA==\x07");                             // その後もふつうに使える
+        CHECK(got.size() == 4 && got[3] == "x");
+
+        App app;
+        std::vector<std::wstring> clip;
+        app.setClipboard = [&](const std::wstring& s) { clip.push_back(s); };
+        FeedApp(app, "\x1b]52;c;5pel5pys6Kqe\x07");
+        CHECK(clip.size() == 1 && clip[0] == L"日本語");
+        FeedApp(app, "\x1b]52;c;YQpiDQpj\x07");                  // "a\nb\r\nc": 改行は送られたまま(CR LF にするのは OS の層)
+        CHECK(clip.size() == 2 && clip[1] == L"a\nb\r\nc");
+        app.settings.clipboardWrite = false;                      // 設定で切ると入れない
+        FeedApp(app, "\x1b]52;c;aGVsbG8=\x07");
+        CHECK(clip.size() == 2);
+    }
+
+    Test("OSC 0 / 2: タイトル。制御文字を除き、リセットで空に。形の文字列の置き換え");
+    {
+        App app;
+        int notified = 0;
+        app.titleChanged = [&] { ++notified; };
+        FeedApp(app, "\x1b]0;/home/chika\x07");
+        CHECK(app.AppTitle() == L"/home/chika" && notified == 1);
+        FeedApp(app, "\x1b]2;vim \xe6\x97\xa5\xe6\x9c\xac\x1b\\");   // ST で終わる、日本語
+        CHECK(app.AppTitle() == L"vim 日本" && notified == 2);
+        FeedApp(app, "\x1b]2;vim \xe6\x97\xa5\xe6\x9c\xac\x07");     // 同じなら知らせない
+        CHECK(notified == 2);
+        FeedApp(app, "\x1b]1;icon\x07");                              // アイコン名は読み捨てる
+        CHECK(app.AppTitle() == L"vim 日本");
+        FeedApp(app, "\x1b]0;a\x7f" "b\xc2\x85" "c\x07");              // DEL と C1 は取り除く
+        CHECK(app.AppTitle() == L"abc");
+        FeedApp(app, "\x1b]0;" + std::string(400, 'x') + "\x07");     // 長すぎる分は切る
+        CHECK(app.AppTitle().size() == kTitleMax);
+        FeedApp(app, "\x1b" "c");                                     // RIS で空に
+        CHECK(app.AppTitle().empty());
+        FeedApp(app, "\x1b]0;t\x07");
+        app.ResetTerminal();                                          // 端末のリセットでも空に
+        CHECK(app.AppTitle().empty());
+
+        const std::vector<std::pair<std::wstring, std::wstring>> v = {
+            {L"title", L"/home"}, {L"size", L"80×24"}, {L"app", L"AHRT"}, {L"hdr", L""}};
+        CHECK(FormatTitle(L"{title}{hdr}", v) == L"/home");
+        CHECK(FormatTitle(L"{title} - {app}  [{size}]", v) == L"/home - AHRT  [80×24]");
+        CHECK(FormatTitle(L"{unknown} {title", v) == L"{unknown} {title");   // 知らない名前と閉じていない { はそのまま
     }
 
     Test("文字にならない Ctrl のキー: C-M-a は ESC ^A、C-M-% などは設定で modifyOtherKeys の形");

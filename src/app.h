@@ -15,6 +15,7 @@
 #include "screen.h"
 #include "selection.h"
 #include "settings.h"
+#include "title_format.h"
 #include "unicode.h"
 #include "vt_parser.h"
 #include <chrono>
@@ -23,6 +24,9 @@
 class App {
 public:
     using Clock = std::chrono::steady_clock;
+    App();
+    App(const App&) = delete;              // parser の知らせ先が this を持つので、写さない
+    App& operator=(const App&) = delete;
 
     TerminalScreen screen;
     VtParser parser{screen};
@@ -40,6 +44,12 @@ public:
     std::function<void()> invalidate;              // 窓の描き直しを頼む(窓のドラッグ中は、そこで描かれる)
     std::function<bool(SlowKey key)> slowKeyHeld;  // ゆっくりにするキーがいま押されているか
     std::function<bool()> anyKeyHeld;              // どれかのキーがいま押されているか
+    // アプリがクリップボードに書いた(OSC 52)。OS のクリップボードに入れる。設定の clipboardWrite が有効なときだけ呼ぶ
+    std::function<void(const std::wstring& text)> setClipboard;
+    // アプリが付けたタイトル(OSC 0 / 2)か、桁数・行数が変わった。タイトルは AppTitle()。OS の層が、設定の形でタイトルバーに出す
+    std::function<void()> titleChanged;
+    // アプリが付けたタイトル(制御文字を取り除いたもの。付いていなければ空。リセットで空に戻る)
+    const std::wstring& AppTitle() const { return appTitle_; }
 
     // display と cell を決めた後、最初に1回呼ぶ
     void Start();
@@ -96,7 +106,7 @@ public:
     void ClearSelection();
     // トリプルクリック: 行(折り返しでつながった行は全体)を選び、その文字の上から火花を散らす
     void SelectLine(int row);
-    std::wstring SelectedText() const;      // コピーする文字列(選択が無ければ空)
+    std::wstring SelectedText() const;      // コピーする文字列(選択が無ければ空。改行は LF)
     void Paste(const std::wstring& text);   // 貼り付ける(ブラケットペーストの要求に従う)
 
     // 窓の中の大きさ(px)から桁数・行数を決め、変わったら画面とシェルの大きさを変える
@@ -133,6 +143,8 @@ private:
     void LogTick(float dt);
     double MillisecondsSince(Clock::time_point start) const;
 
+    void SetAppTitle(std::wstring title);
+    std::wstring appTitle_;
     Utf8Decoder utf8_;
     bool dirty_ = true;          // 画面内容が変わった(Tick が必要)
     double tickMs_ = 0;          // 直前の Visual層の Tick にかかった時間(合字の並べ直しを含む。調査用)

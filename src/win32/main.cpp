@@ -17,6 +17,7 @@
 constexpr UINT kSysCommandSettings = 0x0010;   // 「設定」
 constexpr UINT kSysCommandCopy = 0x0020;       // 「コピー」
 constexpr UINT kSysCommandPaste = 0x0030;      // 「貼り付け」
+constexpr UINT kSysCommandReset = 0x0040;      // 「端末のリセット」
 
 struct Win32State {
     App app;
@@ -248,24 +249,90 @@ void ShowValueTip(HWND hwnd, const wchar_t* text) {
     SetTimer(hwnd, kTimerHideTip, kValueTipMs, nullptr);
 }
 
+// 打っている所を隠さない札: ふだんはウィンドウの中央に出す。カーソルの行が中央の近く(上下 kTipAvoidRows 行)にあれば、
+// 窓の中の下寄り(下端から kTipBottomRows 行の所)の中央に出す
+constexpr int kTipAvoidRows = 3, kTipBottomRows = 3;
+void ShowValueTipAvoidingCursor(HWND hwnd, const wchar_t* text) {
+    RECT client;
+    GetClientRect(hwnd, &client);
+    const int cellH = std::max(1, g.app.cell.height);
+    const int center = (client.top + client.bottom) / 2;
+    const int cursorTop = g.app.screen.CursorY() * cellH;
+    const bool nearCenter = g.app.screen.ViewOffset() == 0 &&
+                            cursorTop + cellH > center - kTipAvoidRows * cellH &&
+                            cursorTop < center + kTipAvoidRows * cellH;
+    if(!nearCenter) {
+        ShowValueTip(hwnd, text);
+        return;
+    }
+    const int y = std::min(std::max(center + kTipAvoidRows * cellH, (int)client.bottom - kTipBottomRows * cellH),
+                           (int)client.bottom - cellH);   // 小さな窓でも窓の中に
+    POINT topLeft{client.left, y}, bottomRight{client.right, y};
+    ClientToScreen(hwnd, &topLeft);
+    ClientToScreen(hwnd, &bottomRight);
+    ShowTip(hwnd, text, RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y});
+    SetTimer(hwnd, kTimerHideTip, kValueTipMs, nullptr);
+}
+
 // ---------------------------------------------------------------------------
 // クリップボード
 // ---------------------------------------------------------------------------
-void CopySelectionToClipboard(HWND hwnd) {
-    std::wstring text = g.app.SelectedText();
-    if(text.empty() || !OpenClipboard(hwnd)) return;
+// 改行を、Windows のクリップボードの決まりの CR LF にそろえる(LF だけ・CR だけの改行を CR LF に。CR LF はそのまま)。
+// 範囲選択のコピーも OSC 52 も、OS に依らない部分では LF のまま作り、ここで合わせる
+std::wstring ToCrLf(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size() + text.size() / 16);
+    for(size_t i = 0; i < text.size(); ++i) {
+        if(text[i] == L'\r') {
+            out += L"\r\n";
+            if(i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+        } else if(text[i] == L'\n') {
+            out += L"\r\n";
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+bool SetClipboardText(HWND hwnd, const std::wstring& lfText) {
+    if(lfText.empty() || !OpenClipboard(hwnd)) return false;
+    const std::wstring text = ToCrLf(lfText);
     EmptyClipboard();
+    bool ok = false;
     size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     if(HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
         if(void* dest = GlobalLock(memory)) {
             memcpy(dest, text.c_str(), bytes);
             GlobalUnlock(memory);
-            if(!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+            ok = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+            if(!ok) GlobalFree(memory);
         } else {
             GlobalFree(memory);
         }
     }
     CloseClipboard();
+    return ok;
+}
+
+// アプリがクリップボードに書いた(OSC 52): クリップボードに入れ、何文字入れたかを札で知らせる
+// (知らないうちにクリップボードが書き換わらないように)
+void SetClipboardFromApp(HWND hwnd, const std::wstring& text) {
+    if(!SetClipboardText(hwnd, text)) return;
+    size_t chars = 0;
+    for(size_t i = 0; i < text.size(); ++i) {
+        const wchar_t unit = text[i];
+        if(unit >= 0xDC00 && unit <= 0xDFFF) continue;                                  // サロゲートの後半は数えない
+        if(unit == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') continue;     // CR LF は1文字
+        ++chars;
+    }
+    std::wstring tip = Tr(L"アプリがクリップボードにコピーしました(", L"App copied to the clipboard (") +
+                       std::to_wstring(chars) + Tr(L" 文字)", chars == 1 ? L" character)" : L" characters)");
+    ShowValueTipAvoidingCursor(hwnd, tip.c_str());
+}
+
+void CopySelectionToClipboard(HWND hwnd) {
+    SetClipboardText(hwnd, g.app.SelectedText());
 }
 
 void PasteFromClipboard(HWND hwnd) {
@@ -340,6 +407,21 @@ void ApplyFont(HWND hwnd, const RECT* suggested = nullptr) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// ウィンドウのタイトルを、設定の形(titleFormat / titleFormatEmpty)で組み立てて付ける。
+// アプリが付けたタイトル・大きさ・HDR・設定のどれかが変わったときに呼ぶ(同じなら付け直さない)
+void UpdateTitle(HWND hwnd) {
+    const std::wstring& appTitle = g.app.AppTitle();
+    wchar_t size[32], hdr[64] = L"";
+    swprintf(size, std::size(size), L"%d×%d", g.app.screen.Columns(), g.app.screen.Rows());
+    if(g.renderer.HdrActive()) swprintf(hdr, std::size(hdr), L"  ·  HDR %.0f nit", g.renderer.HdrPeakNits());
+    std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
+                                     {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
+    if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
+    wchar_t current[600];
+    GetWindowTextW(hwnd, current, (int)std::size(current));
+    if(title != current) SetWindowTextW(hwnd, title.c_str());
+}
+
 // HDR で出すかを決め直す(窓が別の画面へ移った・画面の設定が変わった・設定を読み直した)。
 // 切り替わったら、Renderer が窓の右上に札を数秒出す。タイトルにもずっと出し、調査用の記録にも書く
 void RefreshHdr(HWND hwnd) {
@@ -350,11 +432,7 @@ void RefreshHdr(HWND hwnd) {
         fflush(log);
     }
     InvalidateRect(hwnd, nullptr, FALSE);
-    // タイトルにも出す(ずっと見える場所に)
-    wchar_t title[64];
-    if(g.renderer.HdrActive()) swprintf(title, 64, L"AHRT  \u00b7  HDR %.0f nit", g.renderer.HdrPeakNits());
-    else swprintf(title, 64, L"AHRT");
-    SetWindowTextW(hwnd, title);
+    UpdateTitle(hwnd);   // タイトルの {hdr} にも出す(ずっと見える場所に)
 }
 
 // ミニマップのクリックとドラッグ: 指した行が画面の真ん中に来るよう、さかのぼる位置を動かす。
@@ -447,9 +525,11 @@ void ShowSettings(HWND hwnd) {
         g_language = g.app.settings.language;
         g.app.ApplySettings();
         ApplyFont(hwnd);
+        UpdateTitle(hwnd);   // 「既定に戻す」でタイトルの形も戻る
         if(previous) SetThreadDpiAwarenessContext(previous);
     };
     hooks.resetTerminal = [] { g.app.ResetTerminal(); };
+    hooks.titleFormatChanged = [hwnd] { UpdateTitle(hwnd); };
     hooks.listFonts = Renderer::ListFonts;
     hooks.currentSize = [](int& columns, int& rows) {
         columns = g.app.screen.Columns();
@@ -556,6 +636,7 @@ void AppendMenuItems(HMENU menu) {
     AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kSysCommandReset, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
 }
 
@@ -565,6 +646,8 @@ void UpdateMenuItems(HMENU menu) {
                 Tr(L"コピー(&C)\tCtrl+Shift+C", L"&Copy\tCtrl+Shift+C"));
     ModifyMenuW(menu, kSysCommandPaste, MF_BYCOMMAND | MF_STRING, kSysCommandPaste,
                 Tr(L"貼り付け(&P)\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
+    ModifyMenuW(menu, kSysCommandReset, MF_BYCOMMAND | MF_STRING, kSysCommandReset,
+                Tr(L"端末のリセット(&R)…", L"&Reset terminal…"));
     ModifyMenuW(menu, kSysCommandSettings, MF_BYCOMMAND | MF_STRING, kSysCommandSettings,
                 Tr(L"設定(&S)…", L"&Settings…"));
     EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (g.app.selection.active ? MF_ENABLED : MF_GRAYED));
@@ -577,6 +660,9 @@ bool RunMenuCommand(HWND hwnd, UINT command) {
     case kSysCommandSettings: ShowSettings(hwnd); return true;
     case kSysCommandCopy: CopySelectionToClipboard(hwnd); return true;
     case kSysCommandPaste: PasteFromClipboard(hwnd); return true;
+    case kSysCommandReset:
+        if(ConfirmResetTerminal(hwnd)) g.app.ResetTerminal();
+        return true;
     }
     return false;
 }
@@ -608,6 +694,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.invalidate = [hwnd] { InvalidateRect(hwnd, nullptr, FALSE); };
         app.slowKeyHeld = SlowKeyDown;
         app.anyKeyHeld = AnyKeyDown;
+        app.setClipboard = [hwnd](const std::wstring& text) { SetClipboardFromApp(hwnd, text); };
+        app.titleChanged = [hwnd] { UpdateTitle(hwnd); };
         app.Start();
         {
             const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;

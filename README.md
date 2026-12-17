@@ -164,14 +164,15 @@ are dropped instead of moving the shell's cursor out from under it.
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
 Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
-(system menu → Settings, or Alt+Space). Changes apply immediately and are written to disk only when you press Save.
+(system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version next to *Language*.
+Changes apply immediately and are written to disk only when you press Save. The system menu and the right-click menu also have *Reset terminal…*.
 The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;
 *Language* at the top of the settings window switches it.
 
 ### Terminal basics
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
-- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.7.2`), so `.bashrc` and other scripts can tell they run inside AHRT
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.8.0`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, application cursor keys
 - Mouse reporting for apps that ask for it: clicks, drags, hover and the wheel (`?1000` / `?1002` / `?1003`, SGR `?1006`).
   A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing
@@ -191,6 +192,15 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu). Double-click selects a word,
   triple-click a whole line (a wrapped line as one)
+- Apps can write to the clipboard with OSC 52 (`ESC ] 52 ; c ; base64 BEL`), so copying in emacs, vim or tmux — even over ssh — puts the
+  real text on the Windows clipboard, without the `\` continuation marks you get by selecting on screen. A tip shows how many characters
+  were copied. Reading the clipboard is never answered (ConPTY does not pass the request on anyway), as in most terminals.
+  Turn writing off on the Terminal tab of the settings window (`clipboardWrite=0`). For `emacs -nw`, add
+  `(setq xterm-extra-capabilities '(setSelection))` to `~/.emacs`, since ConPTY answers emacs's capability query itself
+- Apps can set the window title with OSC 0 / 2. The title bar is built from two formats on the Terminal tab of the settings window:
+  one while the app has set a title (`titleFormat`, default `{title}{hdr}`) and one while it has not (`titleFormatEmpty`, default `{app}{hdr}`).
+  `{title}` is the app's title, `{size}` cols×rows, `{app}` `AHRT`, `{hdr}` the HDR brightness while in HDR. Set both to `{app}` to keep the title fixed.
+  Reading the title back (`CSI 21 t`) is never answered
 - 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
 
 Not there yet: combining characters, mouse reporting in pixels (`?1016`).

@@ -29,6 +29,14 @@ struct AppSettings {
     // 合字(リガチャ)を使う: Cascadia Code や Fira Code の「->」「!=」などを、フォントの合字の形で描く。
     // 形が変わったとき(「-」の後に「>」を打った)は、合字がふくらんで虹色に光る。合字の無いフォントでは何も変わらない
     bool ligatures = true;
+    // アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux などのコピー、ssh の先からも)。
+    // 読み出し(アプリがクリップボードの中身を取る)は、この設定にかかわらず許さない
+    bool clipboardWrite = true;
+    // ウィンドウのタイトルの形。{title} = アプリが付けたタイトル(OSC 0 / 2)、{size} = 桁数×行数、{app} = AHRT、
+    // {hdr} = HDR で出しているときだけ「  ·  HDR 1000 nit」。アプリがタイトルを付けているときは titleFormat、
+    // まだ付けていない(空の)ときは titleFormatEmpty を使う。組み立てた結果が空なら AHRT
+    std::wstring titleFormat = L"{title}{hdr}";
+    std::wstring titleFormatEmpty = L"{app}{hdr}";
     // 光をリニア(光の量)で計算する: 文字のアンチエイリアス、重ね合わせ、加算、ブルームを物理的に正しく混ぜる。
     // 外すと、ガンマのかかった値のまま計算する(0.2.0 までの描き方。見比べ用)
     bool linearLight = true;

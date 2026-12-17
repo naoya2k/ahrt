@@ -2,10 +2,53 @@
 // vt_parser.h — エスケープシーケンスを解釈して TerminalScreen を操作する
 #pragma once
 #include "screen.h"
+#include <functional>
+#include <optional>
+#include <string>
+
+// base64 を読む(OSC 52 の中身)。空白・改行は読み飛ばす。base64 でない文字があれば nullopt
+inline std::optional<std::string> DecodeBase64(const std::u32string& text) {
+    auto value = [](char32_t c) -> int {
+        if(c >= U'A' && c <= U'Z') return (int)(c - U'A');
+        if(c >= U'a' && c <= U'z') return (int)(c - U'a') + 26;
+        if(c >= U'0' && c <= U'9') return (int)(c - U'0') + 52;
+        if(c == U'+') return 62;
+        if(c == U'/') return 63;
+        return -1;
+    };
+    std::string out;
+    out.reserve(text.size() * 3 / 4);
+    unsigned bits = 0;
+    int count = 0;
+    bool padding = false;
+    for(char32_t c : text) {
+        if(c == U' ' || c == U'\t' || c == U'\r' || c == U'\n') continue;
+        if(c == U'=') { padding = true; continue; }
+        int v = value(c);
+        if(v < 0 || padding) return std::nullopt;   // base64 でない文字、または = の後に続く文字
+        bits = (bits << 6) | (unsigned)v;
+        count += 6;
+        if(count >= 8) {
+            count -= 8;
+            out.push_back((char)((bits >> count) & 0xff));
+        }
+    }
+    return out;
+}
 
 class VtParser {
 public:
     explicit VtParser(TerminalScreen& screen) : screen_(screen) {}
+
+    // OSC 52(アプリがクリップボードに書く: ESC ] 52 ; 宛先 ; base64 BEL/ST)を受けたとき、書く中身(UTF-8 のバイト列)を渡す。
+    // 宛先(c・p・s など)は区別しない。読み出しの要求(base64 の代わりに ?)と、base64 でない中身は無視する
+    // (読み出しは ConPTY が端末へ渡さない。渡ってきても、ほかの端末と同じく答えない)
+    std::function<void(const std::string& utf8)> clipboardWrite;
+    // OSC 0 / 2(アプリがウィンドウのタイトルを付ける)を受けたとき、そのタイトルを渡す。RIS(ESC c)では空を渡す。
+    // OSC 1(アイコン名)は読み捨てる。タイトルを読み出す要求(CSI 21 t)には答えない
+    std::function<void(const std::u32string& title)> titleChanged;
+    // OSC の中身の上限(文字)。超えたら捨てる(base64 で約 1.5MB = 中身で約 1MB)
+    static constexpr size_t kOscMax = 1536 * 1024;
 
     void Feed(const std::vector<char32_t>& text) {
         for(char32_t ch : text) {
@@ -39,6 +82,8 @@ private:
                 privatePrefix_ = 0;
                 state_ = State::Csi;
             } else if(ch == L']') {
+                osc_.clear();
+                oscOverflow_ = false;
                 state_ = State::Osc;
             } else if(ch == L'M') {
                 screen_.ReverseIndex();
@@ -51,6 +96,7 @@ private:
                 state_ = State::Ground;
             } else if(ch == L'c') {
                 screen_.Reset();            // RIS
+                if(titleChanged) titleChanged(U"");
                 state_ = State::Ground;
             } else {
                 state_ = State::Ground;
@@ -59,15 +105,26 @@ private:
         }
 
         if(state_ == State::Osc) {
-            if(ch == 0x07)
+            if(ch == 0x07) {
                 state_ = State::Ground;
-            else if(ch == 0x1b)
+                FinishOsc();
+            } else if(ch == 0x1b) {
                 state_ = State::OscEscape;
+            } else if(osc_.size() < kOscMax) {
+                osc_.push_back(ch);
+            } else {
+                oscOverflow_ = true;
+            }
             return;
         }
 
         if(state_ == State::OscEscape) {
-            state_ = ch == L'\\' ? State::Ground : State::Osc;
+            if(ch == L'\\') {
+                state_ = State::Ground;
+                FinishOsc();
+            } else {
+                state_ = State::Osc;
+            }
             return;
         }
 
@@ -96,6 +153,25 @@ private:
         if(!privateSeq_) ApplyCsi(ch);
         else if(privatePrefix_ == U'?') ApplyPrivateMode(ch);
         state_ = State::Ground;
+    }
+
+    // OSC の終わり(BEL か ST)。いま解釈するのは 0 / 2(ウィンドウのタイトル)と 52(クリップボードへの書き込み)だけ。
+    // ほかは読み捨てる
+    void FinishOsc() {
+        if(oscOverflow_) { osc_.clear(); return; }
+        if(osc_.size() >= 2 && (osc_[0] == U'0' || osc_[0] == U'2') && osc_[1] == U';') {
+            if(titleChanged) titleChanged(osc_.substr(2));
+        } else if(clipboardWrite && osc_.size() >= 3 && osc_[0] == U'5' && osc_[1] == U'2' && osc_[2] == U';') {
+            size_t semi = osc_.find(U';', 3);
+            if(semi != std::u32string::npos) {
+                std::u32string data = osc_.substr(semi + 1);
+                if(!data.empty() && data != U"?") {
+                    if(std::optional<std::string> bytes = DecodeBase64(data); bytes && !bytes->empty())
+                        clipboardWrite(*bytes);
+                }
+            }
+        }
+        osc_.clear();
     }
 
     void PushNumber() {
@@ -162,4 +238,6 @@ private:
     int number_ = -1;
     bool privateSeq_ = false;
     char32_t privatePrefix_ = 0;   // ? > < = ! のうち最初に現れたもの
+    std::u32string osc_;           // いま読んでいる OSC の中身(ESC ] の後から、終わりの BEL / ST の前まで)
+    bool oscOverflow_ = false;     // 中身が kOscMax を超えた(捨てる)
 };

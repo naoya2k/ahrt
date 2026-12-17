@@ -77,6 +77,7 @@ void AppSettings::Load() {
     enterSlow = read(L"enterSlow", enterSlow) != 0;
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
     ligatures = read(L"ligatures", ligatures) != 0;
+    clipboardWrite = read(L"clipboardWrite", clipboardWrite) != 0;
     linearLight = read(L"linearLight", linearLight) != 0;
     boldStyle = (BoldStyle)read(L"boldStyle", (int)boldStyle);
     wchar_t text[1024];
@@ -92,6 +93,11 @@ void AppSettings::Load() {
     columns = read(L"columns", columns);
     rows = read(L"rows", rows);
     language = read(L"language", language);
+    GetPrivateProfileStringW(L"settings", L"titleFormat", titleFormat.c_str(), text, (DWORD)std::size(text), path.c_str());
+    titleFormat = text;
+    GetPrivateProfileStringW(L"settings", L"titleFormatEmpty", titleFormatEmpty.c_str(), text, (DWORD)std::size(text),
+                             path.c_str());
+    titleFormatEmpty = text;
     tuning = TuningValues{};
     ReadTuningSection(path, L"tuning", tuning.common, tuning.unknown);
     ReadTuningSection(path, L"tuning.linear", tuning.linear, tuning.unknown);
@@ -121,6 +127,7 @@ void AppSettings::Save() const {
     write(L"enterSlow", enterSlow ? 1 : 0);
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);
     write(L"ligatures", ligatures ? 1 : 0);
+    write(L"clipboardWrite", clipboardWrite ? 1 : 0);
     write(L"linearLight", linearLight ? 1 : 0);
     write(L"boldStyle", (int)boldStyle);
     WritePrivateProfileStringW(L"settings", L"shell", shell.c_str(), path.c_str());
@@ -131,4 +138,8 @@ void AppSettings::Save() const {
     write(L"columns", columns);
     write(L"rows", rows);
     write(L"language", language);
+    // 前後の空白が消えないように、引用符で囲んで書く(読むときに外れる)
+    WritePrivateProfileStringW(L"settings", L"titleFormat", (L"\"" + titleFormat + L"\"").c_str(), path.c_str());
+    WritePrivateProfileStringW(L"settings", L"titleFormatEmpty", (L"\"" + titleFormatEmpty + L"\"").c_str(),
+                               path.c_str());
 }

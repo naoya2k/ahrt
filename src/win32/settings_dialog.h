@@ -13,8 +13,12 @@ struct SettingsDialogHooks {
     // 選べるフォントの一覧: 半角(等幅)と、全角(日本語が入っている)。開いたときに1回呼ぶ
     std::function<void(std::vector<std::wstring>& mono, std::vector<std::wstring>& japanese)> listFonts;
     std::function<void()> resetTerminal;   // 「端末のリセット」が押され、確認された
+    std::function<void()> titleFormatChanged;   // タイトルの形を書き換えた(1文字ごと。タイトルだけ付け直す)
     std::function<void(int& columns, int& rows)> currentSize;   // いまの端末の桁数・行数
 };
+
+// 「端末をリセットしますか?」と確かめる(設定画面のボタンと、システムメニューから)。OK なら true
+bool ConfirmResetTerminal(HWND owner);
 
 // 設定画面を開く(もう開いていれば前に出す)。settings は開いている間ずっと書き換えられる。
 // 変えた値はすぐに反映するが、ファイルに保存するのは「保存」を押したときだけ

@@ -3,8 +3,8 @@
 #pragma once
 
 #define AHRT_VERSION_MAJOR 0
-#define AHRT_VERSION_MINOR 7
-#define AHRT_VERSION_PATCH 2
+#define AHRT_VERSION_MINOR 8
+#define AHRT_VERSION_PATCH 0
 
 #define AHRT_STRINGIFY2(x) #x
 #define AHRT_STRINGIFY(x) AHRT_STRINGIFY2(x)
