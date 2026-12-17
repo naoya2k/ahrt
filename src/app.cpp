@@ -471,6 +471,7 @@ void App::ApplySettings() {
     c.ligature.glowIntensity = tune.ligatureIntensity;
     c.ligature.sparks = (int)std::lround(tune.ligatureSparks);
     c.ligature.rainbow = tune.ligatureRainbow;
+    c.ligature.separate = tune.ligatureSeparate;
     c.ligature.split.popScale = tune.ligatureSplitPopScale;
     c.ligature.split.glowTicks = tune.ligatureSplitGlow;
     c.ligature.split.glowIntensity = tune.ligatureSplitIntensity;

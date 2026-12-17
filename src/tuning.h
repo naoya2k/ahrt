@@ -103,6 +103,7 @@ struct Tuning {
     float ligatureIntensity;    // 光った瞬間の明るさの上乗せ
     float ligatureSparks;       // 継ぎ目1つあたりの火花の数
     float ligatureRainbow;      // 光と火花の虹色の混ぜ具合(0 = 文字の色、1 = 虹色)
+    float ligatureSeparate;     // つながるとき、ふくらむ間に文字どうしを離す隙間(セルの幅の何倍)
     // 合字が切れた(離れた)とき
     float ligatureSplitPopScale;
     float ligatureSplitGlow;
@@ -218,13 +219,14 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"recolor.hueSpeed", &T::recolorHueSpeed, 720, 720, 0, 10000, "deg/s", kPerSecondToPerTick},
         {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
         {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
-        {"ligature.popMs", &T::ligaturePop, 350, 350, 0, 5000, "ms", kMsToTicks},
+        {"ligature.popMs", &T::ligaturePop, 166.6667f, 166.6667f, 0, 5000, "ms", kMsToTicks},   // 40 tick(60fps で 10 フレーム)
         {"ligature.popScale", &T::ligaturePopScale, 0.6f, 0.6f, 0, 10, "", 1},
-        {"ligature.glowMs", &T::ligatureGlow, 900, 900, 0, 5000, "ms", kMsToTicks},
+        {"ligature.glowMs", &T::ligatureGlow, 500, 500, 0, 5000, "ms", kMsToTicks},
         {"ligature.hueSpeed", &T::ligatureHueSpeed, 960, 960, 0, 10000, "deg/s", kPerSecondToPerTick},
         {"ligature.intensity", &T::ligatureIntensity, 3, 3, 0, 20, "", 1},
         {"ligature.sparks", &T::ligatureSparks, 24, 24, 0, 200, "", 1},
         {"ligature.rainbow", &T::ligatureRainbow, 1, 1, 0, 1, "", 1},
+        {"ligature.separate", &T::ligatureSeparate, 0.3f, 0.3f, 0, 3, "", 1},
         {"ligature.split.popScale", &T::ligatureSplitPopScale, 0.15f, 0.15f, 0, 10, "", 1},
         {"ligature.split.glowMs", &T::ligatureSplitGlow, 500, 500, 0, 5000, "ms", kMsToTicks},
         {"ligature.split.intensity", &T::ligatureSplitIntensity, 1, 1, 0, 20, "", 1},

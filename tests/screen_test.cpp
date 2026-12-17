@@ -472,7 +472,7 @@ int main() {
         t.Feed("\x1b[1;1H\x1b[34mint\x1b[0m");
         CHECK(t.At(0, 0).id != before);
         v.Tick(t.screen, 4);
-        CHECK(v.stats.recolored == 3 && v.stats.written == 0 && v.stats.fireworks == 0);
+        CHECK(v.stats.recolored == 3 && v.stats.written == 0 && v.stats.ligatureSparks == 0);
         CHECK(v.stats.appear == AnimKind::Recolor);
         CHECK(bornNow(0, 0, AnimKind::Recolor) && bornNow(2, 0, AnimKind::Recolor));
         CHECK(glyph(0, 0)->Anim(AnimKind::Recolor).active && !glyph(0, 0)->Anim(AnimKind::Burst).active);
@@ -486,7 +486,7 @@ int main() {
         for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
         t.Feed("\x1b[1;5H\x1b[44mx;\x1b[0m");
         v.Tick(t.screen, 4);
-        CHECK(v.stats.restyled == 2 && v.stats.recolored == 0 && v.stats.written == 0 && v.stats.fireworks == 0);
+        CHECK(v.stats.restyled == 2 && v.stats.recolored == 0 && v.stats.written == 0 && v.stats.ligatureSparks == 0);
         CHECK(!bornNow(4, 0, AnimKind::Recolor) && !glyph(4, 0)->Anim(AnimKind::Recolor).active);
 
         // 「in」に「t」を打ったら「int」がキーワードの色になった: i と n は色の付け直し、t だけがキー入力
@@ -624,7 +624,8 @@ int main() {
         CHECK(v.stats.ligatures == 1);
         // 火花は「-」と「>」の継ぎ目(「-」のセルの右端)から
         CHECK(v.seamsX.size() == 1 && std::fabs(v.seamsX[0] - 2 * kCellWidth) < 1e-3f);
-        CHECK(v.stats.ligatureSplits == 0 && !minus->Anim(AnimKind::Ligature).split && v.ParticleCount() > 0);
+        // 火花は、文字が合体する瞬間(ふくらみ終わり)まで待つので、まだ出ていない
+        CHECK(v.stats.ligatureSplits == 0 && !minus->Anim(AnimKind::Ligature).split && v.stats.ligatureSparks == 0);
         // 「-」も「>」も光り、支点は「->」の真ん中(「-」のセルの右端、「>」のセルの左端)。「a」は光らない
         CHECK(minus->Anim(AnimKind::Ligature).active && arrow->Anim(AnimKind::Ligature).active);
         CHECK(!at(0, 0)->Anim(AnimKind::Ligature).active);
@@ -636,6 +637,23 @@ int main() {
         for(const GlyphDraw& d : list)
             if(d.ch == U'-' && d.form == 200 && d.pivot) pivoted = true;
         CHECK(pivoted);
+        // ふくらんでいる間は「-」が左へ、「>」が右へ離れていて、火花はまだ出ない
+        const float popTicks = v.config.ligature.popTicks;
+        auto offsets = [&](float& minusDx, float& arrowDx) {
+            v.CollectGlyphs(list);
+            for(const GlyphDraw& d : list) {
+                if(d.form == 200) minusDx = d.x - 1 * kCellWidth;
+                if(d.form == 201) arrowDx = d.x - 2 * kCellWidth;
+            }
+        };
+        float minusDx = 0, arrowDx = 0;
+        v.Tick(t.screen, popTicks * 0.4f);
+        offsets(minusDx, arrowDx);
+                CHECK(minusDx < -0.5f && arrowDx > 0.5f && v.stats.ligatureSparks == 0);
+        // ふくらみ終わる瞬間に合体して(ずれが無くなり)、継ぎ目から火花が出る
+        v.Tick(t.screen, popTicks * 0.6f);
+        offsets(minusDx, arrowDx);
+        CHECK(std::fabs(minusDx) < 1e-3f && std::fabs(arrowDx) < 1e-3f && v.stats.ligatureSparks == 1);
         // 何も変わらない更新では、並べ直さず(覚えた結果を使い)、光らせない
         int before = calls;
         v.Tick(t.screen, 4);
@@ -666,6 +684,39 @@ int main() {
         t.Feed("\b\x1b[P");
         v.Tick(t.screen, 4);
         CHECK(at(1, 0)->form == 200 && v.seamsX.size() == 1 && std::fabs(v.seamsX[0] - 2 * kCellWidth) < 1e-3f);
+
+        // 長い合字(「----」)の端に1文字足したら、合字の全体の真ん中ではなく、足した継ぎ目を支点にふくらむ。
+        // 離すときは、継ぎ目より左のセルが左へ、右のセルが右へ
+        {
+            Term tr;
+            VisualTerminal vr;
+            vr.shapeRun = [&](const char32_t* text, int n, int, uint16_t* forms) {
+                for(int i = 0; i < n; ++i) forms[i] = 0;
+                for(int i = 0; i < n;) {
+                    int e = i;
+                    while(e < n && text[e] == U'-') ++e;
+                    if(e - i >= 2)
+                        for(int k = i; k < e; ++k) forms[k] = (uint16_t)(k == i ? 500 : (k == e - 1 ? 502 : 501));
+                    i = (e > i) ? e : i + 1;
+                }
+            };
+            tr.Feed("a----");
+            vr.Tick(tr.screen, 4);
+            tr.Feed("-");
+            vr.Tick(tr.screen, 4);
+            CHECK(vr.stats.ligatures == 1 && vr.seamsX.size() == 1 && std::fabs(vr.seamsX[0] - 5 * kCellWidth) < 1e-3f);
+            int animated = 0;
+            bool pivotAtSeam = true, sides = true;
+            for(int col = 1; col <= 5; ++col) {
+                const VisualGlyph* g = vr.Find(tr.screen.CellAt(col, 0).id);
+                if(!g || !g->Anim(AnimKind::Ligature).active) continue;
+                ++animated;
+                const AnimState& s = g->Anim(AnimKind::Ligature);
+                if(std::fabs(col * kCellWidth + s.fromX - 5 * kCellWidth) > 1e-3f) pivotAtSeam = false;
+                if(col <= 4 ? !(s.spread < 0) : !(s.spread > 0)) sides = false;
+            }
+            CHECK(animated >= 2 && pivotAtSeam && sides);
+        }
 
         // 隣り合う別々の合字(「==」と「__」)は、1つの合字として扱わない。
         // 並びを境目で切って並べ直しても形が変わらなければ、つながっていない

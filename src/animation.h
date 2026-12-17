@@ -79,14 +79,18 @@ struct RevealConfig {
 // 真ん中を支点にふくらんで戻り、虹色に光って元の色へ戻る。虹色は合字の左から右へ流れる。
 // 真ん中から虹色の火花も散らす
 struct LigatureConfig {
-    float popTicks = 84.0f;         // ふくらんで戻るまで(350ms)
+    float popTicks = 40.0f;         // ふくらんで戻るまで(10frames)
     float popScale = 0.6f;          // 最大の拡大(0.6 = 1.6倍)
-    float glowTicks = 216.0f;       // 光が引くまで(900ms)
+    float glowTicks = 120.0f;       // 光が引くまで(30frames)
     float hueSpeed = 4.0f;          // 色相の回転速度(度/tick)
     float hueSpread = 3.0f;         // 横 1px あたりの色相のずれ(度)。合字の左右で色が違う
     float glowIntensity = 3.0f;     // 光った瞬間の明るさの上乗せ(HDR。3 なら 4倍)
     float rainbow = 1.0f;           // 光の色をどれだけ虹色にするか(0 = 文字の色のまま光る、1 = 虹色)
     int   sparks = 24;              // 継ぎ目1つあたりの火花の数(0 で出さない)
+    // つながるとき: ふくらむ間は文字どうしを少し離しておき、縮みながら寄せて、ふくらみ終わる瞬間に合体させる。
+    // 隣り合う文字の隙間の最大(セルの幅の何倍)。0 なら離さず、火花もつながった瞬間に出す。
+    // 離すときは、火花は合体した瞬間(popTicks の後)に出す
+    float separate = 0.3f;
     // 合字が切れた(離れた)とき。つながったときより控えめにする。
     // ふくらみ・光が引くまで・明るさ・虹色・火花を、つながったときとは別に決める(時間と色相の速さは共通)
     struct Split {
@@ -181,6 +185,8 @@ struct AnimState {
     float t = 0;                    // その効果が始まってからの時間(tick)
     float fromX = 0, fromY = 0;     // Move: 開始時の、目標位置からのずれ(px)
     bool split = false;             // Ligature: 合字が切れた(つながったのではない)
+    // Ligature: 離すときのずれ(px。separate が 1 のとき)。支点(継ぎ目)より右のセルは +半セル、左は −半セル
+    float spread = 0;
 };
 
 // 効果関数が返す見た目
@@ -474,6 +480,7 @@ public:
         int scrolledIn = 0;     // スクロールで範囲の外から滑り込み始めた文字の数
         int ligatures = 0;      // 形が変わって光らせた合字の数
         int ligatureSplits = 0; // そのうち、切れた(離れた)合字の数
+        int ligatureSparks = 0; // 合字の継ぎ目から出した火花の束の数(つながるときは合体した瞬間に出る)
         int shapedRuns = 0;     // 合字のために新しく並べた(覚えていなかった)文字の並びの数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
@@ -517,6 +524,9 @@ private:
 
     CellMetrics cell_;                  // セルの大きさ
     std::vector<Particle> particles_;
+    // 後で出す合字の火花(つながるとき、文字が合体する瞬間に出す)。at は clock_ の時刻
+    struct PendingSpark { float x, y; int count; Color color; float rainbow; float at; };
+    std::vector<PendingSpark> pendingSparks_;
     uint32_t nextBurst_ = 1;           // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
