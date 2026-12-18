@@ -8,6 +8,7 @@
 #include "../src/keys.h"
 #include "../src/app.h"
 #include "../src/recorder.h"
+#include "../src/cast.h"
 #include <cstdio>
 #include <set>
 
@@ -81,6 +82,24 @@ struct RecordingPty : Pty {
 };
 
 // App に端末の出力を流し込む(Display なしで使える所だけをテストする)
+// 何も描かない Display(App の、描画を呼ぶ道すじを試すため)
+struct NullDisplay : Display {
+    void Draw(const TerminalScreen&, const VisualTerminal&, const Selection&) override {}
+    void WaitForFrame() override {}
+    void ExpectChange() override {}
+    void SetTimeScale(float) override {}
+    bool CompositionAnimating() const override { return false; }
+    bool ExposureAdapting() const override { return false; }
+    void SetComposition(const CompositionView&) override {}
+    void SetImeOn(bool) override {}
+    bool ImeOn() const override { return false; }
+    bool SetCellMetrics(const CellMetrics&) override { return false; }
+    void SetLook(const DisplayLook&) override {}
+    void InkCenter(char32_t, int, float& cx, float& cy) override { cx = cy = 0; }
+    int Palette(char32_t, Color*, int) override { return 0; }
+    DisplayStats Stats() const override { return {}; }
+};
+
 static void FeedApp(App& app, const std::string& bytes) {
     std::vector<char32_t> text;
     Utf8Decoder utf8;
@@ -2275,6 +2294,157 @@ int main() {
         CHECK(text.find("\"o\", \"hi\"]") != std::string::npos);
         CHECK(text.find("\"r\", \"50x20\"]") != std::string::npos);
         CHECK(text.find("\"ahrt\", \"enter\"]") != std::string::npos);
+    }
+    Test("再生: 記録の読み込み(JSON の文字列、見出し、壊れた行)");
+    {
+        std::string s;
+        size_t pos = 0;
+        CHECK(ParseJsonString("\"a\\\"b\\\\\\n\\u001b\\u65e5\"", pos, s) && s == "a\"b\\\n\x1b\xe6\x97\xa5");
+        pos = 0;
+        CHECK(ParseJsonString("\"\\ud83d\\ude00\"", pos, s) && s == "\xf0\x9f\x98\x80");   // サロゲートの組
+        pos = 0;
+        CHECK(ParseJsonString("\"\\ud83dx\"", pos, s) && s == "\xef\xbf\xbdx");            // 組でなければ U+FFFD
+        pos = 0;
+        CHECK(!ParseJsonString("\"unterminated", pos, s));
+
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 100, \"height\": 30}\n"
+                        "[0.5, \"o\", \"hi\"]\n"
+                        "broken line\n"
+                        "\n"
+                        "[0.25, \"r\", \"90x20\"]\n"          // 時刻が戻ったら前にそろえる
+                        "[1.0, \"ahrt\", \"enter\"]",
+                        cast, error));
+        CHECK(cast.width == 100 && cast.height == 30 && cast.events.size() == 3);
+        CHECK(cast.events[0].type == "o" && cast.events[0].data == "hi" && cast.events[0].time == 0.5);
+        CHECK(cast.events[1].type == "r" && cast.events[1].time == 0.5);
+        CHECK(cast.Length() == 1.0);
+        CHECK(!ParseCast("{\"version\": 3, \"term\": {\"cols\": 80, \"rows\": 24}}\n", cast, error));
+        CHECK(!ParseCast("[0.1, \"o\", \"x\"]\n", cast, error));
+        CHECK(!ParseCast("", cast, error));
+
+        // 記録したものを読むと、同じ出来事になる
+        const char* path = "bin/cast_roundtrip.cast";
+        Recorder rec;
+        rec.Start(std::fopen(path, "wb"), 80, 24, 0, "");
+        std::string tricky = "\x1b[31m\"q\"\\ \xe6\x97\xa5\r\n\x7f";
+        rec.Output(tricky);
+        rec.Mark("ime 1 10 10 \xe3\x81\x82 \xe3\x81\x84");
+        rec.Stop();
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        CHECK(ParseCast(text, cast, error) && cast.events.size() == 2 && cast.events[0].data == tricky &&
+              cast.events[1].data == "ime 1 10 10 \xe3\x81\x82 \xe3\x81\x84");
+    }
+
+    Test("再生: 時刻どおりに流す。大きさは記録のとおり。Space で一時停止。シェルへは何も送らない");
+    {
+        struct WritePty : Pty {
+            std::string written;
+            void Write(const std::string& s) override { written += s; }
+            void Resize(int, int) override {}
+        };
+        Cast cast;
+        cast.width = 40;
+        cast.height = 10;
+        cast.events = {{0.1, "o", "one"}, {0.2, "r", "30x8"}, {0.3, "o", "\r\ntwo"}, {0.5, "ahrt", "enter"}};
+        App app;
+        int fit = 0, changed = 0, fitCols = 0, fitRows = 0;
+        app.fitGrid = [&](int c, int r) { ++fit; fitCols = c; fitRows = r; };
+        app.playbackChanged = [&] { ++changed; };
+        app.StartPlayback(cast);
+        CHECK(app.Playing() && app.PlaybackRunning() && app.WantsFrame());
+        CHECK(app.screen.Columns() == 40 && app.screen.Rows() == 10 && fitCols == 40 && fitRows == 10);
+        app.ResizeToClient(100 * app.cell.width, 50 * app.cell.height);   // 窓の大きさでは変えない
+        CHECK(app.screen.Columns() == 40 && app.screen.Rows() == 10);
+        app.AdvancePlayback(0.05);
+        CHECK(app.screen.CellAt(0, 0).ch == U' ');
+        app.AdvancePlayback(0.1);   // 0.15 秒: "one" まで
+        CHECK(app.screen.CellAt(0, 0).ch == U'o' && app.screen.CellAt(2, 0).ch == U'e');
+        CHECK(app.screen.Columns() == 40);
+        app.TypeChar(U' ', false);   // 一時停止: 進めても流れない
+        CHECK(app.PlaybackPaused() && !app.PlaybackRunning());
+        app.AdvancePlayback(1.0);
+        CHECK(app.screen.Columns() == 40 && app.PlaybackPosition() < 0.2);
+        app.TypeChar(U' ', false);   // 再開
+        app.AdvancePlayback(0.2);    // 0.35 秒: 大きさの変更と "two"
+        CHECK(app.screen.Columns() == 30 && app.screen.Rows() == 8 && fitCols == 30 && fitRows == 8);
+        CHECK(app.screen.CellAt(0, 1).ch == U't');
+        CHECK(!app.PlaybackEnded());
+        app.AdvancePlayback(1.0);
+        CHECK(app.PlaybackEnded() && !app.PlaybackRunning() && app.PlaybackPosition() == 0.5);
+        CHECK(changed >= 4);   // 始め・一時停止・再開・終わり
+        // 打った文字やキーは、シェルへ送らない(pty があっても)
+        WritePty pty;
+        app.pty = &pty;
+        app.TypeChar(U'x', false);
+        app.KeyDown(Key::Enter, KeyModifiers{});
+        CHECK(pty.written.empty());
+    }
+
+    Test("再生: IME の変換中の文字列と確定を流す");
+    {
+        Cast cast;
+        cast.events = {{0.1, "ahrt", "ime-start"},
+                       {0.2, "ahrt", "ime 1 10 10 \xe3\x81\x82\xe3\x81\x84"},
+                       {0.3, "ahrt", "commit \xe3\x81\x82\xe3\x81\x84"},
+                       {0.4, "ahrt", "ime-end"}};
+        App app;
+        NullDisplay display;
+        app.display = &display;
+        app.StartPlayback(cast);
+        app.AdvancePlayback(0.25);
+        CHECK(app.ime.active && app.ime.text == U"\u3042\u3044" && app.ime.caret == 1);
+        CHECK(app.ime.target.size() == 2 && app.ime.target[0] == 1 && app.ime.target[1] == 0);
+        app.AdvancePlayback(0.1);
+        CHECK(!app.ime.active && app.committed.active && app.committed.text == U"\u3042\u3044");
+        app.AdvancePlayback(0.1);
+        CHECK(app.PlaybackEnded() && !app.ime.active);
+    }
+    Test("記録と再生: さかのぼって見る位置(ホイールなど)");
+    {
+        std::string lines;
+        for(int i = 0; i < 60; ++i) lines += "line " + std::to_string(i) + "\r\n";
+        const char* path = "bin/recorder_view_test.cast";
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        app.StartRecording(std::fopen(path, "wb"), 0);
+        app.OnOutput(lines);
+        app.Frame(true);
+        app.ScrollViewBy(5);   // ホイールでさかのぼる
+        app.Frame(true);
+        app.Frame(true);       // 変わっていなければ書かない
+        app.ScrollViewBy(-5);
+        app.Frame(true);
+        app.StopRecording();
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        size_t at5 = text.find("\"ahrt\", \"view 5\"]"), at0 = text.find("\"ahrt\", \"view 0\"]");
+        CHECK(at5 != std::string::npos && at0 != std::string::npos && at5 < at0);
+        CHECK(text.find("view 5", at5 + 20) == std::string::npos);   // 1 回だけ
+
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast(text, cast, error));
+        App player;
+        player.display = &display;
+        player.Start();
+        player.StartPlayback(cast);
+        bool sawBack = false;
+        for(const CastEvent& e : cast.events) {
+            player.AdvancePlayback(e.time - player.PlaybackPosition() + 1e-6);
+            if(e.data == "view 5") sawBack = player.screen.ViewOffset() == 5;
+        }
+        CHECK(sawBack && player.screen.ViewOffset() == 0 && player.PlaybackEnded());
     }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;

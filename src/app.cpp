@@ -87,6 +87,12 @@ void App::LogTick(float dt) {
 // (待たずに出すと合図の数がずれ、その後ずっと表示が遅れる)
 void App::Frame(bool waited) {
     if(!waited) display->WaitForFrame();
+    // 記録: スクロールバッファをさかのぼって見る位置が変わっていたら書く(ホイール、Shift+PageUp、ミニマップ、
+    // 入力でいまの画面へ戻ったときなど。どこで変わっても、ここでまとめて拾う)
+    if(recorder.Active() && screen.ViewOffset() != recordedView_) {
+        recordedView_ = screen.ViewOffset();
+        recorder.Mark("view " + std::to_string(recordedView_));
+    }
     // 露出のためだけに描くフレームでなければ、画面の中身が変わりうる(露出の測りが追いつくまで描き続けさせる)
     if(dirty_ || animating_ || needsDraw_) display->ExpectChange();
     Clock::time_point now = Clock::now();
@@ -109,6 +115,13 @@ void App::Frame(bool waited) {
     // 押した瞬間にいきなり遅くし、離した瞬間にいきなり戻す(ゲームのスローモーションと同じ。
     // なめらかに切り替えると、押した手応えがぼやける)
     float scale = speed * hold;
+    // 再生: 実際に過ぎた時間だけ進める(ゆっくりにするキーを押している間は、その速さで)。
+    // 速さの設定と Enter の直後のゆっくりは、アニメーションだけに効かせ、出力の届く時刻は変えない
+    if(PlaybackRunning()) {
+        double seconds = std::chrono::duration<double>(now - playClock_).count();
+        playClock_ = now;
+        AdvancePlayback(seconds * hold);
+    }
     // Enter を押した直後(1/15 秒)は 1/10 の速さ(設定)。コマンドの出力の出だしをゆっくり見せる
     if(settings.enterSlow && enterPressed_ &&
        std::chrono::duration<double>(now - enterAt_).count() < AppSettings::kEnterSlowSeconds)
@@ -227,6 +240,8 @@ std::string App::ArrowKey(char dir) const {
 }
 
 bool App::KeyDown(Key key, KeyModifiers mods) {
+    // 再生中は、シェルへは何も送らない(スクロールバッファをさかのぼるキーだけ効かせる)
+    if(playing_ && !((key == Key::PageUp || key == Key::PageDown) && mods.shift)) return true;
     if(key == Key::Enter && !mods.alt) {   // Enter の直後をゆっくりにする設定のため
         enterAt_ = Clock::now();
         enterPressed_ = true;
@@ -262,6 +277,10 @@ bool App::KeyDown(Key key, KeyModifiers mods) {
 }
 
 void App::TypeChar(char32_t ch, bool control) {
+    if(playing_) {   // 再生中: Space で一時停止・再開。ほかの文字は使わない
+        if(ch == U' ' && !control) TogglePlaybackPause();
+        return;
+    }
     ClearSelection();   // 入力したら選択は解除する
     if(control && ch == U' ') {
         WriteToShell(std::string(1, '\0'));   // Ctrl+Space: NUL(emacs の set-mark など)
@@ -420,6 +439,7 @@ void App::Paste(const std::wstring& text) {
 }
 
 void App::ResizeToClient(int width, int height) {
+    if(playing_) return;   // 再生中は記録の大きさのまま(SetPlaybackSize)
     int cols = std::max(kMinColumns, width / cell.width);
     int rows = std::max(kMinRows, height / cell.height);
     if(cols == screen.Columns() && rows == screen.Rows()) return;
@@ -534,6 +554,106 @@ void App::CompositionAnchor(int& col, int& row) const {
     row = cells[at].row;
 }
 
+void App::StartPlayback(Cast cast) {
+    cast_ = std::move(cast);
+    playing_ = true;
+    playPaused_ = false;
+    playNext_ = 0;
+    playPos_ = 0;
+    playClock_ = Clock::now();
+    SetPlaybackSize(cast_.width, cast_.height);
+    dirty_ = true;
+    if(playbackChanged) playbackChanged();
+}
+
+void App::TogglePlaybackPause() {
+    if(!playing_ || PlaybackEnded()) return;
+    playPaused_ = !playPaused_;
+    if(!playPaused_) playClock_ = Clock::now();   // 止めていた間は数えない
+    if(playbackChanged) playbackChanged();
+}
+
+void App::AdvancePlayback(double seconds) {
+    if(!PlaybackRunning()) return;
+    playPos_ += std::max(0.0, seconds);
+    while(playNext_ < cast_.events.size() && cast_.events[playNext_].time <= playPos_)
+        ApplyCastEvent(cast_.events[playNext_++]);
+    if(PlaybackEnded()) {
+        playPos_ = cast_.Length();
+        if(playbackChanged) playbackChanged();
+    }
+}
+
+void App::SetPlaybackSize(int columns, int rows) {
+    columns = std::max(1, columns);
+    rows = std::max(1, rows);
+    if(columns != screen.Columns() || rows != screen.Rows()) {
+        screen.Resize(columns, rows);
+        selection.Clear();
+        dirty_ = true;
+        if(invalidate) invalidate();
+        if(titleChanged) titleChanged();
+    }
+    if(fitGrid) fitGrid(columns, rows);
+}
+
+static std::u32string DecodeUtf8(const std::string& s) {
+    Utf8Decoder decoder;
+    std::vector<char32_t> chars;
+    decoder.Feed(s, chars);
+    return std::u32string(chars.begin(), chars.end());
+}
+
+// 記録の出来事を 1 つ流す。書き方は recorder.h
+void App::ApplyCastEvent(const CastEvent& e) {
+    if(e.type == "o") {
+        OnOutput(e.data);
+        return;
+    }
+    if(e.type == "r") {
+        int columns = 0, rows = 0;
+        if(std::sscanf(e.data.c_str(), "%dx%d", &columns, &rows) == 2 && columns > 0 && rows > 0 &&
+           columns <= 1000 && rows <= 1000)
+            SetPlaybackSize(columns, rows);
+        return;
+    }
+    if(e.type != "ahrt") return;   // "i"(キー入力)や "m"(しるし)は使わない
+    size_t space = e.data.find(' ');
+    std::string word = e.data.substr(0, space);
+    std::string rest = space == std::string::npos ? std::string() : e.data.substr(space + 1);
+    if(word == "enter") {
+        enterAt_ = Clock::now();
+        enterPressed_ = true;
+    } else if(word == "view") {   // さかのぼって見る位置(行数。0 = いまの画面)
+        ScrollViewBy(std::atoi(rest.c_str()) - screen.ViewOffset());
+    } else if(word == "reset") {
+        ResetTerminal();
+    } else if(word == "ime-start") {
+        StartComposition();
+    } else if(word == "ime-end") {
+        EndComposition();
+    } else if(word == "commit") {
+        std::u32string text = DecodeUtf8(rest);
+        UpdateComposition(&text, nullptr);
+    } else if(word == "ime") {
+        // "<caret> <target> <clause> <text>"(text には空白が入りうる)
+        int caret = 0;
+        char target[1024] = "", clause[1024] = "";
+        int used = 0;
+        if(std::sscanf(rest.c_str(), "%d %1023s %1023s %n", &caret, target, clause, &used) < 3) return;
+        CompositionView view;
+        view.active = true;
+        view.text = DecodeUtf8(rest.substr(std::min((size_t)used, rest.size())));
+        for(size_t i = 0; i < view.text.size(); ++i) {
+            view.target.push_back(i < sizeof target && target[i] == '1');
+            view.clauseStart.push_back(i < sizeof clause && clause[i] == '1');
+        }
+        view.caret = std::clamp(caret, 0, (int)view.text.size());
+        UpdateComposition(nullptr, &view);
+    }
+    // "cell"(セルの大きさ)は使わない: 再生はいまのフォントで描く
+}
+
 // 記録に書く、変換中の文字列: "ime <caret> <target> <clause> <text>"(target / clause は文字ごとの 0 / 1)
 static std::string CompositionRecord(const CompositionView& v) {
     auto bits = [&](const std::vector<uint8_t>& b) {
@@ -548,6 +668,7 @@ static std::string CompositionRecord(const CompositionView& v) {
 
 void App::StartRecording(FILE* out, long long unixTime) {
     recorder.Start(out, screen.Columns(), screen.Rows(), unixTime, Recorder::Snapshot(screen));
+    recordedView_ = 0;   // 最初の画面(Snapshot)はいまの画面。さかのぼって見ていたら、次のフレームで書く
     recorder.Mark("cell " + std::to_string(cell.width) + "x" + std::to_string(cell.height));
 }
 

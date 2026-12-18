@@ -29,6 +29,8 @@ struct Win32State {
     std::wstring captureDir;     // Ctrl+Shift+F12 の保存先(空ならピクチャ\AHRT。起動時の --capture-dir)
     std::wstring recordPath;     // 起動したときから記録するファイル(起動時の --record。空なら記録しない)
     std::wstring recordingPath;  // いま記録しているファイル
+    std::wstring playPath;       // 再生する記録(起動時の --play。空なら、ふつうにシェルを起動する)
+    Cast playCast;               // 読み込んだ記録(窓を作るときに App へ渡す)
     bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     // 直前のダブルクリックの時刻と位置(トリプルクリックの判定用。Windows はダブルクリックまでしか知らせない)
@@ -420,6 +422,13 @@ void UpdateTitle(HWND hwnd) {
     std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
                                      {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
     if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
+    // 再生中は、再生の状態を先頭に出す
+    if(g.app.Playing()) {
+        const wchar_t* state = g.app.PlaybackEnded() ? Tr(L"■ 再生終了", L"■ Ended")
+                             : g.app.PlaybackPaused() ? Tr(L"⏸ 一時停止(Space で再開)", L"⏸ Paused (Space to resume)")
+                                                      : Tr(L"▶ 再生中", L"▶ Playing");
+        title = std::wstring(state) + L"  ·  " + title;
+    }
     // 記録している間は、いつも先頭に出す(画面に出たものがファイルに残っていることを忘れないよう)
     if(g.app.recorder.Active()) title = std::wstring(L"● ") + Tr(L"記録中", L"REC") + L"  ·  " + title;
     wchar_t current[600];
@@ -636,6 +645,18 @@ void PlaceImeWindows(HWND hwnd) {
     ImmReleaseContext(hwnd, imc);
 }
 
+// 再生: 記録の桁数×行数に、窓の大きさを合わせる(最大化中はそのまま。はみ出した所は描かれない)
+void FitWindowToGrid(HWND hwnd, int columns, int rows) {
+    if(IsZoomed(hwnd)) return;
+    RECT frame = WindowFrame();
+    int w = columns * g.app.cell.width + (frame.right - frame.left);
+    int h = rows * g.app.cell.height + (frame.bottom - frame.top);
+    RECT window;
+    GetWindowRect(hwnd, &window);
+    if(window.right - window.left == w && window.bottom - window.top == h) return;
+    SetWindowPos(hwnd, nullptr, window.left, window.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 // 記録を始める。path が空なら、窓の絵と同じフォルダ(ピクチャ\AHRT か --capture-dir)に日時の名前で作る
 void StartRecording(HWND hwnd, std::wstring path) {
     if(path.empty()) path = DefaultCaptureBase(g.captureDir) + L".cast";
@@ -723,14 +744,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return -1;
         }
         app.display = &g.renderer;
-        app.pty = &g.conpty;
+        app.pty = g.playPath.empty() ? &g.conpty : nullptr;   // 再生ではシェルをつながない
         app.invalidate = [hwnd] { InvalidateRect(hwnd, nullptr, FALSE); };
         app.slowKeyHeld = SlowKeyDown;
         app.anyKeyHeld = AnyKeyDown;
         app.setClipboard = [hwnd](const std::wstring& text) { SetClipboardFromApp(hwnd, text); };
         app.titleChanged = [hwnd] { UpdateTitle(hwnd); };
         app.Start();
-        {
+        if(!g.playPath.empty()) {
+            // 再生: シェルは起動しない。IME も使わない(打った文字はシェルへ行かないので)
+            ImmAssociateContextEx(hwnd, nullptr, 0);
+            app.fitGrid = [hwnd](int columns, int rows) { FitWindowToGrid(hwnd, columns, rows); };
+            app.playbackChanged = [hwnd] { UpdateTitle(hwnd); };
+            app.StartPlayback(std::move(g.playCast));
+        } else {
             const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;
             if(!g.conpty.Start(hwnd, app.screen.Columns(), app.screen.Rows(), shell)) {
                 std::wstring text = std::wstring(Tr(L"シェルを起動できませんでした。\n\n", L"Could not start the shell.\n\n")) +
@@ -1173,6 +1200,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     //                       始め、保存したときに作る)。見た目を変えずにテストする・設定の案を試すため
     //   --capture-dir <dir> Ctrl+Shift+F12 で窓の絵を保存するフォルダ(既定はピクチャ\AHRT)
     //   --record <file>     起動したときから記録する(asciicast v2。メニューの「記録を始める」と同じ。recorder.h)
+    //   --play <file>       記録を再生する(シェルは起動しない。Space で一時停止・再開。App::StartPlayback)
     if(commandLine) {
         std::wstring args = commandLine;
         size_t first = args.find_first_not_of(L" \t");
@@ -1184,7 +1212,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             first = args.find_first_not_of(L" \t", first + n);
             return true;
         };
-        int pathTarget = 0;   // 0: --settings 1: --capture-dir 2: --record
+        int pathTarget = 0;   // 0: --settings 1: --capture-dir 2: --record 3: --play
         for(bool more = true; more;) {
             more = false;
             pathTarget = 0;
@@ -1192,7 +1220,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
                 AppSettings::useFile = false;
                 more = true;
             } else if((take(L"--settings") || (pathTarget = 1, take(L"--capture-dir")) ||
-                       (pathTarget = 2, take(L"--record"))) && first != std::wstring::npos) {
+                       (pathTarget = 2, take(L"--record")) || (pathTarget = 3, take(L"--play"))) &&
+                      first != std::wstring::npos) {
                 // パスは "..." で囲んでもよい
                 size_t end;
                 std::wstring path;
@@ -1211,6 +1240,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
                 std::wstring abs = (n > 0 && n < MAX_PATH) ? full : path;
                 if(pathTarget == 1) g.captureDir = abs;
                 else if(pathTarget == 2) g.recordPath = abs;
+                else if(pathTarget == 3) g.playPath = abs;
                 else AppSettings::filePath = abs;
                 pathTarget = 0;
                 first = args.find_first_not_of(L" \t", end);
@@ -1221,6 +1251,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     }
     app.settings.Load();
     g_language = app.settings.language;
+    if(!g.playPath.empty()) {   // 再生する記録を、窓を作る前に読む(読めなければ知らせて終わる)
+        std::string text, error;
+        bool ok = false;
+        if(FILE* in = _wfopen(g.playPath.c_str(), L"rb")) {
+            char buf[65536];
+            for(size_t n; (n = fread(buf, 1, sizeof buf, in)) > 0;) text.append(buf, n);
+            fclose(in);
+            ok = ParseCast(text, g.playCast, error);
+        } else {
+            error = "cannot open the file";
+        }
+        if(!ok) {
+            std::wstring message = std::wstring(Tr(L"記録を再生できませんでした。\n\n", L"Could not play the recording.\n\n")) +
+                                   g.playPath + L"\n\n" + std::wstring(error.begin(), error.end());
+            MessageBoxW(nullptr, message.c_str(), L"AHRT", MB_ICONERROR);
+            return 1;
+        }
+    }
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};   // リサイズ中の札(ツールチップ)
     InitCommonControlsEx(&controls);
     // 窓が出る画面はまだ分からないので、主の画面の DPI で測っておく(違う画面に出たら、作った後で測り直す)
