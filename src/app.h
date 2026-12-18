@@ -150,13 +150,25 @@ public:
     void StartPlayback(Cast cast);
     bool Playing() const { return playing_; }
     bool PlaybackPaused() const { return playPaused_; }
-    bool PlaybackEnded() const { return playing_ && playNext_ >= cast_.events.size(); }
-    bool PlaybackRunning() const { return playing_ && !playPaused_ && playNext_ < cast_.events.size(); }
+    bool PlaybackEnded() const { return playing_ && (playNext_ >= cast_.events.size() || playPos_ >= playEnd_); }
+    bool PlaybackRunning() const { return playing_ && !playPaused_ && !PlaybackEnded(); }
+    // 再生の位置を seconds へ飛ばす(そこまでの出来事を、すぐにまとめて流す。前へは戻れない)
+    void SeekPlayback(double seconds);
+    // 再生を seconds(記録を始めてからの秒)で終える
+    void SetPlaybackEnd(double seconds) { playEnd_ = seconds; }
     void TogglePlaybackPause();
     double PlaybackPosition() const { return playPos_; }
     const Cast& PlaybackCast() const { return cast_; }
     // 再生を seconds 秒進め、そこまでの出来事を流す(Frame が呼ぶ。テストからも呼ぶ)
     void AdvancePlayback(double seconds);
+
+    // 書き出し用の時計: 実際の時刻の代わりに、AdvanceVirtualClock で進めた時刻を使う(アニメーション・再生・
+    // 描画の動き。描くのにかかった時間に左右されず、1 フレームずつ同じ間隔で進む)。一度使うと戻さない
+    void UseVirtualClock();
+    void AdvanceVirtualClock(double seconds);
+    bool VirtualClock() const { return virtualClock_; }
+    // いまの時刻(書き出し中は、進めた時刻)
+    Clock::time_point Now() const { return virtualClock_ ? virtualNow_ : Clock::now(); }
 
     // 調査用: 環境変数 AHRT_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類などを追記する
     static FILE* AnimLog();
@@ -191,11 +203,14 @@ private:
 
     void ApplyCastEvent(const CastEvent& event);
     void SetPlaybackSize(int columns, int rows);
+    bool virtualClock_ = false;
+    Clock::time_point virtualNow_{};
     int recordedView_ = 0;           // 記録に最後に書いた、さかのぼって見る位置
     Cast cast_;                      // 再生している記録
     bool playing_ = false;
     bool playPaused_ = false;
     size_t playNext_ = 0;            // 次に流す出来事
+    double playEnd_ = 1e300;         // ここで再生を終える(SetPlaybackEnd)
     double playPos_ = 0;             // 再生の位置(記録を始めてからの秒)
     Clock::time_point playClock_{};  // 再生の位置を最後に進めた時刻
 };

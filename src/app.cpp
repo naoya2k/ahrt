@@ -41,7 +41,7 @@ void App::SetAppTitle(std::wstring title) {
 }
 
 void App::Start() {
-    lastTick_ = Clock::now();
+    lastTick_ = Now();
     visual.SetCellMetrics(cell);
     // 花火を文字のインクの中心から出すため、中心の求め方を Visual層へ渡す
     visual.glyphCenter = [this](char32_t ch, int cells, float& cx, float& cy) {
@@ -95,7 +95,8 @@ void App::Frame(bool waited) {
     }
     // 露出のためだけに描くフレームでなければ、画面の中身が変わりうる(露出の測りが追いつくまで描き続けさせる)
     if(dirty_ || animating_ || needsDraw_) display->ExpectChange();
-    Clock::time_point now = Clock::now();
+    Clock::time_point now = Now();
+    if(virtualClock_) display->SetVirtualTime(std::chrono::duration<double>(now.time_since_epoch()).count());
     // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
     float dt = (float)(std::chrono::duration<double>(now - lastTick_).count() * kTicksPerSecond);
     lastTick_ = now;
@@ -167,7 +168,7 @@ void App::FeedUtf8(const std::string& bytes) {
 // そのため、l の前にアプリが書いた中身の一部が、l より後に届く(試したところ、l の 10〜13ms 後)。
 // l を受けてすぐ描くと、1画面が2回に分かれて届いたのと同じになる
 bool App::SyncHeld() const {
-    Clock::time_point now = Clock::now();
+    Clock::time_point now = Now();
     if(screen.SyncOutput()) return now - syncSince_ < kSyncTimeout;
     return syncTail_ && now - syncEndAt_ < kSyncTail;
 }
@@ -177,7 +178,7 @@ int App::SyncWaitMs() const {
     if(screen.SyncOutput()) until = syncSince_ + kSyncTimeout;
     else if(syncTail_) until = syncEndAt_ + kSyncTail;
     else return -1;
-    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now());
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Now());
     return left.count() > 0 ? (int)left.count() + 1 : -1;
 }
 
@@ -190,10 +191,10 @@ void App::OnOutput(const std::string& bytes) {
     FeedUtf8(bytes);
     // 同期出力: 新しく h を受けたら(続けて受けたときも)、そこから待ち時間を数える。
     // この出力で l を受けたら(h と l が同じ出力に入っていたときも)、ConPTY の次の描画を待ち始める
-    if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Clock::now();
+    if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Now();
     if(!screen.SyncOutput() && (syncWas || screen.SyncBegins() != beginsWas)) {
         syncTail_ = true;
-        syncEndAt_ = Clock::now();
+        syncEndAt_ = Now();
     }
     if(screen.SyncOutput() || syncTail_) ++syncHeldFrames_;
     ++packetsSinceTick_;
@@ -243,7 +244,7 @@ bool App::KeyDown(Key key, KeyModifiers mods) {
     // 再生中は、シェルへは何も送らない(スクロールバッファをさかのぼるキーだけ効かせる)
     if(playing_ && !((key == Key::PageUp || key == Key::PageDown) && mods.shift)) return true;
     if(key == Key::Enter && !mods.alt) {   // Enter の直後をゆっくりにする設定のため
-        enterAt_ = Clock::now();
+        enterAt_ = Now();
         enterPressed_ = true;
         recorder.Mark("enter");
     }
@@ -554,34 +555,54 @@ void App::CompositionAnchor(int& col, int& row) const {
     row = cells[at].row;
 }
 
+void App::UseVirtualClock() {
+    if(virtualClock_) return;
+    virtualNow_ = Clock::now();   // いまから始め、AdvanceVirtualClock でだけ進める
+    virtualClock_ = true;
+}
+
+void App::AdvanceVirtualClock(double seconds) {
+    if(virtualClock_)
+        virtualNow_ += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, seconds)));
+}
+
 void App::StartPlayback(Cast cast) {
     cast_ = std::move(cast);
     playing_ = true;
     playPaused_ = false;
     playNext_ = 0;
     playPos_ = 0;
-    playClock_ = Clock::now();
+    playClock_ = Now();
     SetPlaybackSize(cast_.width, cast_.height);
     dirty_ = true;
     if(playbackChanged) playbackChanged();
 }
 
 void App::TogglePlaybackPause() {
-    if(!playing_ || PlaybackEnded()) return;
+    if(!playing_ || PlaybackEnded() || virtualClock_) return;   // 書き出し中は止めない
     playPaused_ = !playPaused_;
-    if(!playPaused_) playClock_ = Clock::now();   // 止めていた間は数えない
+    if(!playPaused_) playClock_ = Now();   // 止めていた間は数えない
     if(playbackChanged) playbackChanged();
 }
 
 void App::AdvancePlayback(double seconds) {
     if(!PlaybackRunning()) return;
-    playPos_ += std::max(0.0, seconds);
+    playPos_ = std::min(playPos_ + std::max(0.0, seconds), playEnd_);
     while(playNext_ < cast_.events.size() && cast_.events[playNext_].time <= playPos_)
         ApplyCastEvent(cast_.events[playNext_++]);
     if(PlaybackEnded()) {
-        playPos_ = cast_.Length();
+        playPos_ = std::min(cast_.Length(), playEnd_);
         if(playbackChanged) playbackChanged();
     }
+}
+
+void App::SeekPlayback(double seconds) {
+    if(!playing_ || seconds <= playPos_) return;
+    playPos_ = seconds;
+    while(playNext_ < cast_.events.size() && cast_.events[playNext_].time <= playPos_)
+        ApplyCastEvent(cast_.events[playNext_++]);
+    playClock_ = Now();
+    if(playbackChanged) playbackChanged();
 }
 
 void App::SetPlaybackSize(int columns, int rows) {
@@ -622,7 +643,7 @@ void App::ApplyCastEvent(const CastEvent& e) {
     std::string word = e.data.substr(0, space);
     std::string rest = space == std::string::npos ? std::string() : e.data.substr(space + 1);
     if(word == "enter") {
-        enterAt_ = Clock::now();
+        enterAt_ = Now();
         enterPressed_ = true;
     } else if(word == "view") {   // さかのぼって見る位置(行数。0 = いまの画面)
         ScrollViewBy(std::atoi(rest.c_str()) - screen.ViewOffset());
@@ -697,7 +718,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
             committed.clauseStart.assign(committedText->size(), 0);
             committed.caret = (int)committedText->size();
             committed.active = true;
-            committedAt_ = Clock::now();
+            committedAt_ = Now();
         }
     }
     if(composing) {

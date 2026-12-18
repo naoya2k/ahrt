@@ -390,3 +390,47 @@ bool SaveCapture(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Textu
     if(SUCCEEDED(co)) CoUninitialize();
     return ok;
 }
+
+bool SaveFramePng(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back, bool hdr, float white,
+                  const std::wstring& path) {
+    D3D11_TEXTURE2D_DESC desc;
+    back->GetDesc(&desc);
+    D3D11_TEXTURE2D_DESC sd = desc;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    sd.SampleDesc = {1, 0};
+    sd.MipLevels = 1;
+    sd.ArraySize = 1;
+    ID3D11Texture2D* staging = nullptr;
+    if(FAILED(device->CreateTexture2D(&sd, nullptr, &staging))) return false;
+    context->CopyResource(staging, back);
+    D3D11_MAPPED_SUBRESOURCE map;
+    if(FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &map))) {
+        staging->Release();
+        return false;
+    }
+    const UINT w = desc.Width, h = desc.Height;
+    const bool fp16 = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    std::vector<uint8_t> rgb((size_t)w * h * 3);   // 24bppBGR
+    for(UINT y = 0; y < h; ++y) {
+        const uint8_t* row = (const uint8_t*)map.pData + (size_t)y * map.RowPitch;
+        uint8_t* dst = rgb.data() + (size_t)y * w * 3;
+        if(fp16 && hdr) {   // scRGB の光の量を、SDR の白で割って sRGB に
+            const uint16_t* src = (const uint16_t*)row;
+            for(UINT x = 0; x < w; ++x)
+                for(int k = 0; k < 3; ++k)
+                    dst[x * 3 + (2 - k)] = EncodeSrgb(std::max(0.0f, HalfBitsToFloat(src[x * 4 + k])) / white);
+        } else {            // 8 ビットの BGRA をそのまま(アルファは捨てる)
+            for(UINT x = 0; x < w; ++x)
+                for(int k = 0; k < 3; ++k) dst[x * 3 + k] = row[x * 4 + k];
+        }
+    }
+    context->Unmap(staging, 0);
+    staging->Release();
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ok = SaveWic(path, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR, w, h, w * 3, rgb.data());
+    if(SUCCEEDED(co)) CoUninitialize();
+    return ok;
+}

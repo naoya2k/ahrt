@@ -5,6 +5,7 @@
 #include "win32.h"
 #include <imm.h>
 #include <commctrl.h>
+#include <shlobj.h>
 #include "../app.h"
 #include "../unicode.h"
 #include "conpty.h"
@@ -31,6 +32,12 @@ struct Win32State {
     std::wstring recordingPath;  // いま記録しているファイル
     std::wstring playPath;       // 再生する記録(起動時の --play。空なら、ふつうにシェルを起動する)
     Cast playCast;               // 読み込んだ記録(窓を作るときに App へ渡す)
+    std::wstring exportDir;      // 書き出し: 再生を 1 フレームずつ PNG にするフォルダ(起動時の --export。--play と使う)
+    int exportFps = 60;          // 書き出しの 1 秒あたりのフレーム数(--fps)
+    int exportFrame = 0, exportTotal = 0;   // 書き出したフレームの数と、全体の見込み(タイトルに出す)
+    int exportPreroll = 0;       // 書き出し: 始めの位置(--ss)の前に、書かずに進めるフレームの数(アニメーションを追いつかせる)
+    double playStart = 0;        // 再生を始める位置(秒。--ss)
+    double playLength = -1;      // 再生する長さ(秒。--t。負なら最後まで)
     bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     // 直前のダブルクリックの時刻と位置(トリプルクリックの判定用。Windows はダブルクリックまでしか知らせない)
@@ -422,8 +429,13 @@ void UpdateTitle(HWND hwnd) {
     std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
                                      {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
     if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
-    // 再生中は、再生の状態を先頭に出す
-    if(g.app.Playing()) {
+    // 書き出し中は、進み具合を先頭に出す
+    if(!g.exportDir.empty()) {
+        wchar_t progress[96];
+        swprintf(progress, std::size(progress), Tr(L"⏺ 書き出し中 %d / %d フレーム", L"⏺ Exporting %d / %d frames"),
+                 g.exportFrame, g.exportTotal);
+        title = std::wstring(progress) + L"  ·  " + title;
+    } else if(g.app.Playing()) {   // 再生中は、再生の状態を先頭に出す
         const wchar_t* state = g.app.PlaybackEnded() ? Tr(L"■ 再生終了", L"■ Ended")
                              : g.app.PlaybackPaused() ? Tr(L"⏸ 一時停止(Space で再開)", L"⏸ Paused (Space to resume)")
                                                       : Tr(L"▶ 再生中", L"▶ Playing");
@@ -756,7 +768,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             ImmAssociateContextEx(hwnd, nullptr, 0);
             app.fitGrid = [hwnd](int columns, int rows) { FitWindowToGrid(hwnd, columns, rows); };
             app.playbackChanged = [hwnd] { UpdateTitle(hwnd); };
+            if(!g.exportDir.empty()) {
+                // 書き出し: 時計を 1 フレームずつ進める(RunExport)。HDR の札は出さず、キーでゆっくりにもしない
+                app.UseVirtualClock();
+                g.renderer.exportMode = true;
+                app.slowKeyHeld = nullptr;
+                app.anyKeyHeld = nullptr;
+                const Cast& c = g.playCast;
+                g.exportTotal = g.playLength >= 0 ? std::max(1, (int)std::ceil(g.playLength * g.exportFps))
+                                                  : (int)std::ceil(std::max(0.0, c.Length() - g.playStart) * g.exportFps) + 1 + g.exportFps;
+            }
             app.StartPlayback(std::move(g.playCast));
+            // --ss: そこまで飛ばす。書き出しでは、その 2 秒前まで飛ばし、残りは書かずに 1 フレームずつ進める
+            // (飛ばしたときにまとめて出た文字のアニメーションが、始めの絵に残らないように)
+            double preroll = g.exportDir.empty() ? 0.0 : std::min(g.playStart, 2.0);
+            app.SeekPlayback(g.playStart - preroll);
+            g.exportPreroll = (int)std::lround(preroll * g.exportFps);
+            if(g.playLength >= 0) app.SetPlaybackEnd(g.playStart + g.playLength);
         } else {
             const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;
             if(!g.conpty.Start(hwnd, app.screen.Columns(), app.screen.Rows(), shell)) {
@@ -1191,6 +1219,100 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+// 書き出したフォルダに、PNG を MP4 にする make-mp4.cmd を書く(ffmpeg を呼ぶ)。端末の細い線をぼかさないように:
+//   ・2 倍に、補間せずに(neighbor)拡大する。yuv420p は色を縦横 1/2 の細かさでしか持たないので、
+//     そのままだと色のついた 1 px の線がにじむ。2×2 の同じ色の塊にしておけば、色を間引いても変わらない
+//     (幅と高さも偶数になる)。再生する側で拡大されるときのぼけも減る
+//   ・画質を上げる(-crf 14、-tune animation: 平らな色とくっきりした縁の絵向け)
+//   ・色の変換を BT.709 に決めて、そう書いておく(決めないと、プレーヤーによって色がずれる)
+static void WriteMp4Script(const std::wstring& dir, int fps) {
+    FILE* f = _wfopen((dir + L"\\make-mp4.cmd").c_str(), L"wb");
+    if(!f) return;
+    std::fprintf(f,
+                 "@echo off\r\n"
+                 "rem AHRT: frame*.png -> out.mp4 (needs ffmpeg)\r\n"
+                 "cd /d \"%%~dp0\"\r\n"
+                 "ffmpeg -y -framerate %d -i frame%%%%05d.png "
+                 "-vf \"scale=iw*2:ih*2:flags=neighbor:out_color_matrix=bt709:out_range=tv,format=yuv420p\" "
+                 "-c:v libx264 -preset slow -crf 14 -tune animation "
+                 "-color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart out.mp4\r\n"
+                 "if errorlevel 1 pause\r\n",
+                 fps);
+    std::fclose(f);
+}
+
+// 時刻の文字列(秒 "90.5"、または "1:30" "0:01:30.5")を秒にする。読めなければ -1
+static double ParseTimeArg(const std::wstring& s) {
+    double total = 0, part = 0;
+    bool any = false;
+    size_t i = 0;
+    for(;;) {
+        wchar_t* end = nullptr;
+        part = std::wcstod(s.c_str() + i, &end);
+        size_t used = end - (s.c_str() + i);
+        if(used == 0 || part < 0) return -1;
+        any = true;
+        i += used;
+        if(i < s.size() && s[i] == L':') {
+            total = (total + part) * 60;
+            ++i;
+            continue;
+        }
+        break;
+    }
+    return (any && i == s.size()) ? total + part : -1;
+}
+
+// 書き出し: 時計を 1/fps 秒ずつ進めて 1 フレームずつ描き、PNG にする(frame00000.png から)。
+// 描くのにかかる時間に左右されないので、描くのが遅くても、どのフレームも同じ間隔の絵になる。
+// 再生が終わった後も 1 秒ぶん書き(アニメーションが落ち着くまで)、終えたら知らせて窓を閉じる
+int RunExport(HWND hwnd) {
+    App& app = g.app;
+    const double step = 1.0 / g.exportFps;
+    int after = 0;
+    for(;;) {
+        MSG message;
+        while(PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if(message.message == WM_QUIT) return (int)message.wParam;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if(g.exportPreroll > 0) {   // 始めの位置の前: 描くが、書かない
+            --g.exportPreroll;
+            app.Frame(true);
+            app.AdvanceVirtualClock(step);
+            continue;
+        }
+        wchar_t name[32];
+        swprintf(name, std::size(name), L"\\frame%05d.png", g.exportFrame);
+        g.renderer.RequestFramePng(g.exportDir + name);
+        app.Frame(true);
+        if(!g.renderer.LastFrameSaved()) {
+            std::wstring text = std::wstring(Tr(L"フレームを保存できませんでした: ", L"Could not save a frame: ")) +
+                                g.exportDir + name;
+            MessageBoxW(hwnd, text.c_str(), L"AHRT", MB_ICONERROR);
+            DestroyWindow(hwnd);
+            continue;
+        }
+        ++g.exportFrame;
+        if(g.exportFrame % g.exportFps == 0) UpdateTitle(hwnd);
+        // --t があればその長さで、無ければ再生が終わってから 1 秒(アニメーションが落ち着くまで)で終える
+        if(g.playLength >= 0 ? g.exportFrame >= g.exportTotal : (app.PlaybackEnded() && ++after > g.exportFps)) {
+            UpdateTitle(hwnd);
+            WriteMp4Script(g.exportDir, g.exportFps);
+            wchar_t text[1024];
+            swprintf(text, std::size(text),
+                     Tr(L"%d フレーム(%d fps)を書き出しました。\n\n%ls\n\n動画(out.mp4)にするには、このフォルダの make-mp4.cmd を実行します(ffmpeg が要ります)。",
+                        L"Exported %d frames (%d fps).\n\n%ls\n\nTo make a video (out.mp4), run make-mp4.cmd in this folder (needs ffmpeg)."),
+                     g.exportFrame, g.exportFps, g.exportDir.c_str());
+            MessageBoxW(hwnd, text, L"AHRT", MB_ICONINFORMATION);
+            DestroyWindow(hwnd);
+            continue;
+        }
+        app.AdvanceVirtualClock(step);
+    }
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand) {
     App& app = g.app;
     // 引数があれば、それを起動するシェルにする(設定より優先。保存はしない)。例: ahrt.exe pwsh.exe -NoLogo
@@ -1201,6 +1323,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     //   --capture-dir <dir> Ctrl+Shift+F12 で窓の絵を保存するフォルダ(既定はピクチャ\AHRT)
     //   --record <file>     起動したときから記録する(asciicast v2。メニューの「記録を始める」と同じ。recorder.h)
     //   --play <file>       記録を再生する(シェルは起動しない。Space で一時停止・再開。App::StartPlayback)
+    //   --export <dir>      --play の再生を、1 フレームずつ PNG にしてこのフォルダに書き、終えたら閉じる(RunExport)
+    //   --fps <n>           書き出しの 1 秒あたりのフレーム数(既定 60)
+    //   --ss <時刻>         再生・書き出しを、記録のこの位置から始める(秒、または 1:30 の形。-ss でもよい)
+    //   --t <長さ>          再生・書き出しを、この長さで終える(同じ形。-t でもよい)
     if(commandLine) {
         std::wstring args = commandLine;
         size_t first = args.find_first_not_of(L" \t");
@@ -1212,15 +1338,34 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             first = args.find_first_not_of(L" \t", first + n);
             return true;
         };
-        int pathTarget = 0;   // 0: --settings 1: --capture-dir 2: --record 3: --play
+        int pathTarget = 0;   // 0: --settings 1: --capture-dir 2: --record 3: --play 4: --export
         for(bool more = true; more;) {
             more = false;
             pathTarget = 0;
             if(take(L"--defaults")) {
                 AppSettings::useFile = false;
                 more = true;
+            } else if((take(L"--ss") || take(L"-ss")) && first != std::wstring::npos) {
+                size_t end = args.find_first_of(L" \t", first);
+                if(end == std::wstring::npos) end = args.size();
+                g.playStart = std::max(0.0, ParseTimeArg(args.substr(first, end - first)));
+                first = args.find_first_not_of(L" \t", end);
+                more = true;
+            } else if((take(L"--t") || take(L"-t")) && first != std::wstring::npos) {
+                size_t end = args.find_first_of(L" \t", first);
+                if(end == std::wstring::npos) end = args.size();
+                g.playLength = ParseTimeArg(args.substr(first, end - first));
+                first = args.find_first_not_of(L" \t", end);
+                more = true;
+            } else if(take(L"--fps") && first != std::wstring::npos) {
+                size_t end = args.find_first_of(L" \t", first);
+                if(end == std::wstring::npos) end = args.size();
+                g.exportFps = std::clamp(_wtoi(args.substr(first, end - first).c_str()), 1, 240);
+                first = args.find_first_not_of(L" \t", end);
+                more = true;
             } else if((take(L"--settings") || (pathTarget = 1, take(L"--capture-dir")) ||
-                       (pathTarget = 2, take(L"--record")) || (pathTarget = 3, take(L"--play"))) &&
+                       (pathTarget = 2, take(L"--record")) || (pathTarget = 3, take(L"--play")) ||
+                       (pathTarget = 4, take(L"--export"))) &&
                       first != std::wstring::npos) {
                 // パスは "..." で囲んでもよい
                 size_t end;
@@ -1241,6 +1386,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
                 if(pathTarget == 1) g.captureDir = abs;
                 else if(pathTarget == 2) g.recordPath = abs;
                 else if(pathTarget == 3) g.playPath = abs;
+                else if(pathTarget == 4) g.exportDir = abs;
                 else AppSettings::filePath = abs;
                 pathTarget = 0;
                 first = args.find_first_not_of(L" \t", end);
@@ -1251,6 +1397,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     }
     app.settings.Load();
     g_language = app.settings.language;
+    if(!g.exportDir.empty()) {   // 書き出しは再生と使う。書き出すフォルダを作っておく
+        if(g.playPath.empty()) {
+            MessageBoxW(nullptr, Tr(L"--export は --play <記録> と一緒に使ってください。", L"Use --export together with --play <recording>."),
+                        L"AHRT", MB_ICONERROR);
+            return 1;
+        }
+        SHCreateDirectoryExW(nullptr, g.exportDir.c_str(), nullptr);
+    }
     if(!g.playPath.empty()) {   // 再生する記録を、窓を作る前に読む(読めなければ知らせて終わる)
         std::string text, error;
         bool ok = false;
@@ -1308,6 +1462,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 
     ShowWindow(hwnd, showCommand);
     UpdateWindow(hwnd);
+
+    if(!g.exportDir.empty()) return RunExport(hwnd);
 
     // メッセージループ: 描くものがあるとき(画面の内容が変わった、アニメーション中、描き直しが要る)は、
     // スワップチェーンが「次のフレームを描いてよい」と合図するのを待って1フレーム描く(垂直同期、

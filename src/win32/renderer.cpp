@@ -990,9 +990,9 @@ void Renderer::DrawFrameGraph(const LARGE_INTEGER& frameStart) {
 }
 
 void Renderer::DrawHdrBadge() {
-    if(badgeT_ < 0.0f) return;
+    if(badgeT_ < 0.0f || exportMode) return;
     LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
+    Now(now);
     badgeT_ += (float)((now.QuadPart - badgeLast_.QuadPart) / (double)frequency_.QuadPart);
     badgeLast_ = now;
     const float kIn = 0.25f, kHold = 3.5f, kOut = 1.0f;
@@ -1451,7 +1451,14 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     DrawHdrBadge();
     if(frameGraph_) DrawFrameGraph(start);
     if(!captureBase_.empty()) CaptureFrame();
-    swapChain_->Present(1, 0);
+    if(!framePath_.empty()) {   // 書き出しの 1 フレーム
+        ID3D11Texture2D* back = nullptr;
+        frameSaved_ = SUCCEEDED(swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) &&
+                      SaveFramePng(device_, d3d_, back, hdr_, hdrWhite_, framePath_);
+        SafeRelease(back);
+        framePath_.clear();
+    }
+    swapChain_->Present(exportMode ? 0 : 1, 0);
 
     LARGE_INTEGER end;
     QueryPerformanceCounter(&end);
@@ -1548,7 +1555,7 @@ void Renderer::DrawTextLight(const GlyphShape& shape, float x, float y, D2D1_COL
 // 動き始めるフレームは、止まっていた間の時間を数えない
 void Renderer::StepMinimapFade(bool want) {
     LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
+    Now(now);
     float dt = (float)((now.QuadPart - minimapLast_.QuadPart) / (double)frequency_.QuadPart);
     minimapLast_ = now;
     if(minimapFade_ <= 0.0f || minimapFade_ >= 1.0f) dt = 0.0f;
@@ -1868,7 +1875,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     const CompositionView& comp = composition;
     const bool composing = comp.active && !comp.text.empty();
     LARGE_INTEGER nowQ;
-    QueryPerformanceCounter(&nowQ);
+    Now(nowQ);
     float seconds = lastScene_.QuadPart
         ? (float)((nowQ.QuadPart - lastScene_.QuadPart) / (double)frequency_.QuadPart) : 0.0f;
     lastScene_ = nowQ;
@@ -2384,7 +2391,7 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
 // (exposureTimeScale。スローの間は目の慣れもゆっくり)
 void Renderer::MeasureExposure() {
     LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
+    Now(now);
     float dt = lastExposure_.QuadPart
         ? (float)((now.QuadPart - lastExposure_.QuadPart) / (double)frequency_.QuadPart) : 0.0f;
     lastExposure_ = now;

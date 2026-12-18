@@ -133,6 +133,17 @@ public:
     // 次に描くフレームを保存する(base: 拡張子の前までのパス)。描き終えたら窓へ WM_AHRT_CAPTURED を送る
     void RequestCapture(const std::wstring& base) { captureBase_ = base; }
     const std::wstring& CaptureSummary() const { return captureSummary_; }
+    // 書き出し: 次に描くフレームを、この PNG に保存する(HDR なら SDR の白を白にした絵。capture.h の SaveFramePng)。
+    // 保存できたかは LastFrameSaved()
+    void RequestFramePng(const std::wstring& path) { framePath_ = path; }
+    bool LastFrameSaved() const { return frameSaved_; }
+    // 書き出し中: HDR の札を出さず、垂直同期を待たずに出す(描けるだけ速く進める)
+    bool exportMode = false;
+    // 書き出し中: 描画の動きの時刻(Display::SetVirtualTime)
+    void SetVirtualTime(double seconds) override {
+        virtualTime_ = true;
+        virtualNow_.QuadPart = (LONGLONG)(seconds * (double)frequency_.QuadPart);
+    }
     // 窓の中の点 (x, y) が、直前のフレームで描いたミニマップの上なら、そこに当たる行(LineCell の数え方)を返す。
     // clampY なら、上下にはみ出していても端の行にする(ドラッグ中)
     bool MinimapLineAt(int x, int y, bool clampY, int& line) const {
@@ -144,7 +155,7 @@ public:
         return true;
     }
     // HDR か SDR かの札を、窓の右上に数秒出す(起動したとき・設定を読み直したとき。切り替わったときは RefreshHdr が出す)
-    void ShowHdrBadge() { badgeT_ = 0.0f; QueryPerformanceCounter(&badgeLast_); }
+    void ShowHdrBadge() { badgeT_ = 0.0f; Now(badgeLast_); }
     float HdrWhiteNits() const { return hdrWhite_ * 80.0f; }   // ふつうの白の明るさ(nit)
     float HdrPeakNits() const { return hdrPeak_ * 80.0f; }     // いちばん明るい光の上限(nit)
     Tuning tune;   // 細かい調整の値(tuning.h。settings.ini の [tuning])
@@ -423,4 +434,13 @@ private:
     CompositionView lastComp_;      // いちばん最近に変わったときの変換中の文字列
     float compIdle_ = 0;            // 変換中の文字列が変わらずにいる時間(秒)
     LARGE_INTEGER frequency_{};
+    // 動きの時刻(書き出し中は SetVirtualTime の時刻。描くのにかかった時間を測るのは、いつも実際の時刻)
+    void Now(LARGE_INTEGER& t) const {
+        if(virtualTime_) t = virtualNow_;
+        else QueryPerformanceCounter(&t);
+    }
+    bool virtualTime_ = false;
+    LARGE_INTEGER virtualNow_{};
+    std::wstring framePath_;
+    bool frameSaved_ = false;
 };

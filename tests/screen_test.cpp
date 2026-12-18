@@ -2446,6 +2446,50 @@ int main() {
         }
         CHECK(sawBack && player.screen.ViewOffset() == 0 && player.PlaybackEnded());
     }
+    Test("書き出し: 仮想の時計で 1 フレームずつ進める");
+    {
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 20, \"height\": 5}\n"
+                        "[0.5, \"o\", \"A\"]\n[1.0, \"o\", \"B\"]\n", cast, error));
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        app.UseVirtualClock();
+        app.StartPlayback(cast);
+        int frameA = -1, frameB = -1;
+        for(int frame = 0; frame < 120 && !app.PlaybackEnded(); ++frame) {
+            app.Frame(true);
+            if(frameA < 0 && app.screen.CellAt(0, 0).ch == U'A') frameA = frame;
+            if(frameB < 0 && app.screen.CellAt(1, 0).ch == U'B') frameB = frame;
+            app.AdvanceVirtualClock(1.0 / 60);
+        }
+        // 実際の時刻(このループはすぐ終わる)ではなく、進めた時刻で届く: 0.5 秒 = 30 フレーム目、1 秒 = 60 フレーム目
+        CHECK(frameA == 30 || frameA == 31);
+        CHECK(frameB == 60 || frameB == 61);
+        app.TogglePlaybackPause();   // 書き出し中は止めない
+        CHECK(!app.PlaybackPaused());
+    }
+    Test("再生: 途中から(SeekPlayback)、長さを決めて(SetPlaybackEnd)");
+    {
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 20, \"height\": 5}\n"
+                        "[1.0, \"o\", \"A\"]\n[2.0, \"o\", \"B\"]\n[3.0, \"o\", \"C\"]\n", cast, error));
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        app.StartPlayback(cast);
+        app.SeekPlayback(1.5);   // A はすぐに出る
+        CHECK(app.screen.CellAt(0, 0).ch == U'A' && app.screen.CellAt(1, 0).ch == U' ');
+        CHECK(app.PlaybackPosition() == 1.5 && app.PlaybackRunning());
+        app.SetPlaybackEnd(2.5);
+        app.AdvancePlayback(5.0);   // 2.5 で終わる: B は出て、C は出ない
+        CHECK(app.screen.CellAt(1, 0).ch == U'B' && app.screen.CellAt(2, 0).ch == U' ');
+        CHECK(app.PlaybackEnded() && app.PlaybackPosition() == 2.5);
+    }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }
