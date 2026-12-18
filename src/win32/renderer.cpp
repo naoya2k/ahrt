@@ -135,6 +135,19 @@ V FullscreenVS(uint id : SV_VertexID) {
     return o;
 }
 
+// 段の間で、ちょうど 2 倍・1/2 倍の位置を読む。画面の大きさが奇数だと、縮小の段は切り捨てで小さくなり
+// (551 → 275)、UV(0〜1)で読むと比が 2 からずれて、画面の下ほど読む位置がずれていく。ずれが半画素になった
+// あたりでは、1px の線(IME の下線など)が奇数の行だけブルームに拾われなくなり、行ごとに光り方が変わる。
+// そこで、描き先の画素の位置(SV_Position。画素の真ん中は 0.5 ずれ)から、読み出し元の位置を決める。
+// 縮小: 描き先の画素 k の真ん中は、読み出し元の 2k+1(2 画素の境目)
+float2 HalfUv(float2 pos) { return pos * 2 * texel; }
+// 拡大・合成で、縦横が半分(切り捨て)の絵 t を読む位置
+float2 DoubleUv(Texture2D t, float2 pos) {
+    uint w, h;
+    t.GetDimensions(w, h);
+    return pos * 0.5 / float2(w, h);
+}
+
 float4 Box4(float2 uv) {
     float4 s = src.Sample(linearClamp, uv + float2(-texel.x, -texel.y))
              + src.Sample(linearClamp, uv + float2( texel.x, -texel.y))
@@ -157,7 +170,7 @@ float3 Lit(float3 c) {
 // 縮小の段を下りるとアルファも平均されるので、いちばん小さい段で画面全体の明るさの平均が取れる。
 // 光の強さをかけてから取り出す(露出の測りの段は lightScale = 1 で取り出す)
 float4 PrefilterPS(V i) : SV_Target {
-    float3 raw = Box4(i.uv).rgb;
+    float3 raw = Box4(HalfUv(i.pos.xy)).rgb;
     float3 c = Lit(raw);
     float bright = max(c.r, max(c.g, c.b));
     float soft = clamp(bright - threshold + knee, 0, 2 * knee);
@@ -171,20 +184,21 @@ float4 CopyPS(V i) : SV_Target {
 }
 
 float4 DownsamplePS(V i) : SV_Target {
-    return Box4(i.uv);
+    return Box4(HalfUv(i.pos.xy));
 }
 
 float4 UpsamplePS(V i) : SV_Target {
     float4 d = float4(texel.x, texel.y, -texel.x, 0);
-    float3 s = src.Sample(linearClamp, i.uv - d.xy).rgb;
-    s += src.Sample(linearClamp, i.uv - d.wy).rgb * 2;
-    s += src.Sample(linearClamp, i.uv - d.zy).rgb;
-    s += src.Sample(linearClamp, i.uv + d.zw).rgb * 2;
-    s += src.Sample(linearClamp, i.uv).rgb * 4;
-    s += src.Sample(linearClamp, i.uv + d.xw).rgb * 2;
-    s += src.Sample(linearClamp, i.uv + d.zy).rgb;
-    s += src.Sample(linearClamp, i.uv + d.wy).rgb * 2;
-    s += src.Sample(linearClamp, i.uv + d.xy).rgb;
+    float2 uv = DoubleUv(src, i.pos.xy);
+    float3 s = src.Sample(linearClamp, uv - d.xy).rgb;
+    s += src.Sample(linearClamp, uv - d.wy).rgb * 2;
+    s += src.Sample(linearClamp, uv - d.zy).rgb;
+    s += src.Sample(linearClamp, uv + d.zw).rgb * 2;
+    s += src.Sample(linearClamp, uv).rgb * 4;
+    s += src.Sample(linearClamp, uv + d.xw).rgb * 2;
+    s += src.Sample(linearClamp, uv + d.zy).rgb;
+    s += src.Sample(linearClamp, uv + d.wy).rgb * 2;
+    s += src.Sample(linearClamp, uv + d.xy).rgb;
     return float4(s / 16, 1);
 }
 
@@ -321,10 +335,11 @@ float4 LeakPS(V i) : SV_Target {
 // 光の強さは、元の絵にかける(ブルームは、もうかけた絵から作っている)。レンズフレアは明るい効果だけから
 // 作るので、ここで同じ倍率をかける(ふつうの文字はゴーストを作らない)
 float4 CompositePS(V i) : SV_Target {
-    float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, i.uv).rgb * intensity
+    // 光のにじみ(extra)と闇のにじみ(dark)は、縦横が半分の絵。ちょうど半分の位置を読む
+    float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, DoubleUv(extra, i.pos.xy)).rgb * intensity
              + flare.Sample(linearClamp, i.uv).rgb * flareIntensity * lightScale;
     // 闇のにじみ: 光を吸い取る(足し引きでなくかけ算なので、負にならず、背景の色合いを保って暗くなる)
-    if(darkIntensity > 0) c *= exp(-max(dark.Sample(linearClamp, i.uv).rgb, 0) * darkIntensity);
+    if(darkIntensity > 0) c *= exp(-max(dark.Sample(linearClamp, DoubleUv(dark, i.pos.xy)).rgb, 0) * darkIntensity);
     float3 bg = Background();
     c = bg + (c - bg) * exposure;
     // 光の量の絵は、ここで sRGB のガンマをかけて出す。トーンカーブ(SoftClip)はガンマのかかった値で決めたので、
