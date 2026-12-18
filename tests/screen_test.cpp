@@ -1066,6 +1066,16 @@ int main() {
         CHECK(v.stats.rewrittenMoves == 5);   // どちらか一方のずれ(5文字)だけ
         CHECK(v.stats.written == 1);
 
+        // 背景色だけ変えて同じ行を書き直した(emacs のリージョンの強調): 同じ文字がくり返す行でも、
+        // たまたま合うずれで滑らせず、その場のまま
+        settle();
+        t.Feed("\x1b[3;1H\x1b[2K    case 0: r = 1; g = f; b = 0; break;");
+        settle();
+        t.Feed("\x1b[3;1H\x1b[44m    case 0: r = 1; g = f; b = 0; break;\x1b[0m");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.rewrittenMoves == 0 && v.stats.moved == 0 && v.stats.written == 0);
+        CHECK(v.stats.restyled == 24);
+
         // 設定で無効にすれば、従来どおり新しい文字として出る
         v.config.rewriteAsMove = false;
         settle();

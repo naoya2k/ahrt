@@ -757,13 +757,17 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 auto vit = vanishedByRow.find(row);
                 if(vit != vanishedByRow.end()) {
                     std::vector<GlyphId>& olds = vit->second;
-                    // ずれ(px)ごとの票数。いちばん多いずれを採る(同数なら小さいずれ)
+                    // ずれ(px)ごとの票数。いちばん多いずれを採る(同数なら小さいずれ)。
+                    // ずれていない(同じセルに同じ文字。背景色だけ変えた書き直し)も 1 つの候補として数え、
+                    // それが勝てば何も移さない(後の「色の付け直し」で、その場のまま引き継ぐ)。数えないと、
+                    // 「r = 1; g = f; b = 0;」のように同じ文字がくり返す行で、たまたま合うずれが選ばれ、
+                    // 背景色を変えただけなのに一部の文字が横へ滑る(emacs のリージョンの強調など)
                     std::unordered_map<int, int> votes;
                     for(size_t k = i; k < end; ++k) {
                         const VisualGlyph& g = glyphs_[written[k]];
                         for(GlyphId o : olds) {
                             const VisualGlyph& og = glyphs_[o];
-                            if(same(og, g) && og.x != g.x) ++votes[(int)(og.x - g.x)];
+                            if(same(og, g)) ++votes[(int)(og.x - g.x)];
                         }
                     }
                     int shift = 0, best = 0;
@@ -773,7 +777,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                             best = v.second;
                         }
                     }
-                    if(best > 0) {
+                    if(best > 0 && shift != 0) {
                         for(size_t k = i; k < end; ++k) {
                             const VisualGlyph& g = glyphs_[written[k]];
                             for(GlyphId& o : olds) {
