@@ -98,7 +98,8 @@ static bool ParseEvent(const std::string& line, CastEvent& event) {
     SkipSpaces(line, pos);
     char* end = nullptr;
     event.time = std::strtod(line.c_str() + pos, &end);
-    if(end == line.c_str() + pos || !(event.time >= 0)) return false;
+    // 無限大や途方もない時刻(30 年より先)は捨てる(長さの計算や、書き出すフレームの数があふれないように)
+    if(end == line.c_str() + pos || !(event.time >= 0 && event.time < 1e9)) return false;
     pos = end - line.c_str();
     SkipSpaces(line, pos);
     if(pos >= line.size() || line[pos] != ',') return false;

@@ -44,7 +44,9 @@ public:
     // 行が減るときは、カーソルの行が画面に残るように上の行を捨てる(xterm と同じ)。
     // 代替画面に居るときも、両方の画面を同じ大きさにそろえる
     void Resize(int columns, int rows) {
-        columns = std::max(1, columns);
+        // 2 桁より狭くしない(1 桁では全角が入らず、全角を書くと後ろ半分が行の外へはみ出す。
+        // 窓では最小 20 桁だが、記録の再生では記録に書かれた大きさになる)
+        columns = std::max(2, columns);
         rows = std::max(1, rows);
         if(columns == cols_ && rows == rows_) return;
 

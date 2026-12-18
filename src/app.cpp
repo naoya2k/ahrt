@@ -20,6 +20,8 @@ App::App() {
     // 改行はアプリが送ったまま渡す(OS の決まりに合わせるのは OS の層)
     parser.clipboardWrite = [this](const std::string& utf8) {
         if(!settings.clipboardWrite || !setClipboard) return;
+        if(playing_) return;   // 再生中は書かない(記録の中身はよそから来たものかもしれない。貼り付けると、
+                               // 仕込まれたコマンドが走る)
         Utf8Decoder decoder;
         std::vector<char32_t> chars;
         decoder.Feed(utf8, chars);
@@ -646,7 +648,8 @@ void App::ApplyCastEvent(const CastEvent& e) {
         enterAt_ = Now();
         enterPressed_ = true;
     } else if(word == "view") {   // さかのぼって見る位置(行数。0 = いまの画面)
-        ScrollViewBy(std::atoi(rest.c_str()) - screen.ViewOffset());
+        long lines = std::clamp(std::strtol(rest.c_str(), nullptr, 10), 0L, 10000000L);   // 壊れた値でもあふれない
+        ScrollViewBy((int)lines - screen.ViewOffset());
     } else if(word == "reset") {
         ResetTerminal();
     } else if(word == "ime-start") {

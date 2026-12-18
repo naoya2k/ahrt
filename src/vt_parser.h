@@ -49,6 +49,8 @@ public:
     std::function<void(const std::u32string& title)> titleChanged;
     // OSC の中身の上限(文字)。超えたら捨てる(base64 で約 1.5MB = 中身で約 1MB)
     static constexpr size_t kOscMax = 1536 * 1024;
+    static constexpr int kParamMax = 65535;       // CSI の値の上限(xterm と同じ)
+    static constexpr size_t kParamCount = 32;     // CSI の値の数の上限
 
     void Feed(const std::vector<char32_t>& text) {
         for(char32_t ch : text) {
@@ -130,7 +132,9 @@ private:
 
         if(ch >= L'0' && ch <= L'9') {
             if(number_ < 0) number_ = 0;
-            number_ = number_ * 10 + (ch - L'0');
+            // 値は kParamMax で止める(桁の多い数で int があふれ、カーソルの位置などが負になって
+            // 画面の外へ書かないように。ConPTY を通る出力には来ないが、記録の再生では生の出力が来る)
+            number_ = std::min(number_ * 10 + (int)(ch - L'0'), kParamMax);
             return;
         }
         if(ch == L';') {
@@ -175,6 +179,7 @@ private:
     }
 
     void PushNumber() {
+        if(params_.size() >= kParamCount) { number_ = -1; nextSub_ = false; return; }   // 多すぎる値は捨てる
         params_.push_back(number_ < 0 ? 0 : number_);
         sub_.push_back(nextSub_ ? 1 : 0);
         nextSub_ = false;

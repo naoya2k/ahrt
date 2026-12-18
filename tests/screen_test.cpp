@@ -2500,6 +2500,48 @@ int main() {
         CHECK(app.screen.CellAt(1, 0).ch == U'B' && app.screen.CellAt(2, 0).ch == U' ');
         CHECK(app.PlaybackEnded() && app.PlaybackPosition() == 2.5);
     }
+    Test("壊れた入力: 大きすぎる CSI の値、1 桁の画面、壊れた記録");
+    {
+        Term t;
+        // 桁の多い値で int があふれ、カーソルが負になって画面の外へ書かないこと
+        t.Feed("\x1b[2147483647C" "a");
+        CHECK(t.screen.CursorX() == kColumns - 1);
+        t.Feed("\x1b[99999999999999999999D" "b");
+        CHECK(t.screen.CursorX() == 1 && t.At(0, 0).ch == U'b');
+        t.Feed("\x1b[99999999999;99999999999H" "c\x1b[1;99999999999r\x1b[99999999999L\x1b[99999999999@");
+        std::string many = "\x1b[";
+        for(int i = 0; i < 100000; ++i) many += "1;";
+        t.Feed(many + "m" "d");   // 値の多すぎる SGR は捨てる(落ちない)
+        CHECK(true);
+
+        // 1 桁の画面は 2 桁にする(全角が入らず、後ろ半分が行の外へはみ出すので)
+        Term narrow;
+        narrow.screen.Resize(1, 3);
+        CHECK(narrow.screen.Columns() == 2);
+        narrow.Feed("\xe6\x97\xa5\xe6\x97\xa5x");   // 日日x
+        CHECK(narrow.At(0, 0).ch == U'日' && narrow.At(0, 1).ch == U'日');
+
+        // 記録: 無限大や途方もない時刻の行は捨てる
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 1, \"height\": 5}\n[inf, \"o\", \"a\"]\n[1e300, \"o\", \"b\"]\n"
+                        "[nan, \"o\", \"c\"]\n[1.5, \"o\", \"d\"]\n", cast, error));
+        CHECK(cast.events.size() == 1 && cast.events[0].data == "d" && cast.Length() == 1.5);
+
+        // 再生中は、記録の中の OSC 52 でクリップボードに書かない(仕込まれたコマンドを貼らせないように)
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        std::vector<std::wstring> clip;
+        app.setClipboard = [&](const std::wstring& s) { clip.push_back(s); };
+        CHECK(ParseCast("{\"version\": 2, \"width\": 20, \"height\": 5}\n"
+                        "[0.1, \"o\", \"\\u001b]52;c;5pel5pys6Kqe\\u0007x\"]\n[0.2, \"ahrt\", \"view 99999999999999\"]\n",
+                        cast, error));
+        app.StartPlayback(cast);
+        app.AdvancePlayback(1.0);
+        CHECK(clip.empty() && app.screen.CellAt(0, 0).ch == U'x' && app.PlaybackEnded());
+    }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

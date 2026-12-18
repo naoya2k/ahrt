@@ -775,8 +775,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 app.slowKeyHeld = nullptr;
                 app.anyKeyHeld = nullptr;
                 const Cast& c = g.playCast;
-                g.exportTotal = g.playLength >= 0 ? std::max(1, (int)std::ceil(g.playLength * g.exportFps))
-                                                  : (int)std::ceil(std::max(0.0, c.Length() - g.playStart) * g.exportFps) + 1 + g.exportFps;
+                // フレームの数は double で数えてから int の範囲に収める(長すぎる記録で、あふれないように)
+                double frames = g.playLength >= 0 ? std::max(1.0, std::ceil(g.playLength * g.exportFps))
+                                                  : std::ceil(std::max(0.0, c.Length() - g.playStart) * g.exportFps) + 1 + g.exportFps;
+                g.exportTotal = (int)std::min(frames, 2e9);
             }
             app.StartPlayback(std::move(g.playCast));
             // --ss: そこまで飛ばす。書き出しでは、その 2 秒前まで飛ばし、残りは書かずに 1 フレームずつ進める
@@ -1260,7 +1262,8 @@ static double ParseTimeArg(const std::wstring& s) {
         }
         break;
     }
-    return (any && i == s.size()) ? total + part : -1;
+    double value = (any && i == s.size()) ? total + part : -1;
+    return (value >= 0 && value < 1e9) ? value : -1;   // inf や途方もない値は読めないものとして扱う
 }
 
 // 書き出し: 時計を 1/fps 秒ずつ進めて 1 フレームずつ描き、PNG にする(frame00000.png から)。
