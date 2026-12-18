@@ -65,7 +65,7 @@ public:
     }
 
 private:
-    enum class State { Ground, Escape, Csi, Osc, OscEscape };
+    enum class State { Ground, Escape, EscapeIntermediate, Csi, Osc, OscEscape };
 
     void FeedChar(char32_t ch) {
         if(state_ == State::Ground) {
@@ -100,9 +100,30 @@ private:
                 screen_.Reset();            // RIS
                 if(titleChanged) titleChanged(U"");
                 state_ = State::Ground;
+            } else if(ch >= 0x20 && ch <= 0x2f) {
+                // 中間の文字(ESC ( B の「(」など)。最後の文字(0x30〜0x7E)までを 1 つの命令として読む。
+                // ここで終えると、最後の文字(B)が画面に出てしまう(tput sgr0 は ESC ( B ESC [ m を出す)
+                escIntermediate_ = ch;
+                state_ = State::EscapeIntermediate;
+            } else if(ch == 0x1b) {
+                // ESC の後にまた ESC: 新しい命令の始まりとして読み直す
             } else {
                 state_ = State::Ground;
             }
+            return;
+        }
+
+        if(state_ == State::EscapeIntermediate) {
+            if(ch >= 0x20 && ch <= 0x2f) return;   // 中間の文字が続く(ESC $ ( B など。使わない)
+            if(ch >= 0x30 && ch <= 0x7e) {
+                if(escIntermediate_ == U'(') screen_.DesignateCharset(0, ch);        // G0 の文字集合
+                else if(escIntermediate_ == U')') screen_.DesignateCharset(1, ch);   // G1 の文字集合
+                // ESC # 8(画面を E で埋める)、ESC % G(UTF-8)などは読み捨てる
+                state_ = State::Ground;
+                return;
+            }
+            state_ = ch == 0x1b ? State::Escape : State::Ground;   // 途中で切れた: 捨てる
+            if(state_ == State::Ground) screen_.Put(ch);            // 制御文字(改行など)は効かせる
             return;
         }
 
@@ -237,6 +258,7 @@ private:
     TerminalScreen& screen_;
     State state_ = State::Ground;
     int lastX_ = 0, lastY_ = 0;   // 前の文字を処理した後のカーソルの位置
+    char32_t escIntermediate_ = 0;   // ESC の後の中間の文字(ESC ( B の「(」)
     std::vector<int> params_;
     std::vector<uint8_t> sub_;     // params_ のそれぞれが、コロンで区切られた下位の値か
     bool nextSub_ = false;

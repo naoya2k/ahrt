@@ -77,6 +77,9 @@ public:
 
     // DECSC / DECRC (ESC 7 / ESC 8, CSI s / CSI u): カーソル位置と色を保存・復元する
     void SaveCursor() {
+        saved_.g0Graphics = g0Graphics_;   // DECSC は文字集合も保存する
+        saved_.g1Graphics = g1Graphics_;
+        saved_.shiftOut = shiftOut_;
         saved_.x = cursorX_;
         saved_.y = cursorY_;
         saved_.fg = fg_;
@@ -91,6 +94,9 @@ public:
     }
 
     void RestoreCursor() {
+        g0Graphics_ = saved_.g0Graphics;
+        g1Graphics_ = saved_.g1Graphics;
+        shiftOut_ = saved_.shiftOut;
         cursorX_ = std::clamp(saved_.x, 0, cols_ - 1);
         cursorY_ = std::clamp(saved_.y, 0, rows_ - 1);
         fg_ = saved_.fg;
@@ -150,7 +156,13 @@ public:
             Bell();
             return;
         }
+        if(ch == 0x0e || ch == 0x0f) {   // SO / SI: G1 / G0 の文字集合に切り替える
+            shiftOut_ = ch == 0x0e;
+            return;
+        }
         if(ch < 0x20 || (ch >= 0x7f && ch < 0xa0)) return;
+        // DEC の罫線の文字集合(ESC ( 0 など)を選んでいれば、 から ~ を罫線・記号に読み替える
+        if((shiftOut_ ? g1Graphics_ : g0Graphics_) && ch >= 0x5f && ch <= 0x7e) ch = DecGraphics(ch);
 
         int width = CharWidth(ch);
         if(width == 0) return;   // 結合文字などは未対応(読み捨て)
@@ -224,8 +236,15 @@ public:
 
     // 端末を初期状態に戻す(RIS、ESC c。設定画面の「端末のリセット」)。
     // 画面・スクロールバッファ・色・モードを消す。大きさと、振った GlyphId の通し番号は残す
+    // 文字集合の指定(ESC ( X が G0、ESC ) X が G1)。'0' なら DEC の罫線、ほか(B = ASCII など)はふつうの文字
+    void DesignateCharset(int slot, char32_t set) {
+        if(slot == 0) g0Graphics_ = set == U'0';
+        else if(slot == 1) g1Graphics_ = set == U'0';
+    }
+
     void Reset() {
         viewOffset_ = 0;
+        g0Graphics_ = g1Graphics_ = shiftOut_ = false;
         if(altActive_) SwapBuffers();
         ClearAll();
         std::fill(otherCells_.begin(), otherCells_.end(), TerminalCell{});
@@ -789,6 +808,7 @@ private:
     }
 
     struct SavedCursor {
+        bool g0Graphics = false, g1Graphics = false, shiftOut = false;
         int x = 0, y = 0;
         Color fg = kDefaultFg;
         Color bg = kDefaultBg;
@@ -815,7 +835,19 @@ private:
     bool mouseSgr_ = false;
     bool alternateScroll_ = true;
     bool appCursorKeys_ = false;
-    std::vector<TerminalCell> cells_;          // 表示中の画面
+    bool g0Graphics_ = false, g1Graphics_ = false;   // G0 / G1 が DEC の罫線の文字集合か(ESC ( 0 / ESC ) 0)
+    bool shiftOut_ = false;                          // SO で G1 を使っている(SI で G0 に戻る)
+
+    // DEC の罫線の文字集合(VT100 の DEC Special Graphics)。0x5F〜0x7E を Unicode に
+    static char32_t DecGraphics(char32_t ch) {
+        static const char32_t table[32] = {
+            U' ',    U'\u25C6', U'\u2592', U'\u2409', U'\u240C', U'\u240D', U'\u240A', U'\u00B0',   // _  a b c d e f
+            U'\u00B1', U'\u2424', U'\u240B', U'\u2518', U'\u2510', U'\u250C', U'\u2514', U'\u253C', // g h i j k l m n
+            U'\u23BA', U'\u23BB', U'\u2500', U'\u23BC', U'\u23BD', U'\u251C', U'\u2524', U'\u2534', // o p q r s t u v
+            U'\u252C', U'\u2502', U'\u2264', U'\u2265', U'\u03C0', U'\u2260', U'\u00A3', U'\u00B7'  // w x y z { | } ~
+        };
+        return table[ch - 0x5f];
+    }    std::vector<TerminalCell> cells_;          // 表示中の画面
     std::vector<uint8_t> wrapped_;
     std::vector<TerminalCell> otherCells_;     // 表示していない方の画面(主画面 or 代替画面)
     std::vector<uint8_t> otherWrapped_;

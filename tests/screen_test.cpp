@@ -2542,6 +2542,28 @@ int main() {
         app.AdvancePlayback(1.0);
         CHECK(clip.empty() && app.screen.CellAt(0, 0).ch == U'x' && app.PlaybackEnded());
     }
+    Test("ESC の中間の文字(ESC ( B など)と、DEC の罫線の文字集合");
+    {
+        Term t;
+        auto row = [&](int y, int n) { std::u32string s; for(int x = 0; x < n; ++x) s += t.At(x, y).ch; return s; };
+        // tput sgr0 の ESC ( B ESC [ m: B を画面に出さない
+        t.Feed("a\x1b(B\x1b[mb\x1b#8c\x1b%Gd\x1b$(Be");
+        CHECK(row(0, 6) == U"abcde ");
+        // ESC ( 0 で罫線に、ESC ( B で戻る
+        t.Feed("\r\n\x1b(0lqkxmj\x1b(Blq");
+        CHECK(row(1, 8) == U"┌─┐│└┘lq");
+        // ESC ) 0 で G1 を罫線にし、SO / SI で切り替える
+        t.Feed("\r\n\x1b)0x\x0ex\x0fx");
+        CHECK(row(2, 3) == U"x│x");
+        // DECSC / DECRC は文字集合も戻す。RIS で既定へ
+        t.Feed("\r\n\x1b(0\x1b" "7\x1b(Bq\x1b" "8q");
+        CHECK(row(3, 1) == U"─");   // 戻った位置に、罫線の文字集合で書く
+        t.Feed("\x1b" "c" "q");
+        CHECK(t.At(0, 0).ch == U'q');
+        // 途中で切れた中間の命令: 改行は効かせる
+        t.Feed("\x1b(\nz");
+        CHECK(t.screen.CursorY() == 1);
+    }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }
