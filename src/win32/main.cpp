@@ -18,6 +18,7 @@ constexpr UINT kSysCommandSettings = 0x0010;   // 「設定」
 constexpr UINT kSysCommandCopy = 0x0020;       // 「コピー」
 constexpr UINT kSysCommandPaste = 0x0030;      // 「貼り付け」
 constexpr UINT kSysCommandReset = 0x0040;      // 「端末のリセット」
+constexpr UINT kSysCommandRecord = 0x0050;     // 「記録を始める」「記録を止める」
 
 struct Win32State {
     App app;
@@ -26,6 +27,8 @@ struct Win32State {
     std::wstring shellOverride;  // 起動時の引数で指定したシェル(空なら設定のシェル)
     wchar_t highSurrogate = 0;   // WM_CHAR で届いたサロゲートペアの前半
     std::wstring captureDir;     // Ctrl+Shift+F12 の保存先(空ならピクチャ\AHRT。起動時の --capture-dir)
+    std::wstring recordPath;     // 起動したときから記録するファイル(起動時の --record。空なら記録しない)
+    std::wstring recordingPath;  // いま記録しているファイル
     bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     // 直前のダブルクリックの時刻と位置(トリプルクリックの判定用。Windows はダブルクリックまでしか知らせない)
@@ -417,6 +420,8 @@ void UpdateTitle(HWND hwnd) {
     std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
                                      {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
     if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
+    // 記録している間は、いつも先頭に出す(画面に出たものがファイルに残っていることを忘れないよう)
+    if(g.app.recorder.Active()) title = std::wstring(L"● ") + Tr(L"記録中", L"REC") + L"  ·  " + title;
     wchar_t current[600];
     GetWindowTextW(hwnd, current, (int)std::size(current));
     if(title != current) SetWindowTextW(hwnd, title.c_str());
@@ -631,12 +636,34 @@ void PlaceImeWindows(HWND hwnd) {
     ImmReleaseContext(hwnd, imc);
 }
 
+// 記録を始める。path が空なら、窓の絵と同じフォルダ(ピクチャ\AHRT か --capture-dir)に日時の名前で作る
+void StartRecording(HWND hwnd, std::wstring path) {
+    if(path.empty()) path = DefaultCaptureBase(g.captureDir) + L".cast";
+    FILE* out = _wfopen(path.c_str(), L"wb");
+    if(!out) {
+        ShowValueTip(hwnd, (std::wstring(Tr(L"記録を始められませんでした: ", L"Could not start recording: ")) + path).c_str());
+        return;
+    }
+    g.app.StartRecording(out, (long long)time(nullptr));
+    g.recordingPath = path;
+    UpdateTitle(hwnd);
+    ShowValueTip(hwnd, (std::wstring(Tr(L"記録しています: ", L"Recording: ")) + path).c_str());
+}
+
+void StopRecording(HWND hwnd) {
+    if(!g.app.recorder.Active()) return;
+    g.app.StopRecording();
+    UpdateTitle(hwnd);
+    ShowValueTip(hwnd, (std::wstring(Tr(L"記録を保存しました: ", L"Recording saved: ")) + g.recordingPath).c_str());
+}
+
 // メニューに「コピー」「貼り付け」「設定」を足す(システムメニューと、右クリックのメニュー)。言葉は開くときに入れる
 void AppendMenuItems(HMENU menu) {
     AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kSysCommandReset, L"");
+    AppendMenuW(menu, MF_STRING, kSysCommandRecord, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
 }
 
@@ -648,6 +675,9 @@ void UpdateMenuItems(HMENU menu) {
                 Tr(L"貼り付け(&P)\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
     ModifyMenuW(menu, kSysCommandReset, MF_BYCOMMAND | MF_STRING, kSysCommandReset,
                 Tr(L"端末のリセット(&R)…", L"&Reset terminal…"));
+    ModifyMenuW(menu, kSysCommandRecord, MF_BYCOMMAND | MF_STRING, kSysCommandRecord,
+                g.app.recorder.Active() ? Tr(L"記録を止める(&E)", L"Stop r&ecording")
+                                        : Tr(L"記録を始める(&E)", L"Start r&ecording"));
     ModifyMenuW(menu, kSysCommandSettings, MF_BYCOMMAND | MF_STRING, kSysCommandSettings,
                 Tr(L"設定(&S)…", L"&Settings…"));
     EnableMenuItem(menu, kSysCommandCopy, MF_BYCOMMAND | (g.app.selection.active ? MF_ENABLED : MF_GRAYED));
@@ -662,6 +692,9 @@ bool RunMenuCommand(HWND hwnd, UINT command) {
     case kSysCommandPaste: PasteFromClipboard(hwnd); return true;
     case kSysCommandReset:
         if(ConfirmResetTerminal(hwnd)) g.app.ResetTerminal();
+        return true;
+    case kSysCommandRecord:
+        if(g.app.recorder.Active()) StopRecording(hwnd); else StartRecording(hwnd, L"");
         return true;
     }
     return false;
@@ -716,6 +749,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
         }
         app.ApplySettings();
+        if(!g.recordPath.empty()) StartRecording(hwnd, g.recordPath);   // 起動したときから記録する(--record)
         RefreshHdr(hwnd);
         g.renderer.ShowHdrBadge();   // 起動したときも、HDR か SDR かを数秒出す
         // 環境変数 AHRT_FRAMEGRAPH=1 なら、フレームのグラフを出した状態で始める(Ctrl+Shift+F11 と同じ)
@@ -1120,6 +1154,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
 
     case WM_DESTROY:
+        app.StopRecording();
         g.conpty.Stop();
         g.renderer.Release();
         PostQuitMessage(0);
@@ -1137,6 +1172,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     //   --settings <file>   %APPDATA%\ahrt\settings.ini の代わりに、このファイルを読み書きする(無ければ既定の設定で
     //                       始め、保存したときに作る)。見た目を変えずにテストする・設定の案を試すため
     //   --capture-dir <dir> Ctrl+Shift+F12 で窓の絵を保存するフォルダ(既定はピクチャ\AHRT)
+    //   --record <file>     起動したときから記録する(asciicast v2。メニューの「記録を始める」と同じ。recorder.h)
     if(commandLine) {
         std::wstring args = commandLine;
         size_t first = args.find_first_not_of(L" \t");
@@ -1148,14 +1184,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             first = args.find_first_not_of(L" \t", first + n);
             return true;
         };
-        int pathTarget = 0;   // 0: --settings 1: --capture-dir
+        int pathTarget = 0;   // 0: --settings 1: --capture-dir 2: --record
         for(bool more = true; more;) {
             more = false;
             pathTarget = 0;
             if(take(L"--defaults")) {
                 AppSettings::useFile = false;
                 more = true;
-            } else if((take(L"--settings") || (pathTarget = 1, take(L"--capture-dir"))) && first != std::wstring::npos) {
+            } else if((take(L"--settings") || (pathTarget = 1, take(L"--capture-dir")) ||
+                       (pathTarget = 2, take(L"--record"))) && first != std::wstring::npos) {
                 // パスは "..." で囲んでもよい
                 size_t end;
                 std::wstring path;
@@ -1172,7 +1209,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
                 wchar_t full[MAX_PATH];
                 DWORD n = GetFullPathNameW(path.c_str(), MAX_PATH, full, nullptr);
                 std::wstring abs = (n > 0 && n < MAX_PATH) ? full : path;
-                if(pathTarget == 1) g.captureDir = abs; else AppSettings::filePath = abs;
+                if(pathTarget == 1) g.captureDir = abs;
+                else if(pathTarget == 2) g.recordPath = abs;
+                else AppSettings::filePath = abs;
                 pathTarget = 0;
                 first = args.find_first_not_of(L" \t", end);
                 more = true;

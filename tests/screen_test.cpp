@@ -7,6 +7,7 @@
 #include "../src/ime.h"
 #include "../src/keys.h"
 #include "../src/app.h"
+#include "../src/recorder.h"
 #include <cstdio>
 #include <set>
 
@@ -2184,6 +2185,97 @@ int main() {
         CHECK(ok);
     }
 
+    Test("記録: JSON の文字列、切れた UTF-8、asciicast v2 の行");
+    {
+        CHECK(Recorder::JsonString("a\"b\\c") == "\"a\\\"b\\\\c\"");
+        CHECK(Recorder::JsonString("\x1b[1m\r\n\t") == "\"\\u001b[1m\\r\\n\\t\"");
+        CHECK(Recorder::JsonString("\xe3\x81\x82") == "\"\xe3\x81\x82\"");          // あ はそのまま
+        CHECK(Recorder::JsonString("x\xff" "y") == "\"x\\ufffdy\"");               // 正しくないバイト
+        CHECK(Recorder::JsonString("\xed\xa0\x80") == "\"\\ufffd\\ufffd\\ufffd\"");  // サロゲート
+        CHECK(Recorder::IncompleteUtf8Tail("ab") == 0);
+        CHECK(Recorder::IncompleteUtf8Tail("a\xe3") == 1);
+        CHECK(Recorder::IncompleteUtf8Tail("a\xe3\x81") == 2);
+        CHECK(Recorder::IncompleteUtf8Tail("a\xe3\x81\x82") == 0);
+        CHECK(Recorder::IncompleteUtf8Tail("\xf0\x9f\x98") == 3);
+
+        const char* path = "bin/recorder_test.cast";
+        Recorder rec;
+        Recorder::Clock::time_point t0{};
+        double seconds = 0;
+        rec.now = [&] { return t0 + std::chrono::duration_cast<Recorder::Clock::duration>(std::chrono::duration<double>(seconds)); };
+        rec.Output("lost");   // 始める前は書かない
+        rec.Start(std::fopen(path, "wb"), 80, 25, 1700000000, "");
+        CHECK(rec.Active());
+        seconds = 0.5;
+        rec.Output("a\xe3\x81");   // あ が 2 回に分かれて届く
+        seconds = 0.75;
+        rec.Output("\x82" "b");
+        seconds = 1;
+        rec.Resize(100, 30);
+        rec.Mark("enter");
+        rec.Stop();
+        CHECK(!rec.Active());
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        CHECK(text ==
+              "{\"version\": 2, \"width\": 80, \"height\": 25, \"timestamp\": 1700000000, \"env\": {\"TERM\": \"xterm-256color\"}}\n"
+              "[0.500000, \"o\", \"a\"]\n"
+              "[0.750000, \"o\", \"\xe3\x81\x82" "b\"]\n"
+              "[1.000000, \"r\", \"100x30\"]\n"
+              "[1.000000, \"ahrt\", \"enter\"]\n");
+    }
+
+    Test("記録: いまの画面を描く出力(Snapshot)を流すと、同じ画面になる");
+    {
+        Term a;
+        a.Feed("plain \x1b[1;31mred bold\x1b[0m \x1b[3;4:3;48;2;1;2;3mx\x1b[0m\r\n");
+        a.Feed("\xe6\x97\xa5\xe6\x9c\xac \x1b[44m  \x1b[0m end\r\n\r\n\x1b[7mrev\x1b[0m");
+        a.Feed("\x1b[5;7H");
+        Term b;
+        b.Feed(Recorder::Snapshot(a.screen));
+        bool same = true;
+        for(int y = 0; y < a.screen.Rows(); ++y)
+            for(int x = 0; x < a.screen.Columns(); ++x) {
+                const TerminalCell &p = a.At(x, y), &q = b.At(x, y);
+                if(p.ch != q.ch || p.fg != q.fg || p.bg != q.bg || p.width != q.width || p.bold != q.bold ||
+                   p.italic != q.italic || p.underline != q.underline) {
+                    if(same) std::printf("  differs at %d,%d\n", x, y);
+                    same = false;
+                }
+            }
+        CHECK(same);
+        CHECK(b.screen.CursorX() == 6 && b.screen.CursorY() == 4);
+        Term alt;
+        alt.Feed("\x1b[?1049h\x1b[?25lA");
+        Term c;
+        c.Feed(Recorder::Snapshot(alt.screen));
+        CHECK(c.screen.AlternateScreen() && !c.screen.CursorVisible() && c.At(0, 0).ch == U'A');
+    }
+
+    Test("記録: App が出力・大きさ・Enter を書く");
+    {
+        const char* path = "bin/recorder_app_test.cast";
+        App app;
+        FeedApp(app, "before");
+        app.StartRecording(std::fopen(path, "wb"), 0);
+        app.OnOutput("hi");
+        app.ResizeToClient(50 * app.cell.width, 20 * app.cell.height);
+        app.KeyDown(Key::Enter, KeyModifiers{});
+        app.StopRecording();
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        CHECK(text.find("\"o\", \"\\u001b[0m\\u001b[H\\u001b[2J\\u001b[1H\\u001b[0mbefore") != std::string::npos);   // いまの画面
+        CHECK(text.find("\"ahrt\", \"cell ") != std::string::npos);
+        CHECK(text.find("\"o\", \"hi\"]") != std::string::npos);
+        CHECK(text.find("\"r\", \"50x20\"]") != std::string::npos);
+        CHECK(text.find("\"ahrt\", \"enter\"]") != std::string::npos);
+    }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

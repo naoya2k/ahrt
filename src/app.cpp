@@ -173,6 +173,7 @@ void App::OnOutput(const std::string& bytes) {
     uint64_t beginsWas = screen.SyncBegins();
     // l の後に、次の出力が届いた: ConPTY の描画が追いついたので、もう待たない(この出力も含めて描く)
     syncTail_ = false;
+    recorder.Output(bytes);
     FeedUtf8(bytes);
     // 同期出力: 新しく h を受けたら(続けて受けたときも)、そこから待ち時間を数える。
     // この出力で l を受けたら(h と l が同じ出力に入っていたときも)、ConPTY の次の描画を待ち始める
@@ -229,6 +230,7 @@ bool App::KeyDown(Key key, KeyModifiers mods) {
     if(key == Key::Enter && !mods.alt) {   // Enter の直後をゆっくりにする設定のため
         enterAt_ = Clock::now();
         enterPressed_ = true;
+        recorder.Mark("enter");
     }
     // Shift+PageUp / PageDown: スクロールバッファを1ページずつさかのぼる・戻る(主画面だけ)
     if((key == Key::PageUp || key == Key::PageDown) && mods.shift && !mods.control && !mods.alt &&
@@ -422,6 +424,7 @@ void App::ResizeToClient(int width, int height) {
     int rows = std::max(kMinRows, height / cell.height);
     if(cols == screen.Columns() && rows == screen.Rows()) return;
     screen.Resize(cols, rows);
+    recorder.Resize(cols, rows);
     Clock::time_point start = Clock::now();
     if(pty) pty->Resize(cols, rows);
     if(FILE* log = AnimLog()) {   // 調査用: シェルの大きさの変更にかかった時間
@@ -487,6 +490,7 @@ void App::ApplySettings() {
 bool App::SetCell(const CellMetrics& next) {
     if(next == cell) return false;
     cell = next;
+    recorder.Mark("cell " + std::to_string(cell.width) + "x" + std::to_string(cell.height));
     display->SetCellMetrics(cell);
     visual.SetCellMetrics(cell);
     dirty_ = true;
@@ -497,6 +501,7 @@ bool App::SetCell(const CellMetrics& next) {
 // シェル(ConPTY)は前に送った画面との差分しか送らないので、こちらで消しただけでは、変わらない所が空のままになる。
 // 大きさを一度変えて戻すと、画面全体を描き直して送ってくる(シェルにも大きさの変更が伝わる)
 void App::ResetTerminal() {
+    recorder.Mark("reset");
     screen.Reset();
     selection.Clear();
     SetAppTitle(L"");
@@ -529,6 +534,23 @@ void App::CompositionAnchor(int& col, int& row) const {
     row = cells[at].row;
 }
 
+// 記録に書く、変換中の文字列: "ime <caret> <target> <clause> <text>"(target / clause は文字ごとの 0 / 1)
+static std::string CompositionRecord(const CompositionView& v) {
+    auto bits = [&](const std::vector<uint8_t>& b) {
+        std::string s;
+        for(size_t i = 0; i < v.text.size(); ++i) s += (i < b.size() && b[i]) ? '1' : '0';
+        return s.empty() ? std::string("-") : s;
+    };
+    std::string s = "ime " + std::to_string(v.caret) + " " + bits(v.target) + " " + bits(v.clauseStart) + " ";
+    for(char32_t cp : v.text) s += ToUtf8(cp);
+    return s;
+}
+
+void App::StartRecording(FILE* out, long long unixTime) {
+    recorder.Start(out, screen.Columns(), screen.Rows(), unixTime, Recorder::Snapshot(screen));
+    recorder.Mark("cell " + std::to_string(cell.width) + "x" + std::to_string(cell.height));
+}
+
 void App::StartComposition() {
     if(screen.ViewOffset() > 0) {   // さかのぼって見ていたら、いまの画面へ戻る(入力の場所を見せる)
         screen.ScrollViewToBottom();
@@ -536,6 +558,7 @@ void App::StartComposition() {
         dirty_ = true;
     }
     ime.Clear();
+    recorder.Mark("ime-start");
 }
 
 void App::UpdateComposition(const std::u32string* committedText, const CompositionView* composing) {
@@ -545,6 +568,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
         // 確定: シェルへ送る。送り返されてきた文字が、ふつうの出現として(波と花火つきで)現れる。
         // 送り返されてくるまでの一瞬に何も見えなくならないよう、確定した文字列をしばらく描き続ける
         if(!bytes.empty()) {
+            recorder.Mark("commit " + bytes);
             WriteToShell(bytes);
             committed = ime;
             committed.text = *committedText;
@@ -570,6 +594,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
                          (float)(c.row * cell.height));
         }
         ime = next;
+        if(recorder.Active()) recorder.Mark(CompositionRecord(ime));
     } else if(committedText) {
         ime.Clear();   // 確定だけで、変換中の文字列が残っていない
     }
@@ -580,6 +605,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
 }
 
 void App::EndComposition() {
+    recorder.Mark("ime-end");
     ime.Clear();
     display->SetComposition(committed);   // 確定した文字列は、送り返されてくるまで描き続ける
     dirty_ = true;

@@ -12,6 +12,7 @@
 #include "ime.h"
 #include "keys.h"
 #include "pty.h"
+#include "recorder.h"
 #include "screen.h"
 #include "selection.h"
 #include "settings.h"
@@ -37,6 +38,7 @@ public:
     CompositionView ime;         // IME の変換中の文字列
     CompositionView committed;   // 確定してシェルへ送った文字列(送り返されてくるまで描き続ける)
     int wheelRemainder = 0;      // ホイールの、まだ1段に満たない回転(単位は OS の層が決める)
+    Recorder recorder;           // 記録(シェルの出力・大きさ・IME などを時刻つきで書き出す。recorder.h)
 
     // OS の層がつなぐもの
     Pty* pty = nullptr;
@@ -129,6 +131,10 @@ public:
     void CompositionAnchor(int& col, int& row) const;
     // IME で文字を作るモード(ひらがななど)か
     void SetImeOn(bool on);
+
+    // 記録を始める(out はファイル。いまの画面を最初に書く)・止める
+    void StartRecording(FILE* out, long long unixTime);
+    void StopRecording() { recorder.Stop(); }
 
     // 調査用: 環境変数 AHRT_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類などを追記する
     static FILE* AnimLog();
