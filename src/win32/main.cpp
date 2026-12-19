@@ -1472,17 +1472,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     // メッセージループ: 描くものがあるとき(画面の内容が変わった、アニメーション中、描き直しが要る)は、
     // スワップチェーンが「次のフレームを描いてよい」と合図するのを待って1フレーム描く(垂直同期、
     // 溜めるフレームは1枚)。描くものが無いときは、メッセージだけを待つ(CPU を使わない)
+    // 合図は無限には待たない(kFrameWaitLimitMs で諦めて描く)。合図を受け取ったのに画面に出さなかったフレームが
+    // あると(描く先が一時的に無かったときなど)、合図が二度と来ず、窓は動くのに画面が止まったままになる
+    constexpr DWORD kFrameWaitLimitMs = 250;
+    int recoveriesShown = 0;
     for(;;) {
         bool want = app.WantsFrame();
         HANDLE wait = g.renderer.FrameWaitHandle();
         DWORD count = (want && wait) ? 1 : 0;
-        DWORD timeout = !want ? INFINITE : (wait ? INFINITE : 16);   // 合図が無い環境では約16msごと
+        DWORD timeout = !want ? INFINITE : (wait ? kFrameWaitLimitMs : 16);   // 合図が無い環境では約16msごと
         // 同期出力を待っている間は描かない。l が来ないまま待ち時間が切れたら起きて描く
         if(!want && app.SyncWaitMs() >= 0) timeout = (DWORD)app.SyncWaitMs();
         DWORD result = MsgWaitForMultipleObjectsEx(count, count ? &wait : nullptr, timeout,
                                                    QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if((count && result == WAIT_OBJECT_0) || result == WAIT_TIMEOUT) {
+            if(count && result == WAIT_TIMEOUT) {   // 合図が来なかった(調査用に記録し、合図なしで描く)
+                if(FILE* log = App::AnimLog()) { std::fprintf(log, "frame wait timed out\n"); std::fflush(log); }
+            }
             app.Frame(count && result == WAIT_OBJECT_0);   // 合図を待って来たのなら、もう待たない
+            if(g.renderer.deviceRecoveries != recoveriesShown) {   // GPU のデバイスを失って、描画を作り直した
+                recoveriesShown = g.renderer.deviceRecoveries;
+                wchar_t text[160];
+                std::swprintf(text, std::size(text), Tr(L"GPU がリセットされたので、描画を作り直しました (0x%08X)",
+                                                        L"The GPU was reset; rebuilt the renderer (0x%08X)"),
+                              (unsigned)g.renderer.lastLostReason);
+                ShowValueTip(hwnd, text);
+                if(FILE* log = App::AnimLog()) { std::fprintf(log, "device lost 0x%08X, renderer rebuilt\n", (unsigned)g.renderer.lastLostReason); std::fflush(log); }
+            }
             continue;
         }
         MSG message;

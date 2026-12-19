@@ -189,6 +189,10 @@ public:
     double lastDrawMs = 0;          // Draw 全体
     double lastEndDrawMs = 0;       // そのうち Direct2D の EndDraw から Present まで(GPU への送り出し)
     int lastGlyphs = 0;
+    // GPU のデバイスを失って(ドライバーのリセット、画面の構成の変更など)、描画を作り直した回数。
+    // 作り直さないと、窓は動くのに画面が二度と更新されなくなる
+    int deviceRecoveries = 0;
+    HRESULT lastLostReason = S_OK;   // 失ったときの理由(Present か GetDeviceRemovedReason の値)
 
 private:
     enum FontKind { Narrow, Wide, Symbol, Emoji, FontKindCount };
@@ -326,6 +330,7 @@ private:
     LARGE_INTEGER graphLastStart_{};          // 前のフレームを描き始めた時刻(0 なら、まだ無い)
     double tickMs_ = 0;                       // このフレームで表示の状態を進めるのにかかった時間
     HANDLE frameWait_ = nullptr;
+    bool deviceLost_ = false;   // Present が「デバイスを失った」を返した。次の Draw で作り直す
     ID3D11RenderTargetView* backBuffer_ = nullptr;
     RenderTexture scene_;                       // HDR の絵(FP16)
     static constexpr int kBloomLevels = 6;

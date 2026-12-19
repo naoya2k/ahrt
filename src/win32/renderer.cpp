@@ -1465,6 +1465,16 @@ int Renderer::Palette(char32_t ch, Color* colors, int max) {
 // ---------------------------------------------------------------------------
 void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
                     const Selection& selection) {
+    // 前のフレームで GPU のデバイスを失っていたら、描画を全部作り直す
+    if(deviceLost_) {
+        deviceLost_ = false;
+        HWND hwnd = hwnd_;
+        CellMetrics cell = cell_;
+        Release();
+        hdrDirty_ = true;
+        Init(hwnd, cell);
+        ++deviceRecoveries;
+    }
     if(!swapChain_) return;
     // 画面の構成が変わった(HDR の入り切り、画面の付け外しなど)か、hdr.* の値が変わったら、HDR で出すかを決め直す
     if(hdrDirty_ || !hdrFactory_ || !hdrFactory_->IsCurrent()) RefreshHdr();
@@ -1494,7 +1504,21 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
         SafeRelease(back);
         framePath_.clear();
     }
-    swapChain_->Present(exportMode ? 0 : 1, 0);
+    // 調査用: 環境変数 AHRT_TEST_FRAME_FAULT があると、300 フレーム目は画面に出さず(合図を受け取ったまま)、
+    // 600 フレーム目は「デバイスを失った」とみなす。止まらずに描き続けられるかを確かめる
+    static const bool faultTest = std::getenv("AHRT_TEST_FRAME_FAULT") != nullptr;
+    static int faultFrame = 0;
+    if(faultTest && !exportMode) {
+        ++faultFrame;
+        if(faultFrame == 300) return;
+        if(faultFrame == 600) { lastLostReason = DXGI_ERROR_DEVICE_RESET; deviceLost_ = true; }
+    }
+    HRESULT presented = swapChain_->Present(exportMode ? 0 : 1, 0);
+    if(presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
+        HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : presented;
+        lastLostReason = FAILED(reason) ? reason : presented;
+        deviceLost_ = true;   // 次のフレームで作り直す
+    }
 
     LARGE_INTEGER end;
     QueryPerformanceCounter(&end);
