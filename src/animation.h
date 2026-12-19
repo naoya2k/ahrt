@@ -96,7 +96,7 @@ struct AnimationConfig {
 
     // 消去: フェードアウト
     bool  fadeEnabled = true;
-    float fadeTicks = 53.0f;        // 53tick ≒ 220ms
+    float fadeTicks = 20.0f;        // 20tick ≒ 83ms(220ms では、昔の液晶の残像のようにもたついて見えた)
     float fadeStart = 0.5f;         // 消え始めた瞬間の光の量(リニア。0.5 なら半分)。そこから 0 へ下げる
 
     // 移動: 新しい位置へ滑る(スクロール・挿入・削除)

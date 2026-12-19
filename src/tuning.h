@@ -205,7 +205,7 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"recolor.hueSpeed", &T::recolorHueSpeed, 720, 720, 0, 10000, "deg/s", kPerSecondToPerTick},
         {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
         {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
-        {"erase.fadeMs", &T::eraseFade, float(53 / kMsToTicks), float(53 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"erase.fadeMs", &T::eraseFade, float(20 / kMsToTicks), float(20 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
         {"erase.startLight", &T::eraseStartLight, 0.5f, 0.5f, 0, 1, "", 1},
         {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},
         {"cursor.settleMs", &T::cursorSettle, float(10 / kMsToTicks), float(10 / kMsToTicks), 0, 1000, "ms", kMsToTicks},
