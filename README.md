@@ -157,7 +157,7 @@ are dropped instead of moving the shell's cursor out from under it.
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
 Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
-(system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version next to *Language*.
+(system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version at the bottom of the *Terminal* tab.
 Changes apply immediately and are written to disk only when you press Save. The system menu and the right-click menu also have *Reset terminal…*.
 The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;
 *Language* at the top of the settings window switches it.

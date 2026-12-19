@@ -260,8 +260,6 @@ int CreateControls() {
                            kMargin + kLabelWidth + 6, y + 2, kTrackWidth - 12, 200, kIdLanguage);
         for(int i = 0; i < 3; ++i)
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kLanguageNames[i], kLanguageNamesEn[i]));
-        // バージョン(言語の行の右端)
-        Child(L"STATIC", L"AHRT " AHRT_VERSION_STRING, SS_RIGHT, kClientWidth - kMargin - 62, y + 6, 62, 20, -1);
         y += kRowHeight;
     }
     const int checkW = kClientWidth - kMargin * 2;
@@ -396,13 +394,19 @@ int CreateControls() {
                         L"Slow motion for 1/15 s after Enter (1/10 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdEnterSlow);
     y += 28;
-    Child(L"BUTTON", Tr(L"横スクロールも滑らせる(書き直しから推定。Csvi など)",
+    Child(L"BUTTON", Tr(L"横スクロールもスライド表示する(書き直しから推定。Csvi など)",
                         L"Slide horizontal scrolling too (guessed from redraws, e.g. Csvi)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdHScroll);
     y += 28;
     endGroup(Tr(L"アニメーション", L"Animation"));
     g_dialog.collecting = nullptr;
-    y = std::max(y, pane1End) + 6;
+    // ソフトウェア名と版: 1 枚目の中身の下の空き(2 枚目のほうが長いので空く)の真ん中に、中央ぞろえで出す
+    const int paneBottom = std::max(y, pane1End + 28);
+    g_dialog.collecting = &g_dialog.pages[0];
+    Child(L"STATIC", L"AHRT " AHRT_VERSION_STRING, SS_CENTER | SS_NOPREFIX, kMargin, (pane1End + paneBottom) / 2 - 10,
+          checkW, 20, -1);
+    g_dialog.collecting = nullptr;
+    y = paneBottom + 6;
     Child(L"STATIC", L"", SS_ETCHEDHORZ, kGroupInset, y, kClientWidth - kGroupInset * 2, 2, -1);
     y += 12;
     ShowPage(g_dialog.page);
@@ -467,6 +471,11 @@ void DrawTab(const DRAWITEMSTRUCT* d) {
     if(selected) {   // 下に色の帯
         RECT bar{r.left + 6, r.bottom - 4, r.right - 6, r.bottom};
         FillRect(d->hDC, &bar, GetSysColorBrush(COLOR_HIGHLIGHT));
+    }
+    // タブの帯にフォーカスがあれば、選んでいるタブの見出しを点線で囲む(← → でタブを切り替えられる合図)
+    if(selected && GetFocus() == d->hwndItem) {
+        RECT box{r.left + 12, r.top + 4, r.right - 12, r.bottom - 8};
+        DrawFocusRect(d->hDC, &box);
     }
 }
 
@@ -723,7 +732,9 @@ void OpenSettingsDialog(HWND owner, AppSettings* settings, SettingsDialogHooks h
     }
     FitWindow(clientH, true, x, y);
     ShowWindow(g_dialog.hwnd, SW_SHOW);
-    SetFocus(GetDlgItem(g_dialog.hwnd, kIdFont));
+    // 最初はタブの帯にフォーカスを置く(← → でタブを切り替える。フォントの一覧に置くと、最初の ← → で
+    // フォントが変わってしまう)。Tab キーで中身へ進む
+    SetFocus(GetDlgItem(g_dialog.hwnd, kIdTabs));
 }
 
 bool SettingsDialogMessage(MSG* message) {
