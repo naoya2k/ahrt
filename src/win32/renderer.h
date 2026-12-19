@@ -249,6 +249,10 @@ private:
     D2D1_COLOR_F Col(Color c, float intensity = 1.0f) const;
     float BellBoost() const;
     void FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, int layers);
+    // FillGlow と同じ減り方の淡い光を、あらかじめ作った不透明度の絵(glowMasks_)で 1 回で描く。
+    // 火花ごとに円を何枚も描くと、円の形を CPU で作るので、火花が多いとき(Enter の連打など)に遅くなる
+    void StampGlow(D2D1_POINT_2F c, float inner, float outer, float peak);
+    static constexpr int kGlowMasks = 32, kGlowMaskSize = 128;   // 芯と外の半径の比で 32 通り
     // 花火の火花(光の量の絵のとき): 明るさの倍率、淡い光の半径の倍率、淡い光の濃さの倍率
     // style: 書体の違い(kStyleHeavy | kStyleItalic)。違う書体の字はセルからはみ出してよい(縮めない)
     static constexpr int kStyleHeavy = 1, kStyleItalic = 2, kStyleCount = 4;
@@ -410,6 +414,7 @@ private:
     ID2D1DeviceContext* dc_ = nullptr;
     ID2D1Bitmap1* sceneBitmap_ = nullptr;       // scene テクスチャを Direct2D の描画先にしたもの
     ID2D1SolidColorBrush* brush_ = nullptr;
+    ID2D1Bitmap* glowMasks_[kGlowMasks] = {};   // StampGlow の絵(芯と外の半径の比ごと。使うときに作る)
     IDWriteFactory* dwrite_ = nullptr;
     IDWriteRenderingParams* defaultTextParams_ = nullptr;   // 文字の補正: システムの既定(ガンマのかかった絵)
     IDWriteRenderingParams* linearTextParams_ = nullptr;    // 文字の補正: gamma 1.0・強調なし(光の量の絵)

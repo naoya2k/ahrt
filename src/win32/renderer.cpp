@@ -391,6 +391,41 @@ void Renderer::FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, i
     }
 }
 
+void Renderer::StampGlow(D2D1_POINT_2F c, float inner, float outer, float peak) {
+    if(outer <= inner || peak <= 0.0f) return;
+    int k = std::clamp((int)std::lround(inner / outer * (kGlowMasks - 1)), 0, kGlowMasks - 1);
+    ID2D1Bitmap*& mask = glowMasks_[k];
+    if(!mask) {
+        // 中心からの距離 r(外の縁 = 1)で、芯の内側は 1、芯の縁から外の縁へ (1 - t)^2 で 0 へ(FillGlow と同じ)
+        const int n = kGlowMaskSize;
+        const float q = (float)k / (kGlowMasks - 1);
+        std::vector<uint8_t> pixels((size_t)n * n);
+        for(int y = 0; y < n; ++y)
+            for(int x = 0; x < n; ++x) {
+                float dx = (x + 0.5f) / n * 2.0f - 1.0f, dy = (y + 0.5f) / n * 2.0f - 1.0f;
+                float r = std::sqrt(dx * dx + dy * dy), v = 0.0f;
+                if(r <= q) v = 1.0f;
+                else if(r < 1.0f) v = (1.0f - (r - q) / (1.0f - q)) * (1.0f - (r - q) / (1.0f - q));
+                pixels[(size_t)y * n + x] = (uint8_t)std::lround(v * 255.0f);
+            }
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if(FAILED(dc_->CreateBitmap(D2D1::SizeU(n, n), pixels.data(), n, props, &mask))) {
+            mask = nullptr;
+            FillGlow(c, inner, outer, peak, 8);
+            return;
+        }
+    }
+    // 不透明度の絵は、アンチエイリアスを切って描く決まり。濃さが 1 を超えるぶんは重ねて足す
+    D2D1_ANTIALIAS_MODE before = dc_->GetAntialiasMode();
+    dc_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    D2D1_RECT_F dest = D2D1::RectF(c.x - outer, c.y - outer, c.x + outer, c.y + outer);
+    for(float left = peak; left > 0.0f; left -= 1.0f) {
+        brush_->SetOpacity(std::min(left, 1.0f));
+        dc_->FillOpacityMask(mask, brush_, &dest, nullptr);
+    }
+    dc_->SetAntialiasMode(before);
+}
+
 // 16ビットの浮動小数(half)を float にする(露出の測りを CPU で読むため)
 static float HalfToFloat(uint16_t h) {
     int exponent = (h >> 10) & 0x1F, mantissa = h & 0x3FF;
@@ -510,6 +545,7 @@ void Renderer::Release() {
     SafeRelease(leakPs_);
     SafeRelease(leakBuffer_);
     SafeRelease(brush_);
+    for(auto& m : glowMasks_) SafeRelease(m);
     SafeRelease(colorMatrix_);
     SafeRelease(defaultTextParams_);
     SafeRelease(linearTextParams_);
@@ -2072,8 +2108,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 dc_->SetTransform(D2D1::Matrix3x2F::Scale(p.stretch, p.thin, c) * D2D1::Matrix3x2F::Rotation(p.angle, c));
             brush_->SetColor(Col(p.color, p.intensity * sparkBoost));
             if(linearLight)
-                FillGlow(c, p.radius, p.radius * p.halo * sparkHalo,
-                         p.alpha * tune.glowPeak * (p.firework ? tune.sparkGlow : 1.0f), 8);
+                StampGlow(c, p.radius, p.radius * p.halo * sparkHalo,
+                          p.alpha * tune.glowPeak * (p.firework ? tune.sparkGlow : 1.0f));
             else {
                 // ガンマのまま描くときは、平らな円 1 枚(花火は glow.peak × spark.glow、軌跡は 0.18 の濃さ)
                 brush_->SetOpacity(std::clamp(p.alpha * (p.firework ? tune.glowPeak * tune.sparkGlow : 0.18f), 0.0f, 1.0f));
