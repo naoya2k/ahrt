@@ -171,6 +171,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
   A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
+- Character widths follow one of two rules, both built from Unicode data (`src/unicode_width.h`, regenerated with `tools/gen_unicode_width.py`): the **Unicode rule** (East Asian Width W/F = 2 cells, combining and format characters = 0, else 1; like wcwidth on Linux and macOS, used to play asciinema recordings) and the **ConPTY rule** (exactly what Windows ConPTY puts in its buffer: measured over every character, it differs from the Unicode rule only in that nothing is zero-width and the flag letters 🇦–🇿 take 2 cells; used for ConPTY output and AHRT's own recordings). 🕯 🌡 🖥 and other text-style emoji are 1 cell
 - Bold (three ways, see above), italic, and underlines: single, double, curly, dotted, dashed, with their own color
   (`58`; colon forms like `4:3` and `58:2::r:g:b`)
 - Modifier combinations for arrows, editing keys and F1–F12, encoded the way xterm does

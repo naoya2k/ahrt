@@ -164,8 +164,8 @@ public:
         // DEC の罫線の文字集合(ESC ( 0 など)を選んでいれば、 から ~ を罫線・記号に読み替える
         if((shiftOut_ ? g1Graphics_ : g0Graphics_) && ch >= 0x5f && ch <= 0x7e) ch = DecGraphics(ch);
 
-        int width = CharWidth(ch);
-        if(width == 0) return;   // 結合文字などは未対応(読み捨て)
+        int width = CharWidth(ch, widthRule_);
+        if(width == 0) return;   // 結合文字などは未対応(読み捨て)。ConPTY の規則では幅 0 の文字は無い
 
         if(wrapPending_) {
             wrapped_[cursorY_] = 1;   // この行は次の行へ折り返して続く(コピー時に1行へ戻す)
@@ -237,6 +237,10 @@ public:
     // 端末を初期状態に戻す(RIS、ESC c。設定画面の「端末のリセット」)。
     // 画面・スクロールバッファ・色・モードを消す。大きさと、振った GlyphId の通し番号は残す
     // 文字集合の指定(ESC ( X が G0、ESC ) X が G1)。'0' なら DEC の罫線、ほか(B = ASCII など)はふつうの文字
+    // 文字の幅の数え方(unicode.h の WidthRule)。出力を渡してくる疑似端末に合わせる。リセットでは変えない
+    void SetWidthRule(WidthRule rule) { widthRule_ = rule; }
+    WidthRule GetWidthRule() const { return widthRule_; }
+
     void DesignateCharset(int slot, char32_t set) {
         if(slot == 0) g0Graphics_ = set == U'0';
         else if(slot == 1) g1Graphics_ = set == U'0';
@@ -837,6 +841,7 @@ private:
     bool appCursorKeys_ = false;
     bool g0Graphics_ = false, g1Graphics_ = false;   // G0 / G1 が DEC の罫線の文字集合か(ESC ( 0 / ESC ) 0)
     bool shiftOut_ = false;                          // SO で G1 を使っている(SI で G0 に戻る)
+    WidthRule widthRule_ = WidthRule::Unicode;
 
     // DEC の罫線の文字集合(VT100 の DEC Special Graphics)。0x5F〜0x7E を Unicode に
     static char32_t DecGraphics(char32_t ch) {

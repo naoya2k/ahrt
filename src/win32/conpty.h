@@ -9,6 +9,9 @@ struct OutputPacket { std::string bytes; };
 
 class PseudoConsole : public Pty {
 public:
+    // ConPTY は、画面のバッファに置いたとおりの幅で出力を組み立てる(unicode.h の WidthRule::ConPty)
+    WidthRule Widths() const override { return WidthRule::ConPty; }
+
     // commandLine: 起動するシェル(例 "C:\cygwin64\bin\bash.exe --login -i"、"pwsh.exe")。
     // 実行ファイルは PATH からも探す。作業フォルダは利用者のホーム(%USERPROFILE%)
     bool Start(HWND hwnd, int columns, int rows, const std::wstring& commandLine) {

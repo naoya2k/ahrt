@@ -1242,7 +1242,7 @@ const Renderer::GlyphShape& Renderer::Shape(char32_t ch, int cells, int style) {
     shape.inkCX = boxW * 0.5f;
     shape.inkCY = boxH * 0.5f;
     wchar_t text[2];
-    int length = ToUtf16(ch, text);
+    int length = IsDefaultIgnorable(ch) ? 0 : ToUtf16(ch, text);   // 見た目の無い文字は何も描かない
     if(SUCCEEDED(dwrite_->CreateTextLayout(text, length, formats_[style][kind], boxW, boxH, &shape.layout))) {
         DWRITE_LINE_METRICS line{};
         UINT32 lines = 0;

@@ -7,46 +7,56 @@
 #include <vector>
 
 // ---------------------------------------------------------------------------
-// 文字幅: 0=結合文字など(単独では表示しない) 1=半角 2=全角
+// 文字幅: 0=結合文字など(前の文字に重なる) 1=半角 2=全角
 //
-// ConPTY(conhost)やbashのwcwidthの判定と一致している必要がある。
-// 食い違うと列がずれるので、崩れる文字があればここの表を直す。
-// 曖昧幅(○ ● ─ など)は kAmbiguousWide が false なら半角として扱う。
+// 端末と、その中のアプリ(シェル、vim など)が同じ幅で数えないと、列がずれる。何に合わせるかは、
+// 出力を渡してくる疑似端末で違うので、規則を2つ持つ(どちらを使うかは Pty::Widths が決める):
+//   Unicode  Unicode の East Asian Width が W / F なら 2、結合文字・書式の文字などは 0、それ以外は 1。
+//            Linux や macOS の wcwidth と同じ考え方(forkpty の上のアプリはこれで数える)。
+//            asciinema で録った記録の再生もこれで読む
+//   ConPty   Windows の ConPTY が画面のバッファに置くとおり。全部の文字を測ったところ、Unicode の
+//            規則と違うのは次の2つだけだった(Windows 11、2026年12月):
+//              * 幅 0 の文字が無い(結合文字、ZWJ、異体字セレクタも 1 桁を取る。é を e + ◌́ で書くと 2 桁)
+//              * 国旗を作る文字(U+1F1E6..1F1FF。Unicode では N)は 2 桁
+// 表は Unicode のデータから作る(unicode_width.h。tools/gen_unicode_width.py)。
+// 曖昧幅(○ ● ─ など)は kAmbiguousWide が false なら半角として扱う(ConPTY も半角)。
 // ---------------------------------------------------------------------------
+#include "unicode_width.h"
+
 constexpr bool kAmbiguousWide = false;
+
+enum class WidthRule : uint8_t { Unicode, ConPty };
 
 inline bool InRange(char32_t c, char32_t lo, char32_t hi) { return c >= lo && c <= hi; }
 
-inline int CharWidth(char32_t c) {
+template<size_t N>
+inline bool InRanges(const char32_t (&table)[N][2], char32_t c) {
+    size_t lo = 0, hi = N;   // c を含みうる範囲を二分探索で探す
+    while(lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if(c < table[mid][0]) hi = mid;
+        else if(c > table[mid][1]) lo = mid + 1;
+        else return true;
+    }
+    return false;
+}
+
+// 見た目の無い文字(Unicode の Default_Ignorable_Code_Point のおもなもの: ZWJ、異体字セレクタ、
+// 方向の制御、タグ文字など)。ConPTY の規則では、これらも 1 桁を取ってセルに入るので、描くときは何も描かない
+// (フォントに字形が無く、□ が出てしまうため)
+inline bool IsDefaultIgnorable(char32_t c) {
+    return c == 0x034F || c == 0x061C || c == 0x115F || c == 0x1160 || InRange(c, 0x17B4, 0x17B5) ||
+           InRange(c, 0x180B, 0x180F) || InRange(c, 0x200B, 0x200F) || InRange(c, 0x202A, 0x202E) ||
+           InRange(c, 0x2060, 0x206F) || c == 0x3164 || InRange(c, 0xFE00, 0xFE0F) || c == 0xFEFF ||
+           c == 0xFFA0 || InRange(c, 0x1BCA0, 0x1BCA3) || InRange(c, 0x1D173, 0x1D17A) ||
+           InRange(c, 0xE0000, 0xE0FFF);
+}
+
+inline int CharWidth(char32_t c, WidthRule rule = WidthRule::Unicode) {
     if(c < 0x300) return 1;
-
-    // 幅0: 結合文字、ゼロ幅文字、異体字セレクタ
-    if(InRange(c, 0x300, 0x36F) || InRange(c, 0x1AB0, 0x1AFF) || InRange(c, 0x1DC0, 0x1DFF) ||
-       InRange(c, 0x200B, 0x200F) || InRange(c, 0x202A, 0x202E) || InRange(c, 0x2060, 0x2064) ||
-       InRange(c, 0x20D0, 0x20FF) || InRange(c, 0x3099, 0x309A) || InRange(c, 0xFE00, 0xFE0F) ||
-       InRange(c, 0xFE20, 0xFE2F) || c == 0xFEFF || InRange(c, 0xE0100, 0xE01EF))
-        return 0;
-
-    // 幅2: East Asian Wide / Fullwidth と絵文字
-    if(InRange(c, 0x1100, 0x115F) ||
-       c == 0x231A || c == 0x231B || c == 0x2329 || c == 0x232A ||
-       InRange(c, 0x23E9, 0x23EC) || c == 0x23F0 || c == 0x23F3 ||
-       c == 0x25FD || c == 0x25FE || c == 0x2614 || c == 0x2615 ||
-       InRange(c, 0x2648, 0x2653) || c == 0x267F || c == 0x2693 || c == 0x26A1 ||
-       c == 0x26AA || c == 0x26AB || c == 0x26BD || c == 0x26BE || c == 0x26C4 || c == 0x26C5 ||
-       c == 0x26CE || c == 0x26D4 || c == 0x26EA || c == 0x26F2 || c == 0x26F3 || c == 0x26F5 ||
-       c == 0x26FA || c == 0x26FD || c == 0x2705 || c == 0x270A || c == 0x270B || c == 0x2728 ||
-       c == 0x274C || c == 0x274E || InRange(c, 0x2753, 0x2755) || c == 0x2757 ||
-       InRange(c, 0x2795, 0x2797) || c == 0x27B0 || c == 0x27BF || c == 0x2B1B || c == 0x2B1C ||
-       c == 0x2B50 || c == 0x2B55 ||
-       InRange(c, 0x2E80, 0x303E) || InRange(c, 0x3041, 0x33FF) || InRange(c, 0x3400, 0x4DBF) ||
-       InRange(c, 0x4E00, 0xA4CF) || InRange(c, 0xA960, 0xA97F) || InRange(c, 0xAC00, 0xD7A3) ||
-       InRange(c, 0xF900, 0xFAFF) || InRange(c, 0xFE10, 0xFE19) || InRange(c, 0xFE30, 0xFE6F) ||
-       InRange(c, 0xFF00, 0xFF60) || InRange(c, 0xFFE0, 0xFFE6) ||
-       InRange(c, 0x1B000, 0x1B2FF) || InRange(c, 0x1F300, 0x1F64F) || InRange(c, 0x1F680, 0x1F6FF) ||
-       InRange(c, 0x1F900, 0x1F9FF) || InRange(c, 0x1FA70, 0x1FAFF) ||
-       InRange(c, 0x20000, 0x3FFFD))
-        return 2;
+    if(rule == WidthRule::Unicode && InRanges(kZeroRanges, c)) return 0;
+    if(rule == WidthRule::ConPty && InRange(c, 0x1F1E6, 0x1F1FF)) return 2;
+    if(InRanges(kWideRanges, c)) return 2;
 
     // 曖昧幅(罫線・記号・ギリシャ・キリル文字など)
     if(kAmbiguousWide &&
@@ -56,7 +66,6 @@ inline int CharWidth(char32_t c) {
 
     return 1;
 }
-
 // ---------------------------------------------------------------------------
 // UTF-8 → コードポイントの増分デコーダ(バイトが途中で切れても次の入力へ持ち越す)
 // 不正なバイト列は U+FFFD にする。

@@ -575,6 +575,7 @@ void App::AdvanceVirtualClock(double seconds) {
 
 void App::StartPlayback(Cast cast) {
     cast_ = std::move(cast);
+    screen.SetWidthRule(CastWidthRule(cast_));
     playing_ = true;
     playPaused_ = false;
     playNext_ = 0;
@@ -697,6 +698,7 @@ static std::string CompositionRecord(const CompositionView& v) {
 
 void App::StartRecording(FILE* out, long long unixTime) {
     recorder.Start(out, screen.Columns(), screen.Rows(), unixTime, Recorder::Snapshot(screen));
+    recorder.Mark(screen.GetWidthRule() == WidthRule::ConPty ? "widths conpty" : "widths unicode");
     recordedView_ = 0;   // 最初の画面(Snapshot)はいまの画面。さかのぼって見ていたら、次のフレームで書く
     recorder.Mark("cell " + std::to_string(cell.width) + "x" + std::to_string(cell.height));
 }

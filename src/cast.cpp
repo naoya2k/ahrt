@@ -157,3 +157,14 @@ bool ParseCast(const std::string& text, Cast& out, std::string& error) {
     }
     return true;
 }
+
+WidthRule CastWidthRule(const Cast& cast) {
+    WidthRule rule = WidthRule::Unicode;
+    for(const CastEvent& e : cast.events) {
+        if(e.type != "ahrt") continue;
+        if(e.data == "widths conpty") return WidthRule::ConPty;
+        if(e.data == "widths unicode") return WidthRule::Unicode;
+        if(e.data.rfind("cell ", 0) == 0) rule = WidthRule::ConPty;
+    }
+    return rule;
+}

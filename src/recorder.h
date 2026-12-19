@@ -11,6 +11,7 @@
 //            "reset"                端末のリセット
 //            "view 12"              スクロールバッファをさかのぼって見る位置(行数。0 = いまの画面。ホイールなど)
 //            "cell 8x19"            セルの大きさが変わった(フォントの大きさを変えた)
+//            "widths conpty"        出力の文字の幅の数え方(unicode.h の WidthRule。"conpty" / "unicode")
 //            "ime-start" / "ime-end"
 //            "ime <caret> <target> <clause> <text>"   変換中の文字列(target / clause は文字ごとの 0 / 1)
 //            "commit <text>"        確定した文字列(シェルへ送り、送り返されるまで描き続ける)

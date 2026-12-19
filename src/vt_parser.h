@@ -65,7 +65,7 @@ public:
     }
 
 private:
-    enum class State { Ground, Escape, EscapeIntermediate, Csi, Osc, OscEscape };
+    enum class State { Ground, Escape, EscapeIntermediate, Csi, Osc, OscEscape, String, StringEscape };
 
     void FeedChar(char32_t ch) {
         if(state_ == State::Ground) {
@@ -87,6 +87,17 @@ private:
                 osc_.clear();
                 oscOverflow_ = false;
                 state_ = State::Osc;
+            } else if(ch == L'P' || ch == L'_' || ch == L'^' || ch == L'X') {
+                // DCS / APC / PM / SOS: 終わりの ST(ESC \)までが 1 つの命令。中身(sixel、kitty の画像、
+                // tmux の素通し、問い合わせの返事など)は使わないので読み捨てる(画面に文字として出さない)
+                state_ = State::String;
+            } else if(ch == L'D') {
+                screen_.Put(0x0A);          // IND: 列はそのまま1行下へ
+                state_ = State::Ground;
+            } else if(ch == L'E') {
+                screen_.Put(0x0D);          // NEL: 次の行の頭へ
+                screen_.Put(0x0A);
+                state_ = State::Ground;
             } else if(ch == L'M') {
                 screen_.ReverseIndex();
                 state_ = State::Ground;
@@ -124,6 +135,23 @@ private:
             }
             state_ = ch == 0x1b ? State::Escape : State::Ground;   // 途中で切れた: 捨てる
             if(state_ == State::Ground) screen_.Put(ch);            // 制御文字(改行など)は効かせる
+            return;
+        }
+
+        if(state_ == State::String || state_ == State::StringEscape) {
+            // ESC \ で終わる。ESC の後が \ でなければ、新しい命令の始まりとして読み直す(終わりが抜けた
+            // 文字列で、後ろの出力をずっと飲み込まないように)。CAN / SUB は文字列を打ち切る
+            if(state_ == State::StringEscape) {
+                state_ = State::Ground;
+                if(ch != L'\\') {
+                    state_ = State::Escape;
+                    FeedChar(ch);
+                }
+            } else if(ch == 0x1b) {
+                state_ = State::StringEscape;
+            } else if(ch == 0x18 || ch == 0x1a) {
+                state_ = State::Ground;
+            }
             return;
         }
 

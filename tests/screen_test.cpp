@@ -118,6 +118,59 @@ int main() {
     CHECK(CharWidth(0x3099) == 0);         // 結合濁点
     CHECK(CharWidth(0x20BB7) == 2);        // 𠮷
     CHECK(CharWidth(0x1F600) == 2);        // 😀
+    // 絵文字の領域は East Asian Width に従う(ConPTY・wcwidth と同じ)。文字の形が既定のものは半角
+    CHECK(CharWidth(0x1F525) == 2);        // 🔥
+    CHECK(CharWidth(0x1F389) == 2);        // 🎉
+    CHECK(CharWidth(0x1F56F) == 1);        // 🕯
+    CHECK(CharWidth(0x1F321) == 1);        // 🌡
+    CHECK(CharWidth(0x1F5A5) == 1);        // 🖥
+    CHECK(CharWidth(0x1F5A4) == 2);        // 🖤
+    CHECK(CharWidth(0x1F6E0) == 1);        // 🛠
+    CHECK(CharWidth(0x1F004) == 2);        // 🀄
+    CHECK(CharWidth(0x1F170) == 1);        // 🅰
+    CHECK(CharWidth(0x1F947) == 2);        // 🥇
+    CHECK(CharWidth(0x1FAE0) == 2);        // 🫠
+    CHECK(CharWidth(0x3248) == 1);         // ㉈(曖昧幅)
+    CHECK(CharWidth(0x200D) == 0);         // ZWJ
+    CHECK(CharWidth(0x1160) == 0);         // ハングルの字母の中声
+    CHECK(CharWidth(0x00AD) == 1);         // ソフトハイフン
+    CHECK(CharWidth(0x1F1EF) == 1);        // 国旗を作る文字(Unicode では N)
+    // ConPTY の規則: 幅 0 の文字が無く、国旗を作る文字は 2。ほかは Unicode と同じ
+    CHECK(CharWidth(0x301, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(0x200D, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(0xFE0F, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(0x3099, WidthRule::ConPty) == 2);    // 結合濁点(East Asian Width は W)
+    CHECK(CharWidth(0x1F1EF, WidthRule::ConPty) == 2);
+    CHECK(CharWidth(0x1F56F, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(U'あ', WidthRule::ConPty) == 2);
+    CHECK(IsDefaultIgnorable(0x200D) && IsDefaultIgnorable(0xFE0F) && IsDefaultIgnorable(0xE0020));
+    CHECK(!IsDefaultIgnorable(0x301) && !IsDefaultIgnorable(U'a') && !IsDefaultIgnorable(0x1F1EF));
+
+    Test("文字の幅の規則: 画面と記録");
+    {
+        // ConPTY は e + ◌́ を 2 桁に置いて、そのまま送ってくる。続く文字を ConPTY と同じ桁に置く
+        Term c;
+        c.screen.SetWidthRule(WidthRule::ConPty);
+        c.Feed("Ae\xcc\x81" "B\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5" "C");
+        CHECK(c.At(3).ch == U'B' && c.At(8).ch == U'C');
+        c.screen.Reset();   // リセットでは変えない
+        CHECK(c.screen.GetWidthRule() == WidthRule::ConPty);
+        // Unicode の規則: 結合文字は前の文字に重なる(いまは読み捨て)、国旗の文字は 1 桁
+        Term u;
+        u.Feed("Ae\xcc\x81" "B\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5" "C");
+        CHECK(u.At(2).ch == U'B' && u.At(5).ch == U'C');
+        // 記録の規則: 書いてあればそれ、AHRT の古い記録("cell" だけ)は ConPty、ほかは Unicode
+        auto rule = [](const char* text) {
+            Cast cast;
+            std::string error;
+            ParseCast(text, cast, error);
+            return CastWidthRule(cast);
+        };
+        const char* head = "{\"version\": 2, \"width\": 80, \"height\": 24}\n";
+        CHECK(rule((std::string(head) + "[0.1, \"ahrt\", \"cell 8x19\"]\n").c_str()) == WidthRule::ConPty);
+        CHECK(rule((std::string(head) + "[0.1, \"ahrt\", \"widths unicode\"]\n[0.1, \"ahrt\", \"cell 8x19\"]\n").c_str()) == WidthRule::Unicode);
+        CHECK(rule((std::string(head) + "[0.1, \"o\", \"hi\"]\n").c_str()) == WidthRule::Unicode);
+    }
 
     Test("Utf8Decoder: 分割入力と不正入力");
     {
@@ -2659,6 +2712,24 @@ int main() {
         app.AdvancePlayback(1.0);
         CHECK(clip.empty() && app.screen.CellAt(0, 0).ch == U'x' && app.PlaybackEnded());
     }
+    Test("DCS / APC / PM / SOS の文字列は読み捨てる。ESC D / ESC E");
+    {
+        Term t;
+        auto row = [&](int y, int n) { std::u32string s; for(int x = 0; x < n; ++x) s += t.At(x, y).ch; return s; };
+        // sixel(DCS)、kitty の画像(APC)、PM、SOS: 中身を画面に出さない
+        t.Feed("a\x1bPq#0;2;0;0;0#0~~@@\x1b\\b\x1b_Gf=24,s=1;AAAA\x1b\\c\x1b^pm\x1b\\d\x1bXsos\x1b\\e");
+        CHECK(row(0, 6) == U"abcde ");
+        // 終わりの抜けた文字列は、次の ESC の命令で打ち切る(後ろの出力を飲み込まない)
+        t.Feed("\r\n\x1bPbroken\x1b[1mf");
+        CHECK(row(1, 2) == U"f " && t.At(0, 1).bold);
+        // CAN で打ち切る
+        t.Feed("\r\n\x1bPxyz\x18g");
+        CHECK(row(2, 2) == U"g ");
+        // ESC D は列をそのまま1行下へ、ESC E は次の行の頭へ
+        t.Feed("\x1b[5;3Hh\x1b" "Di\x1b" "Ej");
+        CHECK(t.At(2, 4).ch == U'h' && t.At(3, 5).ch == U'i' && t.At(0, 6).ch == U'j');
+    }
+
     Test("ESC の中間の文字(ESC ( B など)と、DEC の罫線の文字集合");
     {
         Term t;

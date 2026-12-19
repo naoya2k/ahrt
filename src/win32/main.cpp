@@ -757,6 +757,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         app.display = &g.renderer;
         app.pty = g.playPath.empty() ? &g.conpty : nullptr;   // 再生ではシェルをつながない
+        if(app.pty) app.screen.SetWidthRule(app.pty->Widths());   // 再生では、記録から決める(App::StartPlayback)
         app.invalidate = [hwnd] { InvalidateRect(hwnd, nullptr, FALSE); };
         app.slowKeyHeld = SlowKeyDown;
         app.anyKeyHeld = AnyKeyDown;
