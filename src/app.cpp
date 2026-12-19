@@ -270,9 +270,13 @@ bool App::KeyDown(Key key, KeyModifiers mods) {
     // 特殊キーをシェルへ送る(修飾キーつきも xterm と同じ形で。keys.h)
     std::string bytes = SpecialKeySequence(key, mods, screen.AppCursorKeys());
     if(bytes.empty()) return false;
-    if(mods.Code() == 1) {   // ページ送りの手がかり
+    if(mods.Code() == 1) {   // ページ送り・矢印キーの手がかり
         if(key == Key::PageUp) visual.HintPage(-1);
         else if(key == Key::PageDown) visual.HintPage(+1);
+        else if(key == Key::Up) visual.HintArrow(0, -1);
+        else if(key == Key::Down) visual.HintArrow(0, +1);
+        else if(key == Key::Left) visual.HintArrow(-1, 0);
+        else if(key == Key::Right) visual.HintArrow(+1, 0);
     }
     WriteToShell(bytes);
     ClearSelection();   // 入力したら選択は解除する

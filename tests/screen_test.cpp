@@ -1048,9 +1048,10 @@ int main() {
         for(int x = 0; x <= 7; ++x) CHECK(!newNow(x, 0) && moving(x, 0));
 
         // 大量の書き直し(3行以上)では、同じ文字があっても移動にしない(横へ飛び交わない)
-        // (新しく書かれる文字が30文字を超えるように、長い行を4行にする。1行に約12文字が新しくなる)
+        // (新しく書かれる文字が30文字を超えるように、長い行を4行にする。1行に約12文字が新しくなる)。
+        // 行ごと同じだけずれた書き直しは横スクロールになるので、どのずれでもそろわない並びにする
         const std::string before = "00 ff 00 ff 00 ff 00 ff 00 ff 00 ff";
-        const std::string after  = "f00 ff 00 ff 00 ff 00 ff 00 ff 00 f";
+        const std::string after  = "0f f0 0f f0 0f f0 0f f0 0f f0 0f f0";
         t.Feed("\x1b[2;1H" + before + "\r\n" + before + "\r\n" + before + "\r\n" + before);
         settle();
         t.Feed("\x1b[2;1H" + after + "\r\n" + after + "\r\n" + after + "\r\n" + after);
@@ -1590,6 +1591,61 @@ int main() {
             board(4);
             for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
             board(6);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 0);
+        }
+    }
+    Test("スクロールの推定: くり返しの多い表、すかすかの行、一部だけ動く画面");
+    {
+        // 4種類の行が不規則にくり返す表(Csvi の取引履歴など)を、1行ずらして書き直す: 縦のスクロール
+        {
+            Term d;
+            VisualTerminal w;
+            const int kinds[] = {1, 2, 3, 2, 0, 1, 2, 2, 1, 3, 2, 1, 2, 2, 1, 0, 2, 3, 1, 2};
+            auto row = [&](int n) { return "stock " + std::to_string(7000 + kinds[n % 20] * 111) + "   \"   \"   \""; };
+            auto draw = [&](int first) {
+                for(int r = 0; r < 16; ++r) d.Feed("\x1b[" + std::to_string(r + 2) + ";1H" + row(first + r) + "\x1b[K");
+            };
+            d.Feed("\x1b[1;1Hheader line");
+            draw(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            draw(1);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
+        }
+        // 空白の多い行(" と数字だけ)の表を、列の幅だけ横にずらして書き直す: 横のスクロール
+        {
+            Term d;
+            VisualTerminal w;
+            auto table = [&](int firstCol) {
+                for(int r = 0; r < 12; ++r) {
+                    std::string line;
+                    for(int k = 0; k < 6; ++k) {
+                        int col = firstCol + k;
+                        std::string cell = col < 4 ? "\"" : std::to_string(100 * col + r);
+                        line += cell + std::string(12 - cell.size(), ' ');
+                    }
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + line + "\x1b[K");
+                }
+            };
+            table(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            table(1);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 12);
+        }
+        // 動かない景色の中で、小さな絵が3行ぶん1桁動く(ASCII アートのアニメーション): 横スクロールではない
+        {
+            Term d;
+            VisualTerminal w;
+            for(int r = 0; r < 12; ++r) d.Feed("\x1b[" + std::to_string(r + 1) + ";1H~~~ water ~~~ line " + std::to_string(r) + " ~~~");
+            auto fish = [&](int x) {
+                for(int r = 0; r < 3; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 14) + ";1H\x1b[2K\x1b[" + std::to_string(r + 14) + ";" + std::to_string(x + 1) + "H><((('>");
+            };
+            fish(10);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            fish(11);
             w.Tick(d.screen, 4);
             CHECK(w.stats.hScroll == 0);
         }

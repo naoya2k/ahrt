@@ -345,6 +345,13 @@ public:
         pageHint_ = direction;
         pageHintAge_ = 0;
     }
+    // 矢印キーを送った(→ は dx = +1、↓ は dy = +1)。書き直しからスクロールを推定するとき、
+    // 同じくらいもっともらしいずれが2つあれば、この向きのほうを選ぶ(0.5秒だけ有効)
+    void HintArrow(int dx, int dy) {
+        arrowHintX_ = dx;
+        arrowHintY_ = dy;
+        arrowHintAge_ = 0;
+    }
 
     // 描くパーティクルを並べる
     void CollectParticles(std::vector<ParticleDraw>& out) const;
@@ -431,7 +438,7 @@ public:
         int inferChangedRows = 0;      // 推定に使った、変わった行の数
         int inferBest = 0, inferVotes = 0;   // いちばん多かったずれと、その票数
         int inferTop = -1, inferBottom = -1; // 推定した範囲(行)
-        int hScroll = 0;               // 推定した横スクロール(桁。マイナスは中身が左へ)
+        int hScroll = 0;               // 推定した横スクロール(桁。プラスは中身が左へ)
         int hScrollRows = 0;           // 横に滑らせた行の数
         AnimKind appear = AnimKind::Count;
     } stats;
@@ -460,6 +467,8 @@ private:
     uint32_t nextBurst_ = 1;           // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
+    int arrowHintX_ = 0, arrowHintY_ = 0;   // 直前に送った矢印キーの向き
+    float arrowHintAge_ = 0;
     int pageHint_ = 0;                  // 直前に送ったページ送りのキーの向き(0 = 無し)
     float pageHintAge_ = 0;             // その手がかりを受け取ってからの時間(tick)
     int lastPageRows_ = 0;              // 前回のページ送りで何行ずれたか(同点のときの目安)
