@@ -1325,6 +1325,44 @@ int main() {
         CHECK(!animating);                       // カーソルの明滅も止まれば、アニメーションが止まる
     }
 
+    Test("スクロール: 画面全体をスクロールしてから範囲の外を書き直した(ConPTY)ときは、動いた範囲だけを滑らせる");
+    {
+        // vim で窓を上下に分け、上の窓だけをスクロールしたとき、ConPTY は画面全体を1行スクロールしてから、
+        // 下の窓を元どおりに書き直して送ってくる。下の窓は動いていないので、滑らせない
+        // (同じ文字の上に運ばれて ID が残った文字も、その場に置く)
+        const int split = kRows / 2;
+        auto top = [](int i) { return "top line " + std::to_string(i); };
+        auto bottom = [](int i) { return "bottom window " + std::to_string(i % 3); };
+        Term t;
+        VisualTerminal v;
+        for(int y = 0; y < kRows; ++y) t.Feed((y ? "\r\n" : "") + (y < split ? top(y) : bottom(y)));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        t.Feed("\x1b[" + std::to_string(kRows) + ";1H\r\n");   // 画面全体を1行スクロール
+        t.Feed("\x1b[" + std::to_string(split) + ";1H\x1b[K" + top(split));   // 上の窓の空いた行
+        for(int y = split; y < kRows; ++y)                     // 下の窓を元どおりに
+            t.Feed("\x1b[" + std::to_string(y + 1) + ";1H\x1b[K" + bottom(y));
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.scrollNarrowed == 1);
+        const VisualGlyph* up = v.Find(t.At(0, 0).id);             // 上の窓の文字は滑る
+        CHECK(up && up->Anim(AnimKind::Move).active);
+        int sliding = 0;
+        for(int y = split; y < kRows; ++y)
+            for(int x = 0; x < kColumns; ++x) {
+                const VisualGlyph* g = t.At(x, y).id ? v.Find(t.At(x, y).id) : nullptr;
+                if(g && g->Anim(AnimKind::Move).active) ++sliding;
+            }
+        CHECK(sliding == 0);
+
+        // 本当に画面全体がスクロールしたとき(下に新しい行が出ただけ)は、絞らない
+        Term u;
+        VisualTerminal w;
+        for(int y = 0; y < kRows; ++y) u.Feed((y ? "\r\n" : "") + top(y));
+        for(int i = 0; i < 1000; ++i) w.Tick(u.screen, 4);
+        u.Feed("\r\n" + top(kRows));
+        w.Tick(u.screen, 4);
+        CHECK(w.stats.scrollNarrowed == 0 && w.stats.scrollDelta == -1);
+    }
+
     Test("スクロール: 押し出された行は範囲の外へ流れ去り、空いた所の行は外から滑り込む");
     {
         Term t;

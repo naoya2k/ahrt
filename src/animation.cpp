@@ -381,6 +381,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // それより古いものは「前からあって、また見えた」文字(代替画面からの復帰など)
     std::vector<GlyphId> written;       // 新しく書かれた文字(種別は全部を数えてから決める)
     std::vector<GlyphId> revealed;      // 前からあって、また見えた文字(スクロールバッファから戻った行など)
+    std::vector<GlyphId> movedNow;      // この更新で別のセルへ移った文字(スクロールの範囲を絞ったとき、範囲の外の分を止める)
     int writtenRows = 0, lastRow = -1;
     for(int y = 0; y < screen.Rows(); ++y) {
         for(int x = 0; x < screen.Columns(); ++x) {
@@ -415,6 +416,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 g.exiting = false;   // 範囲の外へ流れ去る途中で、また見えた(スクロールバッファを行き来したとき)
                 StartAnim(g, AnimKind::Move, config, fromX, fromY);
                 ++stats.moved;
+                movedNow.push_back(cell.id);
             }
             VisualGlyph& g = it->second;
             g.ch = cell.ch;
@@ -533,6 +535,56 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             }
         }
     };
+    // 端末のスクロールの範囲を、実際に動いた行に絞る。ConPTY は、アプリがスクロールの範囲(DECSTBM)の中だけを
+    // スクロールしても、画面全体をスクロールしてから、範囲の外の行を元どおりに書き直して送ってくることがある
+    // (vim で窓を上下に分けて、上の窓だけをスクロールしたとき)。そのまま画面全体のスクロールとして扱うと、
+    // 動いていない下の窓まで滑って見える。
+    //   行ごとに、前回の更新と比べて「スクロールのずれで一致する(動いた)」「同じ行と一致する(動いていない)」を見る
+    //   (文字と幅だけで比べる。空の行と、どちらとも一致する行は数えない)。動いた行の上端と下端から、本当の範囲を
+    //   出す(空いた側の |Δ| 行も含める)。範囲の外に動いていない行が1行以上あり、動いた行が無いときだけ絞る
+    //   (範囲の外の書き直された行は、その場で書き換わる)
+    if(screen.ViewOffset() == 0 && prevRowText_.size() == rowText.size()) {
+        int rows = screen.Rows();
+        for(ScrollRegion& r : scrollRegions) {
+            int d = r.delta;
+            if(r.inferred || d == 0) continue;
+            auto moved = [&](int y) {
+                int from = y - d;
+                return from >= r.top && from <= r.bottom && !rowBlank[y] && !prevRowBlank_[from] &&
+                       prevRowText_[from] == rowText[y] && prevRowText_[y] != rowText[y];
+            };
+            auto pinned = [&](int y) {
+                int from = y - d;
+                bool fromSame = from >= r.top && from <= r.bottom && prevRowText_[from] == rowText[y];
+                return !rowBlank[y] && !prevRowBlank_[y] && prevRowText_[y] == rowText[y] && !fromSame;
+            };
+            int firstMoved = -1, lastMoved = -1;
+            for(int y = r.top; y <= std::min(r.bottom, rows - 1); ++y)
+                if(moved(y)) { if(firstMoved < 0) firstMoved = y; lastMoved = y; }
+            if(firstMoved < 0) continue;
+            int k = std::abs(d);
+            int top = d < 0 ? firstMoved : std::max(r.top, firstMoved - k);
+            int bottom = d < 0 ? std::min(r.bottom, lastMoved + k) : lastMoved;
+            if(top == r.top && bottom == r.bottom) continue;
+            if(bottom - top + 1 <= k) continue;
+            int pinnedOutside = 0;
+            for(int y = r.top; y <= std::min(r.bottom, rows - 1); ++y)
+                if((y < top || y > bottom) && pinned(y)) ++pinnedOutside;
+            if(pinnedOutside == 0) continue;
+            // 範囲の外になった行で、スクロールに運ばれて同じ文字の上に来たので残った文字(ID が続いた文字)は、
+            // 動いていないのと同じなので、滑らせずにその場に置く(下の窓の所々の文字だけが1行滑って見えた)
+            for(GlyphId id : movedNow) {
+                VisualGlyph& g = glyphs_[id];
+                int row = (int)std::lround(g.y / cell_.height);
+                if(row < r.top || row > r.bottom || (row >= top && row <= bottom)) continue;
+                g.Anim(AnimKind::Move) = AnimState{};
+                --stats.moved;
+            }
+            r.top = top;
+            r.bottom = bottom;
+            ++stats.scrollNarrowed;
+        }
+    }
     if(config.inferScroll && scrollRegions.empty() && prevRowHash_.size() == rowHash.size()) {
         int rows = screen.Rows();
         auto changed = [&](int y) { return rowHash[y] != prevRowHash_[y]; };

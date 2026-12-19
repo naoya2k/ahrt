@@ -433,6 +433,7 @@ public:
         int scrolledOut = 0;    // スクロールで範囲の外へ流れ去り始めた文字の数
         int scrolledIn = 0;     // スクロールで範囲の外から滑り込み始めた文字の数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
+        int scrollNarrowed = 0;        // 端末のスクロールの範囲を、実際に動いた行に絞った数(ConPTY が画面全体をスクロールしたとき)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
         bool inferFromHint = false;    // 推定に、ページ送りのキーの手がかりを使ったか
         int inferChangedRows = 0;      // 推定に使った、変わった行の数
