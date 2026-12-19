@@ -1526,6 +1526,21 @@ int main() {
             CHECK(mode && !mode->Anim(AnimKind::Move).active);
         }
 
+        // 縞模様(Csvi): 背景色は画面の行に付いたまま、文字だけが1行ずれる書き直しも、スクロールとみなす
+        {
+            Term d;
+            VisualTerminal w;
+            auto rows = [&](int first) {   // 偶数行は暗い背景。中身は first 番目から
+                for(int r = 0; r < 20; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + (r % 2 ? "\x1b[48;5;235m" : "\x1b[m") +
+                           text(first + r) + "\x1b[K\x1b[m");
+            };
+            rows(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            rows(1);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
+        }
         // 中身がまったく別のものに変わったとき(重なる行が無い)は、スクロールとみなさない
         t.Feed("\x1b[2J");
         for(int r = 0; r < 20; ++r) t.Feed("\x1b[" + std::to_string(r + 1) + ";1Hcompletely different " + std::to_string(r));
@@ -1533,6 +1548,52 @@ int main() {
         CHECK(!v.stats.inferredScroll);
     }
 
+    Test("横スクロールの推定: 行を全部書き直して列がずれたら(Csvi の列の移動)、行ごと横に滑らせる");
+    {
+        auto cell = [](int n) { std::string s = "c" + std::to_string(1000 + n); return s + std::string(10 - s.size(), ' '); };
+        auto table = [&](Term& d, int firstCol, bool stripe) {   // 20 行 × 8 列。各セルは 10 桁
+            for(int r = 0; r < 20; ++r) {
+                std::string line;
+                for(int k = 0; k < 8; ++k) line += cell((firstCol + k) * 100 + r);   // 縦にずらしても一致しない中身
+                d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + (stripe && r % 2 ? "\x1b[48;5;235m" : "\x1b[m") + line + "\x1b[K\x1b[m");
+            }
+        };
+        {
+            Term d;
+            VisualTerminal w;
+            table(d, 0, true);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            table(d, 1, true);   // 1 列ぶん右へ: 中身は 10 桁左へ
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 10 && w.stats.hScrollRows == 20 && !w.stats.inferredScroll);
+            const VisualGlyph* g = w.Find(d.At(0, 5).id);   // 前は 11 桁目にあった文字: 右から滑ってくる
+            CHECK(g && g->Anim(AnimKind::Move).active && g->Anim(AnimKind::Move).fromX == 10 * kCellWidth);
+            CHECK(w.stats.vanishFireworks == 0);
+        }
+        {   // 設定で切れる
+            Term d;
+            VisualTerminal w;
+            w.config.inferHScroll = false;
+            table(d, 0, false);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            table(d, 1, false);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 0);
+        }
+        {   // 一部だけが横に動いた(テトリスのブロック): 壁などはずらさずに合うので、横スクロールとみなさない
+            Term d;
+            VisualTerminal w;
+            auto board = [&](int pos) {
+                for(int r = 0; r < 10; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H|" + std::string(pos, '.') + "[]" + std::string(20 - pos, '.') + "|  score line " + std::to_string(r));
+            };
+            board(4);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            board(6);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 0);
+        }
+    }
     Test("代替画面 1049: 保存・切り替え・消去・復元");
     {
         Term t;

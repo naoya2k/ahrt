@@ -32,6 +32,7 @@ enum : int {
     kIdClipboardWrite = 319,
     kIdTitleFormat = 320,
     kIdTitleFormatEmpty = 321,
+    kIdHScroll = 322,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -177,6 +178,7 @@ void SyncControls() {
     EnableWindow(GetDlgItem(g_dialog.hwnd, kIdFirstTrack + kSlowSpeedRow), slowOn);
     CheckDlgButton(g_dialog.hwnd, kIdAnyKeySlow, g_dialog.settings->anyKeySlow ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdHScroll, g_dialog.settings->horizontalScroll ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdModifyOtherKeys, g_dialog.settings->modifyOtherKeys ? BST_CHECKED : BST_UNCHECKED);
@@ -394,6 +396,10 @@ int CreateControls() {
                         L"Slow motion for 1/15 s after Enter (1/10 speed)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdEnterSlow);
     y += 28;
+    Child(L"BUTTON", Tr(L"横スクロールも滑らせる(書き直しから推定。Csvi など)",
+                        L"Slide horizontal scrolling too (guessed from redraws, e.g. Csvi)"), WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin, y + 2, checkW, 24, kIdHScroll);
+    y += 28;
     endGroup(Tr(L"アニメーション", L"Animation"));
     g_dialog.collecting = nullptr;
     y = std::max(y, pane1End) + 6;
@@ -587,6 +593,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         case kIdAnyKeySlow:
         case kIdEnterSlow:
+        case kIdHScroll:
         case kIdLinearLight:
         case kIdModifyOtherKeys:
         case kIdClipboardWrite:
@@ -594,6 +601,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                 bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
                 else if(LOWORD(wParam) == kIdEnterSlow) g_dialog.settings->enterSlow = on;
+                else if(LOWORD(wParam) == kIdHScroll) g_dialog.settings->horizontalScroll = on;
                 else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
                 else if(LOWORD(wParam) == kIdClipboardWrite) g_dialog.settings->clipboardWrite = on;
                 else g_dialog.settings->linearLight = on;

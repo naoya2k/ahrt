@@ -495,6 +495,7 @@ void App::ApplySettings() {
     c.cursorSettleTicks = tune.cursorSettle;
     c.cursorHideGraceTicks = tune.cursorHideGrace;
     visual.config.appearStrength = settings.appearStrength / 100.0f;
+    visual.config.inferHScroll = settings.horizontalScroll;
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;

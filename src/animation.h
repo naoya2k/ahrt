@@ -111,6 +111,9 @@ struct AnimationConfig {
     // 書き直しからスクロールを推定する(行ごとの中身のハッシュで、何行ずれたかを投票する)。
     // emacs のページ送りのように、ConPTY がスクロールを書き直しで送ってくるとき用
     bool  inferScroll = true;       // 新しく書かれた文字がこの行数以下のときだけ(行の編集)。大量の出力では行わない
+    // 書き直しから横スクロールを推定する(Csvi の列の移動など)。3行以上が書き直され、その過半数の行で、
+    // 新しい文字の過半数が同じだけ横にずれた古い文字と一致したら、それらの行を丸ごと横に滑らせる
+    bool  inferHScroll = true;
     float follow = 0.4f;            // 4tick(60fpsの1フレーム)あたりの追従率。大きいほど速い
 
     // カーソルの滑らかな移動
@@ -428,6 +431,8 @@ public:
         int inferChangedRows = 0;      // 推定に使った、変わった行の数
         int inferBest = 0, inferVotes = 0;   // いちばん多かったずれと、その票数
         int inferTop = -1, inferBottom = -1; // 推定した範囲(行)
+        int hScroll = 0;               // 推定した横スクロール(桁。マイナスは中身が左へ)
+        int hScrollRows = 0;           // 横に滑らせた行の数
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -459,6 +464,9 @@ private:
     float pageHintAge_ = 0;             // その手がかりを受け取ってからの時間(tick)
     int lastPageRows_ = 0;              // 前回のページ送りで何行ずれたか(同点のときの目安)
     std::vector<uint64_t> prevRowHash_; // 前回の Tick の、行ごとの中身のハッシュ(スクロールの推定用)
+    std::vector<uint64_t> prevRowText_; // 同じ、文字と幅だけのハッシュ
+    std::vector<uint64_t> prevCells_;   // 前回の Tick の、セルごとの文字と幅(横スクロールの推定用)
+    int prevCellCols_ = 0;
     std::vector<uint8_t> prevRowBlank_;
     uint64_t seenScrolls_ = 0;          // 前回の Tick までに読んだスクロールの記録の数
     std::vector<ScrollEvent> scrollBuffer_;

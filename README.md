@@ -63,6 +63,8 @@ character count). Bulk output just fades in quietly, so `ls` and `cat` stay calm
 Inserted text pushes the rest of the line aside; deleted text pulls it back.
 Lines scroll in and out of their region instead of blinking into place, and scrollback (mouse wheel or
 Shift+PageUp/PageDown) slides the whole screen.
+Apps that scroll by redrawing every row (emacs paging, the Csvi CSV editor) slide too, vertically and,
+when most rows shift by the same number of columns, sideways. Sideways sliding can be turned off in Settings.
 
 <p align="center"><img src="doc/images/edit.gif" alt="Inserting text in the middle of a line, the rest of the line slides right" width="640"></p>
 

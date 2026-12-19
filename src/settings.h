@@ -22,6 +22,8 @@ struct AppSettings {
     SlowKey slowKey = SlowKey::RightCtrl;
     bool anyKeySlow = false;      // どのキーでも、押している間は kAnyKeySpeed の速さにする
     bool enterSlow = false;       // Enter を押した直後の kEnterSlowSeconds 秒は kEnterSlowSpeed の速さにする
+    // 書き直しから横スクロールを推定して滑らせる(Csvi の列の移動など。AnimationConfig::inferHScroll)
+    bool horizontalScroll = true;
     // Ctrl+記号・Ctrl+数字・Ctrl+Alt+記号のように、従来の送り方では表せないキーを、xterm の modifyOtherKeys の形
     // (ESC [ 27 ; 修飾 ; 文字コード ~)で送る。emacs の C-M-% や C-; などのため。アプリが頼んだか(CSI > 4 ; 1 m)は
     // ConPTY が握りつぶして分からないので、設定で決める。bash などでは、この形がそのまま文字として入ってしまう
