@@ -127,7 +127,9 @@ static bool AnimateReveal(float t, const AnimState&, const AnimationConfig& c,
 
 // 合字の形が変わった: 合字の全体が支点(つながったときは継ぎ目、切れたときは真ん中)を中心にふくらんで戻り
 // (支点は描画側が GlyphDraw::pivot で使う)、
-// 虹色に光って元の色へ戻る。虹色は合字の左から右へ流れる(セルごとに、真ん中からの距離 fromX で色相をずらす)
+// 虹色に光って元の色へ戻る。虹色は合字の全体で同じ色(hueSpread が 0 でなければ、真ん中からの距離 fromX で色相をずらす)。
+// つながるときは、その前に、つながる前の形のまま離して待ち、一気に寄せる(LigatureConfig)。
+// ふくらみと光は、くっついた瞬間から数える
 static bool AnimateLigature(float t, const AnimState& s, const AnimationConfig& c,
                             const GlyphLook& base, GlyphLook& out) {
     const LigatureConfig& p = c.ligature;
@@ -137,20 +139,37 @@ static bool AnimateLigature(float t, const AnimState& s, const AnimationConfig& 
     const float glowIntensity = s.split ? p.split.glowIntensity : p.glowIntensity;
     const float rainbow = s.split ? p.split.rainbow : p.rainbow;
     out = base;
-    if(t >= p.popTicks && t >= glowTicks) return false;
-    if(t < p.popTicks && p.popTicks > 0) {
-        out.scale *= 1.0f + popScale * std::sin(3.14159265f * t / p.popTicks);
-        // つながるとき: ふくらむ前半は文字どうしを離しておき(最初の 2 割で離れて、ふくらみ切るまでそのまま)、
-        // 縮む後半で寄せる。寄せ方はだんだん速く(1 - u²)、ぶつかるように合体する。隙間も拡大に合わせて大きく見せる
-        if(!s.split && p.separate > 0.0f) {
-            const float u = t / p.popTicks;
-            float apart;
-            if(u < 0.2f) { const float k = u / 0.2f; apart = k * k * (3.0f - 2.0f * k); }
-            else if(u < 0.5f) apart = 1.0f;
-            else { const float k = (u - 0.5f) / 0.5f; apart = 1.0f - k * k; }
-            out.offsetX += s.spread * p.separate * apart * out.scale;
+    if(!s.split) {
+        const float merge = p.MergeTicks();
+        if(t < merge) {
+            // くっつく前: 隙間は最初の 1/4(最長 3 フレーム)で開き、待つ間は開いたまま、寄せるときはだんだん速く
+            // (1 - k²)、ぶつかるようにくっつく
+            const float hold = std::max(0.0f, p.holdTicks);
+            const float open = std::min(12.0f, hold * 0.25f);
+            float apart = 1.0f;
+            float grow = p.holdScale;   // 打った瞬間から、つながる2つを少し大きく見せる
+            if(t < open) { const float k = t / open; apart = k * k * (3.0f - 2.0f * k); }
+            else if(t >= hold) {
+                // 寄せながらさらにふくらみ、くっついた瞬間にいちばん大きくなる
+                const float k = (t - hold) / std::max(1e-3f, p.snapTicks);
+                apart = 1.0f - k * k;
+                grow = p.holdScale + (popScale - p.holdScale) * k * k;
+            }
+            out.scale *= 1.0f + grow;
+            out.offsetX += s.spread * p.separate * std::max(0.0f, apart) * out.scale;
+            return true;
         }
+        t -= merge;
+    } else if(p.split.separate > 0.0f && t < p.split.settleTicks) {
+        // 切れたとき: 切れた瞬間に隙間が開き、だんだん遅く(二乗で)もとの位置へ戻る
+        const float k = 1.0f - t / p.split.settleTicks;
+        out.offsetX += s.spread * p.split.separate * k * k;
     }
+    const bool settling = s.split && p.split.separate > 0.0f && t < p.split.settleTicks;
+    if(t >= p.popTicks && t >= glowTicks && !settling) return false;
+    // ふくらみ: くっついた(切れた)瞬間がいちばん大きく、そこからなめらかに縮んで戻る
+    if(t < p.popTicks && p.popTicks > 0)
+        out.scale *= 1.0f + popScale * 0.5f * (1.0f + std::cos(3.14159265f * t / p.popTicks));
     if(t < glowTicks && glowTicks > 0) {
         float k = 1.0f - t / glowTicks;
         out.color = Lerp(out.color, Rainbow(t * p.hueSpeed + s.fromX * p.hueSpread, 1.0f), k * rainbow);
@@ -1483,7 +1502,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     auto fire = [&](VisualGlyph& g) {
         const AnimState& s = g.Anim(g.born);
         if(s.active && s.t < 0.0f) g.fireAtStart = true;   // 効果が始まるときに出す
-        else SpawnFirework(g.ch, g.cells, g.x, g.y);
+        else g.bornBurst = SpawnFirework(g.ch, g.cells, g.x, g.y);
     };
     for(auto& kv : glyphs_) {
         VisualGlyph& g = kv.second;
@@ -1514,7 +1533,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         if(bulkEmoji[i] != left && bulkEmoji[i] != right) fire(*bulkEmoji[i]);
 
     // 合字の形を決め直す(文字の状態の入れ替えが済んだ後に見る)
-    UpdateForms(screen);
+    UpdateForms(screen, appear != AnimKind::Bulk);
 
     // 待っていた合字の火花のうち、時刻が来たものを出す(文字が合体した瞬間)
     for(size_t i = 0; i < pendingSparks_.size();) {
@@ -2071,7 +2090,10 @@ void VisualTerminal::ResetForms() {
     }
 }
 
-void VisualTerminal::UpdateForms(const TerminalScreen& screen) {
+// animate: 形の変化を合字の出来事として光らせるか。2行以上の書き直し(bulk。emacs のページ送りなど)では光らせない。
+// ConPTY は行の書き直しで、前と同じ文字をその場に残すので、残った文字の隣が変わって形が変わる。
+// それは打っている途中の合字ではない(画面が入れ替わっただけ)
+void VisualTerminal::UpdateForms(const TerminalScreen& screen, bool animate) {
     seamsX.clear();
     if(!shapeRun) return;
     // 合字の効果(ふくらみ・光・火花)が1つも無いなら、合字の形を描くだけでよい。
@@ -2196,7 +2218,7 @@ void VisualTerminal::UpdateForms(const TerminalScreen& screen) {
             const float w = (float)cell_.width;
             struct Group { int a, b; float left, right; };   // 光らせる合字(並びの中の範囲と、左端・右端の px)
             std::vector<Group> groups;
-            for(int i = 0; effects && i < n; ++i) {
+            for(int i = 0; effects && animate && i < n; ++i) {
                 if(!changed[i]) continue;
                 int a = i, b = i;
                 while(a > 0 && joined(a - 1)) --a;
@@ -2279,14 +2301,46 @@ void VisualTerminal::UpdateForms(const TerminalScreen& screen) {
                             if(!sm.split && sm.x >= gr.left - w * 0.5f && sm.x <= gr.right + w * 0.5f) { sum += sm.x; ++count; }
                         if(count > 0) center = sum / count;
                     }
+                    // 離す向きの基準: つながったときは支点(継ぎ目)。切れたときは、切れた継ぎ目(「- >」と空白で
+                    // 分けると、「-」と「>」は別々の範囲になるので、範囲の真ん中ではなく継ぎ目から離す)
+                    float spreadCenter = center;
+                    if(isSplit) {
+                        float sum = 0.0f;
+                        int count = 0;
+                        for(const Seam& sm : seams)
+                            if(sm.split && sm.x >= gr.left - w * 0.5f && sm.x <= gr.right + w * 0.5f) { sum += sm.x; ++count; }
+                        if(count > 0) spreadCenter = sum / count;
+                    }
+                    const float merge = config.ligature.MergeTicks();
                     for(int j = gr.a; j <= gr.b; ++j) {
                         VisualGlyph& g = glyphs_[ids[j]];
+                        // くっつく前に描く形: いま見えている形。前のつながる途中(まだくっついていない)なら、
+                        // そのとき描いていた形。初めて見る文字は、その文字だけのときの形
+                        const AnimState& prev = g.Anim(AnimKind::Ligature);
+                        const uint16_t shown = (prev.active && !prev.split && prev.t < merge) ? prev.prevForm
+                                             : (known[j] ? oldForms[j] : 0);
                         g.Anim(AnimKind::Ligature) = AnimState{};
                         StartAnim(g, AnimKind::Ligature, config, center - (start + j) * w, cell_.height * 0.5f);
                         g.Anim(AnimKind::Ligature).split = isSplit;
                         // 離す向き: 支点より右のセルは右へ、左のセルは左へ(どちらも半セル。隙間は 1 セル × separate)
-                        const float side = (start + j + 0.5f) * w - center;
+                        const float side = (start + j + 0.5f) * w - spreadCenter;
                         g.Anim(AnimKind::Ligature).spread = side > 1e-3f ? w * 0.5f : (side < -1e-3f ? -w * 0.5f : 0.0f);
+                        g.Anim(AnimKind::Ligature).prevForm = shown;
+                        // つないだ文字(いま打った「>」)は、打った文字の効果をやめる。打った瞬間にふくらみ、待つ間に
+                        // 縮んで、くっつく瞬間にまたふくらむのは不自然なので、ふくらむのはくっつく瞬間の1回だけにする。
+                        // 花火も取り消す(火花はくっつく瞬間に出る)
+                        if(!isSplit && g.bornTick == tickCount_ && g.born != AnimKind::Count) {
+                            g.Anim(g.born).active = false;
+                            g.fireAtStart = false;
+                            if(g.bornBurst) {
+                                const uint32_t burst = g.bornBurst;
+                                particles_.erase(std::remove_if(particles_.begin(), particles_.end(),
+                                                                [burst](const Particle& p) { return p.burst == burst; }),
+                                                 particles_.end());
+                                g.bornBurst = 0;
+                            }
+                            ++stats.ligatureQuietTyped;
+                        }
                     }
                     ++stats.ligatures;
                     if(isSplit) ++stats.ligatureSplits;
@@ -2295,9 +2349,10 @@ void VisualTerminal::UpdateForms(const TerminalScreen& screen) {
                 for(const Seam& sm : seams) {
                     const int count = sm.split ? lc.split.sparks : lc.sparks;
                     const float rainbow = sm.split ? lc.split.rainbow : lc.rainbow;
-                    // つながったときに文字を離すなら、火花は合体する瞬間(ふくらみ終わり)まで待つ
-                    if(!sm.split && lc.separate > 0.0f && lc.popTicks > 0.0f)
-                        pendingSparks_.push_back({sm.x, cy, count, sm.color, rainbow, clock_ + lc.popTicks});
+                    // つながったときは、火花はくっついた瞬間(つながった形に変わる瞬間)まで待つ。
+                    // 切れたときは、すぐ出す(火花を出してから離れる)
+                    if(!sm.split && lc.MergeTicks() > 0.0f)
+                        pendingSparks_.push_back({sm.x, cy, count, sm.color, rainbow, clock_ + lc.MergeTicks()});
                     else
                         SparkLigature(sm.x, cy, count, sm.color, rainbow);   // 数が 0 なら出さない
                     seamsX.push_back(sm.x);
@@ -2453,6 +2508,8 @@ void VisualTerminal::CollectGlyphs(std::vector<GlyphDraw>& out) const {
         d.clipBottom = g.clipBottom;
         d.form = g.form;
         if(const AnimState& s = g.Anim(AnimKind::Ligature); s.active) {
+            // つながるとき、くっつくまでは、つながる前の形で描く
+            if(!s.split && s.t < config.ligature.MergeTicks()) d.form = s.prevForm;
             d.pivot = true;
             d.pivotX = s.fromX;
             d.pivotY = s.fromY;

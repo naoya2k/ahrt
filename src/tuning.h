@@ -103,13 +103,18 @@ struct Tuning {
     float ligatureIntensity;    // 光った瞬間の明るさの上乗せ
     float ligatureSparks;       // 継ぎ目1つあたりの火花の数
     float ligatureRainbow;      // 光と火花の虹色の混ぜ具合(0 = 文字の色、1 = 虹色)
-    float ligatureSeparate;     // つながるとき、ふくらむ間に文字どうしを離す隙間(セルの幅の何倍)
+    float ligatureSeparate;     // つながるとき、くっつく前に文字どうしを離しておく隙間(セルの幅の何倍)
+    float ligatureHold;         // つながるとき、つながる前の形のまま待つ時間(tick)
+    float ligatureHoldScale;    // 待つ間の拡大(0.5 で 1.5 倍)
+    float ligatureSnap;         // そこから寄せてくっつくまで(tick)
     // 合字が切れた(離れた)とき
     float ligatureSplitPopScale;
     float ligatureSplitGlow;
     float ligatureSplitIntensity;
     float ligatureSplitRainbow;
     float ligatureSplitSparks;
+    float ligatureSplitSeparate;   // 切れた瞬間に開く隙間(セルの幅の何倍)
+    float ligatureSplitSettle;     // そこからもとの位置へ戻るまで(tick)
     float eraseFade;            // 消去のフェードアウト(tick)
     float eraseStartLight;      // 消え始めた瞬間の光の量(リニア)
     float follow;               // 移動の追従率(4tick あたり)
@@ -220,18 +225,23 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
         {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
         {"ligature.popMs", &T::ligaturePop, 166.6667f, 166.6667f, 0, 5000, "ms", kMsToTicks},   // 40 tick(60fps で 10 フレーム)
-        {"ligature.popScale", &T::ligaturePopScale, 0.6f, 0.6f, 0, 10, "", 1},
+        {"ligature.popScale", &T::ligaturePopScale, 0.7f, 0.7f, 0, 10, "", 1},
         {"ligature.glowMs", &T::ligatureGlow, 500, 500, 0, 5000, "ms", kMsToTicks},
         {"ligature.hueSpeed", &T::ligatureHueSpeed, 960, 960, 0, 10000, "deg/s", kPerSecondToPerTick},
         {"ligature.intensity", &T::ligatureIntensity, 3, 3, 0, 20, "", 1},
         {"ligature.sparks", &T::ligatureSparks, 24, 24, 0, 200, "", 1},
         {"ligature.rainbow", &T::ligatureRainbow, 1, 1, 0, 1, "", 1},
         {"ligature.separate", &T::ligatureSeparate, 0.3f, 0.3f, 0, 3, "", 1},
-        {"ligature.split.popScale", &T::ligatureSplitPopScale, 0.15f, 0.15f, 0, 10, "", 1},
-        {"ligature.split.glowMs", &T::ligatureSplitGlow, 500, 500, 0, 5000, "ms", kMsToTicks},
+        {"ligature.holdMs", &T::ligatureHold, 200, 200, 0, 5000, "ms", kMsToTicks},
+        {"ligature.holdScale", &T::ligatureHoldScale, 0.5f, 0.5f, 0, 10, "", 1},
+        {"ligature.snapMs", &T::ligatureSnap, 16, 16, 0, 5000, "ms", kMsToTicks},   // 3.84 tick(60fps でほぼ 1 フレーム)
+        {"ligature.split.popScale", &T::ligatureSplitPopScale, 0.7f, 0.7f, 0, 10, "", 1},
+        {"ligature.split.glowMs", &T::ligatureSplitGlow, 200, 200, 0, 5000, "ms", kMsToTicks},
         {"ligature.split.intensity", &T::ligatureSplitIntensity, 1, 1, 0, 20, "", 1},
         {"ligature.split.rainbow", &T::ligatureSplitRainbow, 0, 0, 0, 1, "", 1},
-        {"ligature.split.sparks", &T::ligatureSplitSparks, 0, 0, 0, 200, "", 1},
+        {"ligature.split.sparks", &T::ligatureSplitSparks, 5, 5, 0, 200, "", 1},
+        {"ligature.split.separate", &T::ligatureSplitSeparate, 1, 1, 0, 3, "", 1},
+        {"ligature.split.settleMs", &T::ligatureSplitSettle, 166, 166, 0, 5000, "ms", kMsToTicks},
         {"erase.fadeMs", &T::eraseFade, float(20 / kMsToTicks), float(20 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
         {"erase.startLight", &T::eraseStartLight, 0.5f, 0.5f, 0, 1, "", 1},
         {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},

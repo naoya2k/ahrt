@@ -76,30 +76,40 @@ struct RevealConfig {
 };
 
 // 合字(リガチャ)の形が変わった(「-」の後に「>」を打って矢印になった、など): 合字の全体が
-// 真ん中を支点にふくらんで戻り、虹色に光って元の色へ戻る。虹色は合字の左から右へ流れる。
+// 真ん中を支点にふくらんで戻り、虹色に光って元の色へ戻る。虹色は合字の全体で同じ色(1つの形として光る)。
 // 真ん中から虹色の火花も散らす
 struct LigatureConfig {
     float popTicks = 40.0f;         // ふくらんで戻るまで(10frames)
-    float popScale = 0.6f;          // 最大の拡大(0.6 = 1.6倍)
+    float popScale = 0.7f;          // 最大の拡大(0.7 = 1.7倍)
     float glowTicks = 120.0f;       // 光が引くまで(30frames)
     float hueSpeed = 4.0f;          // 色相の回転速度(度/tick)
-    float hueSpread = 3.0f;         // 横 1px あたりの色相のずれ(度)。合字の左右で色が違う
+    float hueSpread = 0.0f;         // 横 1px あたりの色相のずれ(度)。0 なら合字の全体が同じ色で光る(1つの形になったことを見せる)
     float glowIntensity = 3.0f;     // 光った瞬間の明るさの上乗せ(HDR。3 なら 4倍)
     float rainbow = 1.0f;           // 光の色をどれだけ虹色にするか(0 = 文字の色のまま光る、1 = 虹色)
     int   sparks = 24;              // 継ぎ目1つあたりの火花の数(0 で出さない)
-    // つながるとき: ふくらむ間は文字どうしを少し離しておき、縮みながら寄せて、ふくらみ終わる瞬間に合体させる。
-    // 隣り合う文字の隙間の最大(セルの幅の何倍)。0 なら離さず、火花もつながった瞬間に出す。
-    // 離すときは、火花は合体した瞬間(popTicks の後)に出す
-    float separate = 0.3f;
-    // 合字が切れた(離れた)とき。つながったときより控えめにする。
-    // ふくらみ・光が引くまで・明るさ・虹色・火花を、つながったときとは別に決める(時間と色相の速さは共通)
+    // つながるとき: 何と何がつながるのかを見せる。
+    //   1. holdTicks の間、つながる前の形(その文字だけのときの形)のまま、文字どうしを離しておく
+    //   2. snapTicks で一気に寄せる(0 なら次のフレームでくっつく)
+    //   3. くっついた瞬間に、つながった形に変わり、継ぎ目から火花が出て、ふくらみ、虹色に光る
+    //      (形が変わる瞬間を火花で隠す)
+    float separate = 0.3f;          // 離しておく隙間(セルの幅の何倍)。0 なら離さない(待つ間も、形はつながる前のまま)
+    float holdTicks = 48.0f;        // 200ms
+    float holdScale = 0.5f;         // 待つ間の拡大(0.5 = 1.5倍。打った瞬間からこの大きさ。くっつく瞬間に popScale まで)
+    float snapTicks = 3.84f;        // 16ms(ほぼ 1 フレーム)
+    // 合字が切れた(離れた)とき。つながったときの逆: 切れた瞬間に火花を出し、つながる前の形に変わって
+    // 離れ(隙間が一気に開く)、settleTicks でもとの位置へ戻る。光と火花は、つながったときより控えめにする。
+    // ふくらみ・光が引くまで・明るさ・虹色・火花・隙間を、つながったときとは別に決める(時間と色相の速さは共通)
     struct Split {
-        float popScale = 0.15f;
-        float glowTicks = 120.0f;   // 500ms
+        float popScale = 0.7f;
+        float glowTicks = 48.0f;    // 200ms
         float glowIntensity = 1.0f;
         float rainbow = 0.0f;
-        int   sparks = 0;
+        int   sparks = 5;
+        float separate = 1.0f;
+        float settleTicks = 39.84f; // 166ms
     } split;
+    // つながるときに、つながった形に変わるまでの時間(tick)
+    float MergeTicks() const { return std::max(0.0f, holdTicks) + std::max(0.0f, snapTicks); }
 };
 
 // ---------------------------------------------------------------------------
@@ -190,6 +200,8 @@ struct AnimState {
     bool split = false;             // Ligature: 合字が切れた(つながったのではない)
     // Ligature: 離すときのずれ(px。separate が 1 のとき)。支点(継ぎ目)より右のセルは +半セル、左は −半セル
     float spread = 0;
+    // Ligature: つながるとき、くっつく前に描く形(つながる前の形。0 = その文字だけのときの形)
+    uint16_t prevForm = 0;
 };
 
 // 効果関数が返す見た目
@@ -224,6 +236,8 @@ struct VisualGlyph {
     uint64_t bornTick = 0;
     // 出現の効果が始まる(t が 0 になる)ときに花火を出す予約。時間差で始まる文字に使う
     bool fireAtStart = false;
+    // 現れたときに出した花火の番号(0 = 出していない)。合字をつないだ文字では、花火を取り消す(UpdateForms)
+    uint32_t bornBurst = 0;
     // スクロールで範囲の外へ流れ去っている途中(消去のフェードの代わり)。移動が終わったら捨てる
     bool exiting = false;
     // スクロールの範囲で切り抜いて描く(範囲の外へ流れ去る行と、外から滑り込む行)。
@@ -491,6 +505,7 @@ public:
         int ligatures = 0;      // 形が変わって光らせた合字の数
         int ligatureSplits = 0; // そのうち、切れた(離れた)合字の数
         int ligatureSparks = 0; // 合字の継ぎ目から出した火花の束の数(つながるときは合体した瞬間に出る)
+        int ligatureQuietTyped = 0; // 合字をつないだので、打った文字の効果(ふくらみ・花火)をやめた文字の数
         int shapedRuns = 0;     // 合字のために新しく並べた(覚えていなかった)文字の並びの数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
         int scrollNarrowed = 0;        // 端末のスクロールの範囲を、実際に動いた行に絞った数(ConPTY が画面全体をスクロールしたとき)
@@ -522,7 +537,7 @@ private:
     // 文字(セルの左上が x, y)のインクの中心から花火を出す。戻り値: その花火の番号
     uint32_t SpawnFirework(char32_t ch, int cells, float x, float y);
     // 合字の形を決め直し、形が変わった合字を光らせる(Tick の中で、文字の状態が決まった後に呼ぶ)
-    void UpdateForms(const TerminalScreen& screen);
+    void UpdateForms(const TerminalScreen& screen, bool animate);
     // 合字の継ぎ目(x, y)から、上下へ大きめの火花(色は文字の色 base と虹色を rainbow で混ぜる)
     void SparkLigature(float x, float y, int count, Color base, float rainbow);
     // 並べた結果(文字の並びと書体のハッシュ → 文字ごとの形と、右隣と同じ合字につながっているか)

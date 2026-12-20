@@ -502,11 +502,16 @@ void App::ApplySettings() {
     c.ligature.sparks = (int)std::lround(tune.ligatureSparks);
     c.ligature.rainbow = tune.ligatureRainbow;
     c.ligature.separate = tune.ligatureSeparate;
+    c.ligature.holdTicks = tune.ligatureHold;
+    c.ligature.holdScale = tune.ligatureHoldScale;
+    c.ligature.snapTicks = tune.ligatureSnap;
     c.ligature.split.popScale = tune.ligatureSplitPopScale;
     c.ligature.split.glowTicks = tune.ligatureSplitGlow;
     c.ligature.split.glowIntensity = tune.ligatureSplitIntensity;
     c.ligature.split.rainbow = tune.ligatureSplitRainbow;
     c.ligature.split.sparks = (int)std::lround(tune.ligatureSplitSparks);
+    c.ligature.split.separate = tune.ligatureSplitSeparate;
+    c.ligature.split.settleTicks = tune.ligatureSplitSettle;
     // 合字: 使うなら、文字の並びの形の求め方を Visual層へ渡す。使う・使わないや太字の表し方(太字の顔が変わる)を
     // 変えたら、覚えている形を忘れる(次の更新で決め直す。光らない)
     const bool ligatures = settings.ligatures;

@@ -626,11 +626,13 @@ int main() {
         CHECK(near(d.ligaturePop, c.ligature.popTicks) && near(d.ligaturePopScale, c.ligature.popScale) &&
               near(d.ligatureGlow, c.ligature.glowTicks) && near(d.ligatureHueSpeed, c.ligature.hueSpeed) &&
               near(d.ligatureIntensity, c.ligature.glowIntensity) && near(d.ligatureSparks, (float)c.ligature.sparks) &&
-              near(d.ligatureRainbow, c.ligature.rainbow));
+              near(d.ligatureRainbow, c.ligature.rainbow) && near(d.ligatureSeparate, c.ligature.separate) &&
+              near(d.ligatureHold, c.ligature.holdTicks) && near(d.ligatureHoldScale, c.ligature.holdScale) && near(d.ligatureSnap, c.ligature.snapTicks));
         CHECK(near(d.ligatureSplitPopScale, c.ligature.split.popScale) && near(d.ligatureSplitGlow, c.ligature.split.glowTicks) &&
               near(d.ligatureSplitIntensity, c.ligature.split.glowIntensity) &&
               near(d.ligatureSplitRainbow, c.ligature.split.rainbow) &&
-              near(d.ligatureSplitSparks, (float)c.ligature.split.sparks));
+              near(d.ligatureSplitSparks, (float)c.ligature.split.sparks) &&
+              near(d.ligatureSplitSeparate, c.ligature.split.separate) && near(d.ligatureSplitSettle, c.ligature.split.settleTicks));
         CHECK(near(d.sparkLifeMin, 50) && near(d.sparkLifeRange, 40) && near(d.sparkHot, 12) && near(d.sparkInterval, 12));
         CHECK(d.burstStartDelay == 30.0f);   // ms から直しても、tick の値がちょうどになる(丸めの誤差で時刻がずれない)
         // 重ね方: 既定 → [tuning] → いまの描き方の節
@@ -673,6 +675,26 @@ int main() {
         CHECK(v.stats.fireworks == 0 && v.ParticleCount() == 0);
     }
 
+    Test("合字: 2行以上の書き直し(emacs のページ送り)で、残った文字の形が変わっても光らない");
+    {
+        Term t;
+        VisualTerminal v;
+        v.shapeRun = [&](const char32_t* text, int n, int, uint16_t* forms) {
+            for(int i = 0; i < n; ++i) forms[i] = 0;
+            for(int i = 0; i + 1 < n; ++i)
+                if(text[i] == U'-' && text[i + 1] == U'>') { forms[i] = 200; forms[i + 1] = 201; }
+        };
+        t.Feed("a-\r\n\r\nb-");
+        v.Tick(t.screen, 4);
+        v.Tick(t.screen, 4);
+        // 離れた2行を同じ更新で書き直す(bulk)。残った「-」の形は変わるが、合字の出来事にはしない
+        t.Feed("\x1b[1;3H>\x1b[3;3H>");
+        v.Tick(t.screen, 4);
+        const VisualGlyph* minus = v.Find(t.screen.CellAt(1, 0).id);
+        CHECK(minus && minus->form == 200 && !minus->Anim(AnimKind::Ligature).active);
+        CHECK(v.stats.ligatures == 0 && v.seamsX.empty());
+    }
+
     Test("合字: 形が変わった合字は全体の真ん中を支点に光る。初めて出た合字・同じ形のままの文字は光らない");
     {
         Term t;
@@ -695,6 +717,8 @@ int main() {
         const VisualGlyph* arrow = at(2, 0);
         CHECK(minus && minus->form == 200 && arrow && arrow->form == 201);
         CHECK(v.stats.ligatures == 1);
+        // 合字をつないだ「>」は、打った文字の効果(ふくらみ・花火)をしない。ふくらむのはくっつく瞬間の1回だけ
+        CHECK(v.stats.ligatureQuietTyped == 1 && !arrow->Anim(AnimKind::Typed).active && v.ParticleCount() == 0);
         // 火花は「-」と「>」の継ぎ目(「-」のセルの右端)から
         CHECK(v.seamsX.size() == 1 && std::fabs(v.seamsX[0] - 2 * kCellWidth) < 1e-3f);
         // 火花は、文字が合体する瞬間(ふくらみ終わり)まで待つので、まだ出ていない
@@ -704,30 +728,52 @@ int main() {
         CHECK(!at(0, 0)->Anim(AnimKind::Ligature).active);
         CHECK(std::fabs(minus->Anim(AnimKind::Ligature).fromX - kCellWidth) < 1e-3f);
         CHECK(std::fabs(arrow->Anim(AnimKind::Ligature).fromX - 0.0f) < 1e-3f);
+        // くっつくまでは、つながる前の形(その文字だけのときの形 0)で、支点つきで描く
         std::vector<GlyphDraw> list;
         v.CollectGlyphs(list);
         bool pivoted = false;
         for(const GlyphDraw& d : list)
-            if(d.ch == U'-' && d.form == 200 && d.pivot) pivoted = true;
+            if(d.ch == U'-' && d.form == 0 && d.pivot) pivoted = true;
         CHECK(pivoted);
-        // ふくらんでいる間は「-」が左へ、「>」が右へ離れていて、火花はまだ出ない
-        const float popTicks = v.config.ligature.popTicks;
-        auto offsets = [&](float& minusDx, float& arrowDx) {
+        // 待つ間は「-」が左へ、「>」が右へ離れていて、形はつながる前のまま、火花はまだ出ない
+        const float hold = v.config.ligature.holdTicks, merge = v.config.ligature.MergeTicks();
+        auto offsets = [&](float& minusDx, float& arrowDx, int& minusForm) {
             v.CollectGlyphs(list);
             for(const GlyphDraw& d : list) {
-                if(d.form == 200) minusDx = d.x - 1 * kCellWidth;
-                if(d.form == 201) arrowDx = d.x - 2 * kCellWidth;
+                if(d.ch == U'-') { minusDx = d.x - 1 * kCellWidth; minusForm = d.form; }
+                if(d.ch == U'>') arrowDx = d.x - 2 * kCellWidth;
             }
         };
         float minusDx = 0, arrowDx = 0;
-        v.Tick(t.screen, popTicks * 0.4f);
-        offsets(minusDx, arrowDx);
-                CHECK(minusDx < -0.5f && arrowDx > 0.5f && v.stats.ligatureSparks == 0);
-        // ふくらみ終わる瞬間に合体して(ずれが無くなり)、継ぎ目から火花が出る
-        v.Tick(t.screen, popTicks * 0.6f);
-        offsets(minusDx, arrowDx);
-        CHECK(std::fabs(minusDx) < 1e-3f && std::fabs(arrowDx) < 1e-3f && v.stats.ligatureSparks == 1);
-        // 何も変わらない更新では、並べ直さず(覚えた結果を使い)、光らせない
+        int minusForm = -1;
+        v.Tick(t.screen, hold * 0.5f);
+        offsets(minusDx, arrowDx, minusForm);
+        CHECK(minusDx < -0.5f && arrowDx > 0.5f && minusForm == 0 && v.stats.ligatureSparks == 0);
+        // 寄せ終わってくっついた瞬間に、つながった形に変わり、継ぎ目から火花が出る
+        v.Tick(t.screen, merge - hold * 0.5f);
+        offsets(minusDx, arrowDx, minusForm);
+        CHECK(std::fabs(minusDx) < 1e-3f && std::fabs(arrowDx) < 1e-3f && minusForm == 200 && v.stats.ligatureSparks == 1);
+        // 待つ間はふくらまず、光らない。寄せながらふくらみ、くっついた瞬間がいちばん大きく、そこから光り始める
+        {
+            GlyphLook base, out;
+            base.color = Rgb(200, 200, 200);
+            const float peak = 1.0f + v.config.ligature.popScale;
+            const float held = 1.0f + v.config.ligature.holdScale;
+            AnimateGlyph(AnimKind::Ligature, 0.0f, minus->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(std::fabs(out.scale - held) < 1e-3f && out.intensity == 1.0f);   // 打った瞬間から少し大きい
+            AnimateGlyph(AnimKind::Ligature, hold - 1, minus->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(std::fabs(out.scale - held) < 1e-3f && out.intensity == 1.0f);
+            AnimateGlyph(AnimKind::Ligature, merge - 1, minus->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(out.scale > held && out.scale < peak && out.intensity == 1.0f);
+            AnimateGlyph(AnimKind::Ligature, merge, minus->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(std::fabs(out.scale - peak) < 1e-3f && out.intensity > 1.0f);
+            AnimateGlyph(AnimKind::Ligature, merge + 4, minus->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(out.scale > 1.0f && out.scale < peak);
+            // 虹色は、合字の全体で同じ色(「-」と「>」が同じ時刻に同じ色)
+            GlyphLook outArrow;
+            AnimateGlyph(AnimKind::Ligature, merge + 4, arrow->Anim(AnimKind::Ligature), v.config, base, outArrow);
+            CHECK(out.color == outArrow.color && !(out.color == base.color));
+        }        // 何も変わらない更新では、並べ直さず(覚えた結果を使い)、光らせない
         int before = calls;
         v.Tick(t.screen, 4);
         CHECK(calls == before && v.stats.ligatures == 0);
@@ -753,6 +799,17 @@ int main() {
         CHECK(at(1, 0)->form == 0 && at(3, 0)->form == 0);
         CHECK(v.stats.ligatures == 2 && v.stats.ligatureSplits == 2 && v.seamsX.size() == 1 &&
               std::fabs(v.seamsX[0] - 2.5f * kCellWidth) < 1e-3f);
+        // 切れたときは、火花を出した瞬間に離れ(「-」は左、「>」は右)、settleTicks でもとの位置へ戻る
+        {
+            GlyphLook base, out;
+            const float settle = v.config.ligature.split.settleTicks;
+            AnimateGlyph(AnimKind::Ligature, 0.0f, at(1, 0)->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(out.offsetX < -0.5f);
+            AnimateGlyph(AnimKind::Ligature, 0.0f, at(3, 0)->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(out.offsetX > 0.5f);
+            AnimateGlyph(AnimKind::Ligature, settle, at(3, 0)->Anim(AnimKind::Ligature), v.config, base, out);
+            CHECK(std::fabs(out.offsetX) < 1e-3f);
+        }
         // 空白を消してつなぎ直すと、また継ぎ目から
         t.Feed("\b\x1b[P");
         v.Tick(t.screen, 4);

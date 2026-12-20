@@ -61,10 +61,12 @@ character count). Bulk output just fades in quietly, so `ls` and `cat` stay calm
 ### Ligatures
 
 With a ligature font such as Cascadia Code or Fira Code, `->`, `=>`, `!=`, `===`, `<=` and friends are drawn
-as joined shapes. When one forms while you type (`-` then `>`), or falls apart, the whole ligature swells
-from its middle and flashes a rainbow that flows left to right, while big rainbow sparks shoot up and down
-from the seam where the two characters joined. A ligature falling apart is quieter: a small swell and a short
-glow in the text's own color. Joining and splitting each have their own `[tuning]` values
+as joined shapes. When one forms while you type (`-` then `>`), AHRT shows what joined: the `-` and the `>`
+hold their own shapes at 1.5× size a little apart for a moment, then snap together and peak as they touch
+(the `>` you typed skips its usual 2× pop and firework). At the moment they touch, the arrow
+shape appears, big rainbow sparks shoot up and down from the seam, and the whole ligature swells and flashes
+through the rainbow as one shape (the whole ligature the same color at each moment). A ligature falling apart does the reverse, more quietly: sparks first,
+then the pieces jump apart and settle back, with a small swell and a short glow in the text's own color. Joining and splitting each have their own `[tuning]` values
 (`ligature.rainbow=0` glows in the text's color instead of a rainbow).
 
 ### Editing and scrolling
