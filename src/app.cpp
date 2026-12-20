@@ -20,6 +20,8 @@ App::App() {
     // 改行はアプリが送ったまま渡す(OS の決まりに合わせるのは OS の層)
     parser.clipboardWrite = [this](const std::string& utf8) {
         if(!settings.clipboardWrite || !setClipboard) return;
+        if(playing_) return;   // 再生中は書かない(記録の中身はよそから来たものかもしれない。貼り付けると、
+                               // 仕込まれたコマンドが走る)
         Utf8Decoder decoder;
         std::vector<char32_t> chars;
         decoder.Feed(utf8, chars);
@@ -41,7 +43,7 @@ void App::SetAppTitle(std::wstring title) {
 }
 
 void App::Start() {
-    lastTick_ = Clock::now();
+    lastTick_ = Now();
     visual.SetCellMetrics(cell);
     // 花火を文字のインクの中心から出すため、中心の求め方を Visual層へ渡す
     visual.glyphCenter = [this](char32_t ch, int cells, float& cx, float& cy) {
@@ -87,9 +89,16 @@ void App::LogTick(float dt) {
 // (待たずに出すと合図の数がずれ、その後ずっと表示が遅れる)
 void App::Frame(bool waited) {
     if(!waited) display->WaitForFrame();
+    // 記録: スクロールバッファをさかのぼって見る位置が変わっていたら書く(ホイール、Shift+PageUp、ミニマップ、
+    // 入力でいまの画面へ戻ったときなど。どこで変わっても、ここでまとめて拾う)
+    if(recorder.Active() && screen.ViewOffset() != recordedView_) {
+        recordedView_ = screen.ViewOffset();
+        recorder.Mark("view " + std::to_string(recordedView_));
+    }
     // 露出のためだけに描くフレームでなければ、画面の中身が変わりうる(露出の測りが追いつくまで描き続けさせる)
     if(dirty_ || animating_ || needsDraw_) display->ExpectChange();
-    Clock::time_point now = Clock::now();
+    Clock::time_point now = Now();
+    if(virtualClock_) display->SetVirtualTime(std::chrono::duration<double>(now.time_since_epoch()).count());
     // 経過時間は tick(1/240秒)で渡す。止まっていた後の大きな飛びは12tick(50ms)で抑える
     float dt = (float)(std::chrono::duration<double>(now - lastTick_).count() * kTicksPerSecond);
     lastTick_ = now;
@@ -109,6 +118,13 @@ void App::Frame(bool waited) {
     // 押した瞬間にいきなり遅くし、離した瞬間にいきなり戻す(ゲームのスローモーションと同じ。
     // なめらかに切り替えると、押した手応えがぼやける)
     float scale = speed * hold;
+    // 再生: 実際に過ぎた時間だけ進める(ゆっくりにするキーを押している間は、その速さで)。
+    // 速さの設定と Enter の直後のゆっくりは、アニメーションだけに効かせ、出力の届く時刻は変えない
+    if(PlaybackRunning()) {
+        double seconds = std::chrono::duration<double>(now - playClock_).count();
+        playClock_ = now;
+        AdvancePlayback(seconds * hold);
+    }
     // Enter を押した直後(1/15 秒)は 1/10 の速さ(設定)。コマンドの出力の出だしをゆっくり見せる
     if(settings.enterSlow && enterPressed_ &&
        std::chrono::duration<double>(now - enterAt_).count() < AppSettings::kEnterSlowSeconds)
@@ -155,7 +171,7 @@ void App::FeedUtf8(const std::string& bytes) {
 // そのため、l の前にアプリが書いた中身の一部が、l より後に届く(試したところ、l の 10〜13ms 後)。
 // l を受けてすぐ描くと、1画面が2回に分かれて届いたのと同じになる
 bool App::SyncHeld() const {
-    Clock::time_point now = Clock::now();
+    Clock::time_point now = Now();
     if(screen.SyncOutput()) return now - syncSince_ < kSyncTimeout;
     return syncTail_ && now - syncEndAt_ < kSyncTail;
 }
@@ -165,7 +181,7 @@ int App::SyncWaitMs() const {
     if(screen.SyncOutput()) until = syncSince_ + kSyncTimeout;
     else if(syncTail_) until = syncEndAt_ + kSyncTail;
     else return -1;
-    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now());
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Now());
     return left.count() > 0 ? (int)left.count() + 1 : -1;
 }
 
@@ -174,13 +190,14 @@ void App::OnOutput(const std::string& bytes) {
     uint64_t beginsWas = screen.SyncBegins();
     // l の後に、次の出力が届いた: ConPTY の描画が追いついたので、もう待たない(この出力も含めて描く)
     syncTail_ = false;
+    recorder.Output(bytes);
     FeedUtf8(bytes);
     // 同期出力: 新しく h を受けたら(続けて受けたときも)、そこから待ち時間を数える。
     // この出力で l を受けたら(h と l が同じ出力に入っていたときも)、ConPTY の次の描画を待ち始める
-    if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Clock::now();
+    if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Now();
     if(!screen.SyncOutput() && (syncWas || screen.SyncBegins() != beginsWas)) {
         syncTail_ = true;
-        syncEndAt_ = Clock::now();
+        syncEndAt_ = Now();
     }
     if(screen.SyncOutput() || syncTail_) ++syncHeldFrames_;
     ++packetsSinceTick_;
@@ -227,9 +244,12 @@ std::string App::ArrowKey(char dir) const {
 }
 
 bool App::KeyDown(Key key, KeyModifiers mods) {
+    // 再生中は、シェルへは何も送らない(スクロールバッファをさかのぼるキーだけ効かせる)
+    if(playing_ && !((key == Key::PageUp || key == Key::PageDown) && mods.shift)) return true;
     if(key == Key::Enter && !mods.alt) {   // Enter の直後をゆっくりにする設定のため
-        enterAt_ = Clock::now();
+        enterAt_ = Now();
         enterPressed_ = true;
+        recorder.Mark("enter");
     }
     // Shift+PageUp / PageDown: スクロールバッファを1ページずつさかのぼる・戻る(主画面だけ)
     if((key == Key::PageUp || key == Key::PageDown) && mods.shift && !mods.control && !mods.alt &&
@@ -251,9 +271,13 @@ bool App::KeyDown(Key key, KeyModifiers mods) {
     // 特殊キーをシェルへ送る(修飾キーつきも xterm と同じ形で。keys.h)
     std::string bytes = SpecialKeySequence(key, mods, screen.AppCursorKeys());
     if(bytes.empty()) return false;
-    if(mods.Code() == 1) {   // ページ送りの手がかり
+    if(mods.Code() == 1) {   // ページ送り・矢印キーの手がかり
         if(key == Key::PageUp) visual.HintPage(-1);
         else if(key == Key::PageDown) visual.HintPage(+1);
+        else if(key == Key::Up) visual.HintArrow(0, -1);
+        else if(key == Key::Down) visual.HintArrow(0, +1);
+        else if(key == Key::Left) visual.HintArrow(-1, 0);
+        else if(key == Key::Right) visual.HintArrow(+1, 0);
     }
     WriteToShell(bytes);
     ClearSelection();   // 入力したら選択は解除する
@@ -261,6 +285,10 @@ bool App::KeyDown(Key key, KeyModifiers mods) {
 }
 
 void App::TypeChar(char32_t ch, bool control) {
+    if(playing_) {   // 再生中: Space で一時停止・再開。ほかの文字は使わない
+        if(ch == U' ' && !control) TogglePlaybackPause();
+        return;
+    }
     ClearSelection();   // 入力したら選択は解除する
     if(control && ch == U' ') {
         WriteToShell(std::string(1, '\0'));   // Ctrl+Space: NUL(emacs の set-mark など)
@@ -419,10 +447,12 @@ void App::Paste(const std::wstring& text) {
 }
 
 void App::ResizeToClient(int width, int height) {
+    if(playing_) return;   // 再生中は記録の大きさのまま(SetPlaybackSize)
     int cols = std::max(kMinColumns, width / cell.width);
     int rows = std::max(kMinRows, height / cell.height);
     if(cols == screen.Columns() && rows == screen.Rows()) return;
     screen.Resize(cols, rows);
+    recorder.Resize(cols, rows);
     Clock::time_point start = Clock::now();
     if(pty) pty->Resize(cols, rows);
     if(FILE* log = AnimLog()) {   // 調査用: シェルの大きさの変更にかかった時間
@@ -498,6 +528,7 @@ void App::ApplySettings() {
     c.cursorSettleTicks = tune.cursorSettle;
     c.cursorHideGraceTicks = tune.cursorHideGrace;
     visual.config.appearStrength = settings.appearStrength / 100.0f;
+    visual.config.inferHScroll = settings.horizontalScroll;
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;
@@ -516,6 +547,7 @@ void App::ApplySettings() {
 bool App::SetCell(const CellMetrics& next) {
     if(next == cell) return false;
     cell = next;
+    recorder.Mark("cell " + std::to_string(cell.width) + "x" + std::to_string(cell.height));
     display->SetCellMetrics(cell);
     visual.SetCellMetrics(cell);
     dirty_ = true;
@@ -526,6 +558,7 @@ bool App::SetCell(const CellMetrics& next) {
 // シェル(ConPTY)は前に送った画面との差分しか送らないので、こちらで消しただけでは、変わらない所が空のままになる。
 // 大きさを一度変えて戻すと、画面全体を描き直して送ってくる(シェルにも大きさの変更が伝わる)
 void App::ResetTerminal() {
+    recorder.Mark("reset");
     screen.Reset();
     selection.Clear();
     SetAppTitle(L"");
@@ -558,6 +591,147 @@ void App::CompositionAnchor(int& col, int& row) const {
     row = cells[at].row;
 }
 
+void App::UseVirtualClock() {
+    if(virtualClock_) return;
+    virtualNow_ = Clock::now();   // いまから始め、AdvanceVirtualClock でだけ進める
+    virtualClock_ = true;
+}
+
+void App::AdvanceVirtualClock(double seconds) {
+    if(virtualClock_)
+        virtualNow_ += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, seconds)));
+}
+
+void App::StartPlayback(Cast cast) {
+    cast_ = std::move(cast);
+    screen.SetWidthRule(CastWidthRule(cast_));
+    playing_ = true;
+    playPaused_ = false;
+    playNext_ = 0;
+    playPos_ = 0;
+    playClock_ = Now();
+    SetPlaybackSize(cast_.width, cast_.height);
+    dirty_ = true;
+    if(playbackChanged) playbackChanged();
+}
+
+void App::TogglePlaybackPause() {
+    if(!playing_ || PlaybackEnded() || virtualClock_) return;   // 書き出し中は止めない
+    playPaused_ = !playPaused_;
+    if(!playPaused_) playClock_ = Now();   // 止めていた間は数えない
+    if(playbackChanged) playbackChanged();
+}
+
+void App::AdvancePlayback(double seconds) {
+    if(!PlaybackRunning()) return;
+    playPos_ = std::min(playPos_ + std::max(0.0, seconds), playEnd_);
+    while(playNext_ < cast_.events.size() && cast_.events[playNext_].time <= playPos_)
+        ApplyCastEvent(cast_.events[playNext_++]);
+    if(PlaybackEnded()) {
+        playPos_ = std::min(cast_.Length(), playEnd_);
+        if(playbackChanged) playbackChanged();
+    }
+}
+
+void App::SeekPlayback(double seconds) {
+    if(!playing_ || seconds <= playPos_) return;
+    playPos_ = seconds;
+    while(playNext_ < cast_.events.size() && cast_.events[playNext_].time <= playPos_)
+        ApplyCastEvent(cast_.events[playNext_++]);
+    playClock_ = Now();
+    if(playbackChanged) playbackChanged();
+}
+
+void App::SetPlaybackSize(int columns, int rows) {
+    columns = std::max(1, columns);
+    rows = std::max(1, rows);
+    if(columns != screen.Columns() || rows != screen.Rows()) {
+        screen.Resize(columns, rows);
+        selection.Clear();
+        dirty_ = true;
+        if(invalidate) invalidate();
+        if(titleChanged) titleChanged();
+    }
+    if(fitGrid) fitGrid(columns, rows);
+}
+
+static std::u32string DecodeUtf8(const std::string& s) {
+    Utf8Decoder decoder;
+    std::vector<char32_t> chars;
+    decoder.Feed(s, chars);
+    return std::u32string(chars.begin(), chars.end());
+}
+
+// 記録の出来事を 1 つ流す。書き方は recorder.h
+void App::ApplyCastEvent(const CastEvent& e) {
+    if(e.type == "o") {
+        OnOutput(e.data);
+        return;
+    }
+    if(e.type == "r") {
+        int columns = 0, rows = 0;
+        if(std::sscanf(e.data.c_str(), "%dx%d", &columns, &rows) == 2 && columns > 0 && rows > 0 &&
+           columns <= 1000 && rows <= 1000)
+            SetPlaybackSize(columns, rows);
+        return;
+    }
+    if(e.type != "ahrt") return;   // "i"(キー入力)や "m"(しるし)は使わない
+    size_t space = e.data.find(' ');
+    std::string word = e.data.substr(0, space);
+    std::string rest = space == std::string::npos ? std::string() : e.data.substr(space + 1);
+    if(word == "enter") {
+        enterAt_ = Now();
+        enterPressed_ = true;
+    } else if(word == "view") {   // さかのぼって見る位置(行数。0 = いまの画面)
+        long lines = std::clamp(std::strtol(rest.c_str(), nullptr, 10), 0L, 10000000L);   // 壊れた値でもあふれない
+        ScrollViewBy((int)lines - screen.ViewOffset());
+    } else if(word == "reset") {
+        ResetTerminal();
+    } else if(word == "ime-start") {
+        StartComposition();
+    } else if(word == "ime-end") {
+        EndComposition();
+    } else if(word == "commit") {
+        std::u32string text = DecodeUtf8(rest);
+        UpdateComposition(&text, nullptr);
+    } else if(word == "ime") {
+        // "<caret> <target> <clause> <text>"(text には空白が入りうる)
+        int caret = 0;
+        char target[1024] = "", clause[1024] = "";
+        int used = 0;
+        if(std::sscanf(rest.c_str(), "%d %1023s %1023s %n", &caret, target, clause, &used) < 3) return;
+        CompositionView view;
+        view.active = true;
+        view.text = DecodeUtf8(rest.substr(std::min((size_t)used, rest.size())));
+        for(size_t i = 0; i < view.text.size(); ++i) {
+            view.target.push_back(i < sizeof target && target[i] == '1');
+            view.clauseStart.push_back(i < sizeof clause && clause[i] == '1');
+        }
+        view.caret = std::clamp(caret, 0, (int)view.text.size());
+        UpdateComposition(nullptr, &view);
+    }
+    // "cell"(セルの大きさ)は使わない: 再生はいまのフォントで描く
+}
+
+// 記録に書く、変換中の文字列: "ime <caret> <target> <clause> <text>"(target / clause は文字ごとの 0 / 1)
+static std::string CompositionRecord(const CompositionView& v) {
+    auto bits = [&](const std::vector<uint8_t>& b) {
+        std::string s;
+        for(size_t i = 0; i < v.text.size(); ++i) s += (i < b.size() && b[i]) ? '1' : '0';
+        return s.empty() ? std::string("-") : s;
+    };
+    std::string s = "ime " + std::to_string(v.caret) + " " + bits(v.target) + " " + bits(v.clauseStart) + " ";
+    for(char32_t cp : v.text) s += ToUtf8(cp);
+    return s;
+}
+
+void App::StartRecording(FILE* out, long long unixTime) {
+    recorder.Start(out, screen.Columns(), screen.Rows(), unixTime, Recorder::Snapshot(screen));
+    recorder.Mark(screen.GetWidthRule() == WidthRule::ConPty ? "widths conpty" : "widths unicode");
+    recordedView_ = 0;   // 最初の画面(Snapshot)はいまの画面。さかのぼって見ていたら、次のフレームで書く
+    recorder.Mark("cell " + std::to_string(cell.width) + "x" + std::to_string(cell.height));
+}
+
 void App::StartComposition() {
     if(screen.ViewOffset() > 0) {   // さかのぼって見ていたら、いまの画面へ戻る(入力の場所を見せる)
         screen.ScrollViewToBottom();
@@ -565,6 +739,7 @@ void App::StartComposition() {
         dirty_ = true;
     }
     ime.Clear();
+    recorder.Mark("ime-start");
 }
 
 void App::UpdateComposition(const std::u32string* committedText, const CompositionView* composing) {
@@ -574,6 +749,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
         // 確定: シェルへ送る。送り返されてきた文字が、ふつうの出現として(波と花火つきで)現れる。
         // 送り返されてくるまでの一瞬に何も見えなくならないよう、確定した文字列をしばらく描き続ける
         if(!bytes.empty()) {
+            recorder.Mark("commit " + bytes);
             WriteToShell(bytes);
             committed = ime;
             committed.text = *committedText;
@@ -581,7 +757,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
             committed.clauseStart.assign(committedText->size(), 0);
             committed.caret = (int)committedText->size();
             committed.active = true;
-            committedAt_ = Clock::now();
+            committedAt_ = Now();
         }
     }
     if(composing) {
@@ -599,6 +775,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
                          (float)(c.row * cell.height));
         }
         ime = next;
+        if(recorder.Active()) recorder.Mark(CompositionRecord(ime));
     } else if(committedText) {
         ime.Clear();   // 確定だけで、変換中の文字列が残っていない
     }
@@ -609,6 +786,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
 }
 
 void App::EndComposition() {
+    recorder.Mark("ime-end");
     ime.Clear();
     display->SetComposition(committed);   // 確定した文字列は、送り返されてくるまで描き続ける
     dirty_ = true;

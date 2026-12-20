@@ -125,7 +125,7 @@ struct AnimationConfig {
 
     // 消去: フェードアウト
     bool  fadeEnabled = true;
-    float fadeTicks = 53.0f;        // 53tick ≒ 220ms
+    float fadeTicks = 20.0f;        // 20tick ≒ 83ms(220ms では、昔の液晶の残像のようにもたついて見えた)
     float fadeStart = 0.5f;         // 消え始めた瞬間の光の量(リニア。0.5 なら半分)。そこから 0 へ下げる
 
     // 移動: 新しい位置へ滑る(スクロール・挿入・削除)
@@ -140,6 +140,9 @@ struct AnimationConfig {
     // 書き直しからスクロールを推定する(行ごとの中身のハッシュで、何行ずれたかを投票する)。
     // emacs のページ送りのように、ConPTY がスクロールを書き直しで送ってくるとき用
     bool  inferScroll = true;       // 新しく書かれた文字がこの行数以下のときだけ(行の編集)。大量の出力では行わない
+    // 書き直しから横スクロールを推定する(Csvi の列の移動など)。3行以上が書き直され、その過半数の行で、
+    // 新しい文字の過半数が同じだけ横にずれた古い文字と一致したら、それらの行を丸ごと横に滑らせる
+    bool  inferHScroll = true;
     float follow = 0.4f;            // 4tick(60fpsの1フレーム)あたりの追従率。大きいほど速い
 
     // カーソルの滑らかな移動
@@ -387,6 +390,13 @@ public:
         pageHint_ = direction;
         pageHintAge_ = 0;
     }
+    // 矢印キーを送った(→ は dx = +1、↓ は dy = +1)。書き直しからスクロールを推定するとき、
+    // 同じくらいもっともらしいずれが2つあれば、この向きのほうを選ぶ(0.5秒だけ有効)
+    void HintArrow(int dx, int dy) {
+        arrowHintX_ = dx;
+        arrowHintY_ = dy;
+        arrowHintAge_ = 0;
+    }
 
     // 描くパーティクルを並べる
     void CollectParticles(std::vector<ParticleDraw>& out) const;
@@ -483,11 +493,15 @@ public:
         int ligatureSparks = 0; // 合字の継ぎ目から出した火花の束の数(つながるときは合体した瞬間に出る)
         int shapedRuns = 0;     // 合字のために新しく並べた(覚えていなかった)文字の並びの数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
+        int scrollNarrowed = 0;        // 端末のスクロールの範囲を、実際に動いた行に絞った数(ConPTY が画面全体をスクロールしたとき)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
+        bool inferSplit = false;       // 左右に分けた窓の片方だけが書き直されたので、スクロールを推定しなかった
         bool inferFromHint = false;    // 推定に、ページ送りのキーの手がかりを使ったか
         int inferChangedRows = 0;      // 推定に使った、変わった行の数
         int inferBest = 0, inferVotes = 0;   // いちばん多かったずれと、その票数
         int inferTop = -1, inferBottom = -1; // 推定した範囲(行)
+        int hScroll = 0;               // 推定した横スクロール(桁。プラスは中身が左へ)
+        int hScrollRows = 0;           // 横に滑らせた行の数
         AnimKind appear = AnimKind::Count;
     } stats;
 
@@ -530,10 +544,15 @@ private:
     uint32_t nextBurst_ = 1;           // 次の花火の番号
     uint32_t vanishBurst_ = 0;          // いま出ている、消去の花火の番号(0 = 無し)。同時に1つだけ
     bool cursorTrail_ = false;          // カーソルが大きく動いて滑っている途中(軌跡に火花を撒く)
+    int arrowHintX_ = 0, arrowHintY_ = 0;   // 直前に送った矢印キーの向き
+    float arrowHintAge_ = 0;
     int pageHint_ = 0;                  // 直前に送ったページ送りのキーの向き(0 = 無し)
     float pageHintAge_ = 0;             // その手がかりを受け取ってからの時間(tick)
     int lastPageRows_ = 0;              // 前回のページ送りで何行ずれたか(同点のときの目安)
     std::vector<uint64_t> prevRowHash_; // 前回の Tick の、行ごとの中身のハッシュ(スクロールの推定用)
+    std::vector<uint64_t> prevRowText_; // 同じ、文字と幅だけのハッシュ
+    std::vector<uint64_t> prevCells_;   // 前回の Tick の、セルごとの文字と幅(横スクロールの推定用)
+    int prevCellCols_ = 0;
     std::vector<uint8_t> prevRowBlank_;
     uint64_t seenScrolls_ = 0;          // 前回の Tick までに読んだスクロールの記録の数
     std::vector<ScrollEvent> scrollBuffer_;

@@ -49,6 +49,8 @@ public:
     std::function<void(const std::u32string& title)> titleChanged;
     // OSC の中身の上限(文字)。超えたら捨てる(base64 で約 1.5MB = 中身で約 1MB)
     static constexpr size_t kOscMax = 1536 * 1024;
+    static constexpr int kParamMax = 65535;       // CSI の値の上限(xterm と同じ)
+    static constexpr size_t kParamCount = 32;     // CSI の値の数の上限
 
     void Feed(const std::vector<char32_t>& text) {
         for(char32_t ch : text) {
@@ -63,7 +65,7 @@ public:
     }
 
 private:
-    enum class State { Ground, Escape, Csi, Osc, OscEscape };
+    enum class State { Ground, Escape, EscapeIntermediate, Csi, Osc, OscEscape, String, StringEscape };
 
     void FeedChar(char32_t ch) {
         if(state_ == State::Ground) {
@@ -85,6 +87,17 @@ private:
                 osc_.clear();
                 oscOverflow_ = false;
                 state_ = State::Osc;
+            } else if(ch == L'P' || ch == L'_' || ch == L'^' || ch == L'X') {
+                // DCS / APC / PM / SOS: 終わりの ST(ESC \)までが 1 つの命令。中身(sixel、kitty の画像、
+                // tmux の素通し、問い合わせの返事など)は使わないので読み捨てる(画面に文字として出さない)
+                state_ = State::String;
+            } else if(ch == L'D') {
+                screen_.Put(0x0A);          // IND: 列はそのまま1行下へ
+                state_ = State::Ground;
+            } else if(ch == L'E') {
+                screen_.Put(0x0D);          // NEL: 次の行の頭へ
+                screen_.Put(0x0A);
+                state_ = State::Ground;
             } else if(ch == L'M') {
                 screen_.ReverseIndex();
                 state_ = State::Ground;
@@ -98,7 +111,45 @@ private:
                 screen_.Reset();            // RIS
                 if(titleChanged) titleChanged(U"");
                 state_ = State::Ground;
+            } else if(ch >= 0x20 && ch <= 0x2f) {
+                // 中間の文字(ESC ( B の「(」など)。最後の文字(0x30〜0x7E)までを 1 つの命令として読む。
+                // ここで終えると、最後の文字(B)が画面に出てしまう(tput sgr0 は ESC ( B ESC [ m を出す)
+                escIntermediate_ = ch;
+                state_ = State::EscapeIntermediate;
+            } else if(ch == 0x1b) {
+                // ESC の後にまた ESC: 新しい命令の始まりとして読み直す
             } else {
+                state_ = State::Ground;
+            }
+            return;
+        }
+
+        if(state_ == State::EscapeIntermediate) {
+            if(ch >= 0x20 && ch <= 0x2f) return;   // 中間の文字が続く(ESC $ ( B など。使わない)
+            if(ch >= 0x30 && ch <= 0x7e) {
+                if(escIntermediate_ == U'(') screen_.DesignateCharset(0, ch);        // G0 の文字集合
+                else if(escIntermediate_ == U')') screen_.DesignateCharset(1, ch);   // G1 の文字集合
+                // ESC # 8(画面を E で埋める)、ESC % G(UTF-8)などは読み捨てる
+                state_ = State::Ground;
+                return;
+            }
+            state_ = ch == 0x1b ? State::Escape : State::Ground;   // 途中で切れた: 捨てる
+            if(state_ == State::Ground) screen_.Put(ch);            // 制御文字(改行など)は効かせる
+            return;
+        }
+
+        if(state_ == State::String || state_ == State::StringEscape) {
+            // ESC \ で終わる。ESC の後が \ でなければ、新しい命令の始まりとして読み直す(終わりが抜けた
+            // 文字列で、後ろの出力をずっと飲み込まないように)。CAN / SUB は文字列を打ち切る
+            if(state_ == State::StringEscape) {
+                state_ = State::Ground;
+                if(ch != L'\\') {
+                    state_ = State::Escape;
+                    FeedChar(ch);
+                }
+            } else if(ch == 0x1b) {
+                state_ = State::StringEscape;
+            } else if(ch == 0x18 || ch == 0x1a) {
                 state_ = State::Ground;
             }
             return;
@@ -130,7 +181,9 @@ private:
 
         if(ch >= L'0' && ch <= L'9') {
             if(number_ < 0) number_ = 0;
-            number_ = number_ * 10 + (ch - L'0');
+            // 値は kParamMax で止める(桁の多い数で int があふれ、カーソルの位置などが負になって
+            // 画面の外へ書かないように。ConPTY を通る出力には来ないが、記録の再生では生の出力が来る)
+            number_ = std::min(number_ * 10 + (int)(ch - L'0'), kParamMax);
             return;
         }
         if(ch == L';') {
@@ -175,6 +228,7 @@ private:
     }
 
     void PushNumber() {
+        if(params_.size() >= kParamCount) { number_ = -1; nextSub_ = false; return; }   // 多すぎる値は捨てる
         params_.push_back(number_ < 0 ? 0 : number_);
         sub_.push_back(nextSub_ ? 1 : 0);
         nextSub_ = false;
@@ -232,6 +286,7 @@ private:
     TerminalScreen& screen_;
     State state_ = State::Ground;
     int lastX_ = 0, lastY_ = 0;   // 前の文字を処理した後のカーソルの位置
+    char32_t escIntermediate_ = 0;   // ESC の後の中間の文字(ESC ( B の「(」)
     std::vector<int> params_;
     std::vector<uint8_t> sub_;     // params_ のそれぞれが、コロンで区切られた下位の値か
     bool nextSub_ = false;

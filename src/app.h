@@ -8,10 +8,12 @@
 //                                                  └─▶ Display(描く)
 #pragma once
 #include "animation.h"
+#include "cast.h"
 #include "display.h"
 #include "ime.h"
 #include "keys.h"
 #include "pty.h"
+#include "recorder.h"
 #include "screen.h"
 #include "selection.h"
 #include "settings.h"
@@ -37,6 +39,7 @@ public:
     CompositionView ime;         // IME の変換中の文字列
     CompositionView committed;   // 確定してシェルへ送った文字列(送り返されてくるまで描き続ける)
     int wheelRemainder = 0;      // ホイールの、まだ1段に満たない回転(単位は OS の層が決める)
+    Recorder recorder;           // 記録(シェルの出力・大きさ・IME などを時刻つきで書き出す。recorder.h)
 
     // OS の層がつなぐもの
     Pty* pty = nullptr;
@@ -48,6 +51,10 @@ public:
     std::function<void(const std::wstring& text)> setClipboard;
     // アプリが付けたタイトル(OSC 0 / 2)か、桁数・行数が変わった。タイトルは AppTitle()。OS の層が、設定の形でタイトルバーに出す
     std::function<void()> titleChanged;
+    // 再生で、記録の大きさ(桁数×行数)が変わった。OS の層は、窓をその大きさに合わせる
+    std::function<void(int columns, int rows)> fitGrid;
+    // 再生の状態(再生中・一時停止・終わり)が変わった。OS の層は、タイトルなどに出す
+    std::function<void()> playbackChanged;
     // アプリが付けたタイトル(制御文字を取り除いたもの。付いていなければ空。リセットで空に戻る)
     const std::wstring& AppTitle() const { return appTitle_; }
 
@@ -56,7 +63,10 @@ public:
 
     // 描くものがあるか(画面の内容が変わった、アニメーション中、描き直しが要る、露出が動いている)。
     // アプリが同期出力で1画面分の書き換えを囲んでいる間は、描かない(SyncHeld)
-    bool WantsFrame() const { return !SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_); }
+    // 再生中は、次の出来事の時刻まで待たずに描き続ける(時刻は Frame で進める)
+    bool WantsFrame() const {
+        return (!SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_)) || PlaybackRunning();
+    }
     // 同期出力(CSI ? 2026 h)で書きかけの画面を待っているか。kSyncTimeout を過ぎたら待たない
     // (l を送らずに止まったアプリで、画面が固まらないように。ほかの端末も同じように時間で打ち切る)
     bool SyncHeld() const;
@@ -130,6 +140,36 @@ public:
     // IME で文字を作るモード(ひらがななど)か
     void SetImeOn(bool on);
 
+    // 記録を始める(out はファイル。いまの画面を最初に書く)・止める
+    void StartRecording(FILE* out, long long unixTime);
+    void StopRecording() { recorder.Stop(); }
+
+    // 再生: 記録(cast.h)を、時刻どおりに画面へ流す。シェルはつながない(pty は nullptr のまま)。
+    // 画面の大きさは記録のとおりにする(窓の大きさでは変えない。fitGrid で窓を合わせてもらう)。
+    // Space で一時停止・再開。ゆっくりにするキーを押している間は、再生もその速さになる(Shift+PageUp などはふつうに効く)
+    void StartPlayback(Cast cast);
+    bool Playing() const { return playing_; }
+    bool PlaybackPaused() const { return playPaused_; }
+    bool PlaybackEnded() const { return playing_ && (playNext_ >= cast_.events.size() || playPos_ >= playEnd_); }
+    bool PlaybackRunning() const { return playing_ && !playPaused_ && !PlaybackEnded(); }
+    // 再生の位置を seconds へ飛ばす(そこまでの出来事を、すぐにまとめて流す。前へは戻れない)
+    void SeekPlayback(double seconds);
+    // 再生を seconds(記録を始めてからの秒)で終える
+    void SetPlaybackEnd(double seconds) { playEnd_ = seconds; }
+    void TogglePlaybackPause();
+    double PlaybackPosition() const { return playPos_; }
+    const Cast& PlaybackCast() const { return cast_; }
+    // 再生を seconds 秒進め、そこまでの出来事を流す(Frame が呼ぶ。テストからも呼ぶ)
+    void AdvancePlayback(double seconds);
+
+    // 書き出し用の時計: 実際の時刻の代わりに、AdvanceVirtualClock で進めた時刻を使う(アニメーション・再生・
+    // 描画の動き。描くのにかかった時間に左右されず、1 フレームずつ同じ間隔で進む)。一度使うと戻さない
+    void UseVirtualClock();
+    void AdvanceVirtualClock(double seconds);
+    bool VirtualClock() const { return virtualClock_; }
+    // いまの時刻(書き出し中は、進めた時刻)
+    Clock::time_point Now() const { return virtualClock_ ? virtualNow_ : Clock::now(); }
+
     // 調査用: 環境変数 AHRT_ANIMLOG にファイル名を入れると、Tick ごとの出現の分類などを追記する
     static FILE* AnimLog();
 
@@ -162,4 +202,17 @@ private:
     int syncHeldFrames_ = 0;          // 調査用: 同期出力を待って描かなかった間に届いた出力の回数
     int packetsSinceTick_ = 0;   // 調査用: 前回の Tick から届いたシェルの出力の回数とバイト数
     size_t bytesSinceTick_ = 0;
+
+    void ApplyCastEvent(const CastEvent& event);
+    void SetPlaybackSize(int columns, int rows);
+    bool virtualClock_ = false;
+    Clock::time_point virtualNow_{};
+    int recordedView_ = 0;           // 記録に最後に書いた、さかのぼって見る位置
+    Cast cast_;                      // 再生している記録
+    bool playing_ = false;
+    bool playPaused_ = false;
+    size_t playNext_ = 0;            // 次に流す出来事
+    double playEnd_ = 1e300;         // ここで再生を終える(SetPlaybackEnd)
+    double playPos_ = 0;             // 再生の位置(記録を始めてからの秒)
+    Clock::time_point playClock_{};  // 再生の位置を最後に進めた時刻
 };

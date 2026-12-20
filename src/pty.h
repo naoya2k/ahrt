@@ -3,6 +3,7 @@
 // 起動と、シェルの出力の受け取りは OS の層が行う(Windows では ConPTY。win32/conpty.h)。
 // 出力は App::OnOutput へ渡す
 #pragma once
+#include "unicode.h"
 #include <string>
 
 class Pty {
@@ -15,4 +16,7 @@ public:
     // 疑似端末そのものが覚えているモードを戻す(端末のリセットのとき)。
     // Windows: ConPTY の中のアプリが出した win32-input-mode(CSI ? 9001 h)を切る
     virtual void ResetModes() {}
+    // 出力の文字の幅の数え方(端末の画面も同じ数え方にしないと、列がずれる)。
+    // 既定は Unicode の規則(forkpty など)。Windows の ConPTY は ConPty の規則
+    virtual WidthRule Widths() const { return WidthRule::Unicode; }
 };

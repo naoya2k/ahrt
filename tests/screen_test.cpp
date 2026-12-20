@@ -7,6 +7,8 @@
 #include "../src/ime.h"
 #include "../src/keys.h"
 #include "../src/app.h"
+#include "../src/recorder.h"
+#include "../src/cast.h"
 #include <cstdio>
 #include <set>
 
@@ -80,6 +82,24 @@ struct RecordingPty : Pty {
 };
 
 // App に端末の出力を流し込む(Display なしで使える所だけをテストする)
+// 何も描かない Display(App の、描画を呼ぶ道すじを試すため)
+struct NullDisplay : Display {
+    void Draw(const TerminalScreen&, const VisualTerminal&, const Selection&) override {}
+    void WaitForFrame() override {}
+    void ExpectChange() override {}
+    void SetTimeScale(float) override {}
+    bool CompositionAnimating() const override { return false; }
+    bool ExposureAdapting() const override { return false; }
+    void SetComposition(const CompositionView&) override {}
+    void SetImeOn(bool) override {}
+    bool ImeOn() const override { return false; }
+    bool SetCellMetrics(const CellMetrics&) override { return false; }
+    void SetLook(const DisplayLook&) override {}
+    void InkCenter(char32_t, int, float& cx, float& cy) override { cx = cy = 0; }
+    int Palette(char32_t, Color*, int) override { return 0; }
+    DisplayStats Stats() const override { return {}; }
+};
+
 static void FeedApp(App& app, const std::string& bytes) {
     std::vector<char32_t> text;
     Utf8Decoder utf8;
@@ -98,6 +118,59 @@ int main() {
     CHECK(CharWidth(0x3099) == 0);         // 結合濁点
     CHECK(CharWidth(0x20BB7) == 2);        // 𠮷
     CHECK(CharWidth(0x1F600) == 2);        // 😀
+    // 絵文字の領域は East Asian Width に従う(ConPTY・wcwidth と同じ)。文字の形が既定のものは半角
+    CHECK(CharWidth(0x1F525) == 2);        // 🔥
+    CHECK(CharWidth(0x1F389) == 2);        // 🎉
+    CHECK(CharWidth(0x1F56F) == 1);        // 🕯
+    CHECK(CharWidth(0x1F321) == 1);        // 🌡
+    CHECK(CharWidth(0x1F5A5) == 1);        // 🖥
+    CHECK(CharWidth(0x1F5A4) == 2);        // 🖤
+    CHECK(CharWidth(0x1F6E0) == 1);        // 🛠
+    CHECK(CharWidth(0x1F004) == 2);        // 🀄
+    CHECK(CharWidth(0x1F170) == 1);        // 🅰
+    CHECK(CharWidth(0x1F947) == 2);        // 🥇
+    CHECK(CharWidth(0x1FAE0) == 2);        // 🫠
+    CHECK(CharWidth(0x3248) == 1);         // ㉈(曖昧幅)
+    CHECK(CharWidth(0x200D) == 0);         // ZWJ
+    CHECK(CharWidth(0x1160) == 0);         // ハングルの字母の中声
+    CHECK(CharWidth(0x00AD) == 1);         // ソフトハイフン
+    CHECK(CharWidth(0x1F1EF) == 1);        // 国旗を作る文字(Unicode では N)
+    // ConPTY の規則: 幅 0 の文字が無く、国旗を作る文字は 2。ほかは Unicode と同じ
+    CHECK(CharWidth(0x301, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(0x200D, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(0xFE0F, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(0x3099, WidthRule::ConPty) == 2);    // 結合濁点(East Asian Width は W)
+    CHECK(CharWidth(0x1F1EF, WidthRule::ConPty) == 2);
+    CHECK(CharWidth(0x1F56F, WidthRule::ConPty) == 1);
+    CHECK(CharWidth(U'あ', WidthRule::ConPty) == 2);
+    CHECK(IsDefaultIgnorable(0x200D) && IsDefaultIgnorable(0xFE0F) && IsDefaultIgnorable(0xE0020));
+    CHECK(!IsDefaultIgnorable(0x301) && !IsDefaultIgnorable(U'a') && !IsDefaultIgnorable(0x1F1EF));
+
+    Test("文字の幅の規則: 画面と記録");
+    {
+        // ConPTY は e + ◌́ を 2 桁に置いて、そのまま送ってくる。続く文字を ConPTY と同じ桁に置く
+        Term c;
+        c.screen.SetWidthRule(WidthRule::ConPty);
+        c.Feed("Ae\xcc\x81" "B\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5" "C");
+        CHECK(c.At(3).ch == U'B' && c.At(8).ch == U'C');
+        c.screen.Reset();   // リセットでは変えない
+        CHECK(c.screen.GetWidthRule() == WidthRule::ConPty);
+        // Unicode の規則: 結合文字は前の文字に重なる(いまは読み捨て)、国旗の文字は 1 桁
+        Term u;
+        u.Feed("Ae\xcc\x81" "B\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5" "C");
+        CHECK(u.At(2).ch == U'B' && u.At(5).ch == U'C');
+        // 記録の規則: 書いてあればそれ、AHRT の古い記録("cell" だけ)は ConPty、ほかは Unicode
+        auto rule = [](const char* text) {
+            Cast cast;
+            std::string error;
+            ParseCast(text, cast, error);
+            return CastWidthRule(cast);
+        };
+        const char* head = "{\"version\": 2, \"width\": 80, \"height\": 24}\n";
+        CHECK(rule((std::string(head) + "[0.1, \"ahrt\", \"cell 8x19\"]\n").c_str()) == WidthRule::ConPty);
+        CHECK(rule((std::string(head) + "[0.1, \"ahrt\", \"widths unicode\"]\n[0.1, \"ahrt\", \"cell 8x19\"]\n").c_str()) == WidthRule::Unicode);
+        CHECK(rule((std::string(head) + "[0.1, \"o\", \"hi\"]\n").c_str()) == WidthRule::Unicode);
+    }
 
     Test("Utf8Decoder: 分割入力と不正入力");
     {
@@ -1233,9 +1306,10 @@ int main() {
         for(int x = 0; x <= 7; ++x) CHECK(!newNow(x, 0) && moving(x, 0));
 
         // 大量の書き直し(3行以上)では、同じ文字があっても移動にしない(横へ飛び交わない)
-        // (新しく書かれる文字が30文字を超えるように、長い行を4行にする。1行に約12文字が新しくなる)
+        // (新しく書かれる文字が30文字を超えるように、長い行を4行にする。1行に約12文字が新しくなる)。
+        // 行ごと同じだけずれた書き直しは横スクロールになるので、どのずれでもそろわない並びにする
         const std::string before = "00 ff 00 ff 00 ff 00 ff 00 ff 00 ff";
-        const std::string after  = "f00 ff 00 ff 00 ff 00 ff 00 ff 00 f";
+        const std::string after  = "0f f0 0f f0 0f f0 0f f0 0f f0 0f f0";
         t.Feed("\x1b[2;1H" + before + "\r\n" + before + "\r\n" + before + "\r\n" + before);
         settle();
         t.Feed("\x1b[2;1H" + after + "\r\n" + after + "\r\n" + after + "\r\n" + after);
@@ -1250,6 +1324,16 @@ int main() {
         v.Tick(t.screen, 4);
         CHECK(v.stats.rewrittenMoves == 5);   // どちらか一方のずれ(5文字)だけ
         CHECK(v.stats.written == 1);
+
+        // 背景色だけ変えて同じ行を書き直した(emacs のリージョンの強調): 同じ文字がくり返す行でも、
+        // たまたま合うずれで滑らせず、その場のまま
+        settle();
+        t.Feed("\x1b[3;1H\x1b[2K    case 0: r = 1; g = f; b = 0; break;");
+        settle();
+        t.Feed("\x1b[3;1H\x1b[44m    case 0: r = 1; g = f; b = 0; break;\x1b[0m");
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.rewrittenMoves == 0 && v.stats.moved == 0 && v.stats.written == 0);
+        CHECK(v.stats.restyled == 24);
 
         // 設定で無効にすれば、従来どおり新しい文字として出る
         v.config.rewriteAsMove = false;
@@ -1444,6 +1528,84 @@ int main() {
         CHECK(!v.Bell().active);                 // 0.4秒ほどで終わる
         for(int i = 0; i < 1000 && animating; ++i) animating = v.Tick(t.screen, 4);
         CHECK(!animating);                       // カーソルの明滅も止まれば、アニメーションが止まる
+    }
+
+    Test("スクロール: 画面全体をスクロールしてから範囲の外を書き直した(ConPTY)ときは、動いた範囲だけを滑らせる");
+    {
+        // vim で窓を上下に分け、上の窓だけをスクロールしたとき、ConPTY は画面全体を1行スクロールしてから、
+        // 下の窓を元どおりに書き直して送ってくる。下の窓は動いていないので、滑らせない
+        // (同じ文字の上に運ばれて ID が残った文字も、その場に置く)
+        const int split = kRows / 2;
+        auto top = [](int i) { return "top line " + std::to_string(i); };
+        auto bottom = [](int i) { return "bottom window " + std::to_string(i % 3); };
+        Term t;
+        VisualTerminal v;
+        for(int y = 0; y < kRows; ++y) t.Feed((y ? "\r\n" : "") + (y < split ? top(y) : bottom(y)));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);   // 効果を終わらせる
+        t.Feed("\x1b[" + std::to_string(kRows) + ";1H\r\n");   // 画面全体を1行スクロール
+        t.Feed("\x1b[" + std::to_string(split) + ";1H\x1b[K" + top(split));   // 上の窓の空いた行
+        for(int y = split; y < kRows; ++y)                     // 下の窓を元どおりに
+            t.Feed("\x1b[" + std::to_string(y + 1) + ";1H\x1b[K" + bottom(y));
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.scrollNarrowed == 1);
+        const VisualGlyph* up = v.Find(t.At(0, 0).id);             // 上の窓の文字は滑る
+        CHECK(up && up->Anim(AnimKind::Move).active);
+        int sliding = 0;
+        for(int y = split; y < kRows; ++y)
+            for(int x = 0; x < kColumns; ++x) {
+                const VisualGlyph* g = t.At(x, y).id ? v.Find(t.At(x, y).id) : nullptr;
+                if(g && g->Anim(AnimKind::Move).active) ++sliding;
+            }
+        CHECK(sliding == 0);
+
+        // 本当に画面全体がスクロールしたとき(下に新しい行が出ただけ)は、絞らない
+        Term u;
+        VisualTerminal w;
+        for(int y = 0; y < kRows; ++y) u.Feed((y ? "\r\n" : "") + top(y));
+        for(int i = 0; i < 1000; ++i) w.Tick(u.screen, 4);
+        u.Feed("\r\n" + top(kRows));
+        w.Tick(u.screen, 4);
+        CHECK(w.stats.scrollNarrowed == 0 && w.stats.scrollDelta == -1);
+    }
+
+    Test("スクロールの推定: 左右に分けた窓の片方だけのページ送りは、行をまるごと滑らせない");
+    {
+        // emacs の C-x 3 で右の窓だけを C-v。ConPTY は右の窓の列だけを書き直して送ってくる。
+        // 前に画面全体のページ送りでページの大きさを覚えていると、行が一致しなくても、ページ送りの
+        // キーの手がかりで滑らせていた(左の窓まで滑る)
+        Term t;
+        VisualTerminal v;
+        auto at = [](int y, int x) { return "\x1b[" + std::to_string(y + 1) + ";" + std::to_string(x + 1) + "H"; };
+        auto full = [](int i) { return "full width line number " + std::to_string(i) + " with some text"; };
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, 0) + full(y));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        // 画面全体のページ送り(重なる行が残るので、行の一致から推定でき、ページの大きさを覚える)
+        const int page = kRows - 3;
+        v.HintPage(+1);
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, 0) + "\x1b[K" + full(y + page));
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.inferredScroll && v.stats.scrollDelta == -page);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+
+        // 左右に分ける: 左の窓(0〜39 列)と右の窓(40 列〜)
+        const int half = kColumns / 2;
+        auto left = [](int i) { return "left window " + std::to_string(i); };
+        auto right = [](int i) { return "right window line " + std::to_string(i); };
+        t.Feed("\x1b[2J");
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, 0) + left(y) + at(y, half) + right(y));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        // 右の窓だけを、重なる行の無いページへ送る(右の窓の列だけを書き直す)
+        v.HintPage(+1);
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, half) + "\x1b[K" + right(y + 100));
+        v.Tick(t.screen, 4);
+        CHECK(!v.stats.inferredScroll && v.stats.inferSplit);
+        int sliding = 0;
+        for(int y = 0; y < kRows; ++y)
+            for(int x = 0; x < half; ++x) {
+                const VisualGlyph* g = t.At(x, y).id ? v.Find(t.At(x, y).id) : nullptr;
+                if(g && g->Anim(AnimKind::Move).active) ++sliding;
+            }
+        CHECK(sliding == 0);   // 左の窓は動かない
     }
 
     Test("スクロール: 押し出された行は範囲の外へ流れ去り、空いた所の行は外から滑り込む");
@@ -1701,6 +1863,21 @@ int main() {
             CHECK(mode && !mode->Anim(AnimKind::Move).active);
         }
 
+        // 縞模様(Csvi): 背景色は画面の行に付いたまま、文字だけが1行ずれる書き直しも、スクロールとみなす
+        {
+            Term d;
+            VisualTerminal w;
+            auto rows = [&](int first) {   // 偶数行は暗い背景。中身は first 番目から
+                for(int r = 0; r < 20; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + (r % 2 ? "\x1b[48;5;235m" : "\x1b[m") +
+                           text(first + r) + "\x1b[K\x1b[m");
+            };
+            rows(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            rows(1);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
+        }
         // 中身がまったく別のものに変わったとき(重なる行が無い)は、スクロールとみなさない
         t.Feed("\x1b[2J");
         for(int r = 0; r < 20; ++r) t.Feed("\x1b[" + std::to_string(r + 1) + ";1Hcompletely different " + std::to_string(r));
@@ -1708,6 +1885,107 @@ int main() {
         CHECK(!v.stats.inferredScroll);
     }
 
+    Test("横スクロールの推定: 行を全部書き直して列がずれたら(Csvi の列の移動)、行ごと横に滑らせる");
+    {
+        auto cell = [](int n) { std::string s = "c" + std::to_string(1000 + n); return s + std::string(10 - s.size(), ' '); };
+        auto table = [&](Term& d, int firstCol, bool stripe) {   // 20 行 × 8 列。各セルは 10 桁
+            for(int r = 0; r < 20; ++r) {
+                std::string line;
+                for(int k = 0; k < 8; ++k) line += cell((firstCol + k) * 100 + r);   // 縦にずらしても一致しない中身
+                d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + (stripe && r % 2 ? "\x1b[48;5;235m" : "\x1b[m") + line + "\x1b[K\x1b[m");
+            }
+        };
+        {
+            Term d;
+            VisualTerminal w;
+            table(d, 0, true);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            table(d, 1, true);   // 1 列ぶん右へ: 中身は 10 桁左へ
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 10 && w.stats.hScrollRows == 20 && !w.stats.inferredScroll);
+            const VisualGlyph* g = w.Find(d.At(0, 5).id);   // 前は 11 桁目にあった文字: 右から滑ってくる
+            CHECK(g && g->Anim(AnimKind::Move).active && g->Anim(AnimKind::Move).fromX == 10 * kCellWidth);
+            CHECK(w.stats.vanishFireworks == 0);
+        }
+        {   // 設定で切れる
+            Term d;
+            VisualTerminal w;
+            w.config.inferHScroll = false;
+            table(d, 0, false);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            table(d, 1, false);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 0);
+        }
+        {   // 一部だけが横に動いた(テトリスのブロック): 壁などはずらさずに合うので、横スクロールとみなさない
+            Term d;
+            VisualTerminal w;
+            auto board = [&](int pos) {
+                for(int r = 0; r < 10; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H|" + std::string(pos, '.') + "[]" + std::string(20 - pos, '.') + "|  score line " + std::to_string(r));
+            };
+            board(4);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            board(6);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 0);
+        }
+    }
+    Test("スクロールの推定: くり返しの多い表、すかすかの行、一部だけ動く画面");
+    {
+        // 4種類の行が不規則にくり返す表(Csvi の取引履歴など)を、1行ずらして書き直す: 縦のスクロール
+        {
+            Term d;
+            VisualTerminal w;
+            const int kinds[] = {1, 2, 3, 2, 0, 1, 2, 2, 1, 3, 2, 1, 2, 2, 1, 0, 2, 3, 1, 2};
+            auto row = [&](int n) { return "stock " + std::to_string(7000 + kinds[n % 20] * 111) + "   \"   \"   \""; };
+            auto draw = [&](int first) {
+                for(int r = 0; r < 16; ++r) d.Feed("\x1b[" + std::to_string(r + 2) + ";1H" + row(first + r) + "\x1b[K");
+            };
+            d.Feed("\x1b[1;1Hheader line");
+            draw(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            draw(1);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
+        }
+        // 空白の多い行(" と数字だけ)の表を、列の幅だけ横にずらして書き直す: 横のスクロール
+        {
+            Term d;
+            VisualTerminal w;
+            auto table = [&](int firstCol) {
+                for(int r = 0; r < 12; ++r) {
+                    std::string line;
+                    for(int k = 0; k < 6; ++k) {
+                        int col = firstCol + k;
+                        std::string cell = col < 4 ? "\"" : std::to_string(100 * col + r);
+                        line += cell + std::string(12 - cell.size(), ' ');
+                    }
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + line + "\x1b[K");
+                }
+            };
+            table(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            table(1);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 12);
+        }
+        // 動かない景色の中で、小さな絵が3行ぶん1桁動く(ASCII アートのアニメーション): 横スクロールではない
+        {
+            Term d;
+            VisualTerminal w;
+            for(int r = 0; r < 12; ++r) d.Feed("\x1b[" + std::to_string(r + 1) + ";1H~~~ water ~~~ line " + std::to_string(r) + " ~~~");
+            auto fish = [&](int x) {
+                for(int r = 0; r < 3; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 14) + ";1H\x1b[2K\x1b[" + std::to_string(r + 14) + ";" + std::to_string(x + 1) + "H><((('>");
+            };
+            fish(10);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            fish(11);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.hScroll == 0);
+        }
+    }
     Test("代替画面 1049: 保存・切り替え・消去・復元");
     {
         Term t;
@@ -2389,6 +2667,374 @@ int main() {
         CHECK(ok);
     }
 
+    Test("記録: JSON の文字列、切れた UTF-8、asciicast v2 の行");
+    {
+        CHECK(Recorder::JsonString("a\"b\\c") == "\"a\\\"b\\\\c\"");
+        CHECK(Recorder::JsonString("\x1b[1m\r\n\t") == "\"\\u001b[1m\\r\\n\\t\"");
+        CHECK(Recorder::JsonString("\xe3\x81\x82") == "\"\xe3\x81\x82\"");          // あ はそのまま
+        CHECK(Recorder::JsonString("x\xff" "y") == "\"x\\ufffdy\"");               // 正しくないバイト
+        CHECK(Recorder::JsonString("\xed\xa0\x80") == "\"\\ufffd\\ufffd\\ufffd\"");  // サロゲート
+        CHECK(Recorder::IncompleteUtf8Tail("ab") == 0);
+        CHECK(Recorder::IncompleteUtf8Tail("a\xe3") == 1);
+        CHECK(Recorder::IncompleteUtf8Tail("a\xe3\x81") == 2);
+        CHECK(Recorder::IncompleteUtf8Tail("a\xe3\x81\x82") == 0);
+        CHECK(Recorder::IncompleteUtf8Tail("\xf0\x9f\x98") == 3);
+
+        const char* path = "bin/recorder_test.cast";
+        Recorder rec;
+        Recorder::Clock::time_point t0{};
+        double seconds = 0;
+        rec.now = [&] { return t0 + std::chrono::duration_cast<Recorder::Clock::duration>(std::chrono::duration<double>(seconds)); };
+        rec.Output("lost");   // 始める前は書かない
+        rec.Start(std::fopen(path, "wb"), 80, 25, 1700000000, "");
+        CHECK(rec.Active());
+        seconds = 0.5;
+        rec.Output("a\xe3\x81");   // あ が 2 回に分かれて届く
+        seconds = 0.75;
+        rec.Output("\x82" "b");
+        seconds = 1;
+        rec.Resize(100, 30);
+        rec.Mark("enter");
+        rec.Stop();
+        CHECK(!rec.Active());
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        CHECK(text ==
+              "{\"version\": 2, \"width\": 80, \"height\": 25, \"timestamp\": 1700000000, \"env\": {\"TERM\": \"xterm-256color\"}}\n"
+              "[0.500000, \"o\", \"a\"]\n"
+              "[0.750000, \"o\", \"\xe3\x81\x82" "b\"]\n"
+              "[1.000000, \"r\", \"100x30\"]\n"
+              "[1.000000, \"ahrt\", \"enter\"]\n");
+    }
+
+    Test("記録: いまの画面を描く出力(Snapshot)を流すと、同じ画面になる");
+    {
+        Term a;
+        a.Feed("plain \x1b[1;31mred bold\x1b[0m \x1b[3;4:3;48;2;1;2;3mx\x1b[0m\r\n");
+        a.Feed("\xe6\x97\xa5\xe6\x9c\xac \x1b[44m  \x1b[0m end\r\n\r\n\x1b[7mrev\x1b[0m");
+        a.Feed("\x1b[5;7H");
+        Term b;
+        b.Feed(Recorder::Snapshot(a.screen));
+        bool same = true;
+        for(int y = 0; y < a.screen.Rows(); ++y)
+            for(int x = 0; x < a.screen.Columns(); ++x) {
+                const TerminalCell &p = a.At(x, y), &q = b.At(x, y);
+                if(p.ch != q.ch || p.fg != q.fg || p.bg != q.bg || p.width != q.width || p.bold != q.bold ||
+                   p.italic != q.italic || p.underline != q.underline) {
+                    if(same) std::printf("  differs at %d,%d\n", x, y);
+                    same = false;
+                }
+            }
+        CHECK(same);
+        CHECK(b.screen.CursorX() == 6 && b.screen.CursorY() == 4);
+        Term alt;
+        alt.Feed("\x1b[?1049h\x1b[?25lA");
+        Term c;
+        c.Feed(Recorder::Snapshot(alt.screen));
+        CHECK(c.screen.AlternateScreen() && !c.screen.CursorVisible() && c.At(0, 0).ch == U'A');
+    }
+
+    Test("記録: App が出力・大きさ・Enter を書く");
+    {
+        const char* path = "bin/recorder_app_test.cast";
+        App app;
+        FeedApp(app, "before");
+        app.StartRecording(std::fopen(path, "wb"), 0);
+        app.OnOutput("hi");
+        app.ResizeToClient(50 * app.cell.width, 20 * app.cell.height);
+        app.KeyDown(Key::Enter, KeyModifiers{});
+        app.StopRecording();
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        CHECK(text.find("\"o\", \"\\u001b[0m\\u001b[H\\u001b[2J\\u001b[1H\\u001b[0mbefore") != std::string::npos);   // いまの画面
+        CHECK(text.find("\"ahrt\", \"cell ") != std::string::npos);
+        CHECK(text.find("\"o\", \"hi\"]") != std::string::npos);
+        CHECK(text.find("\"r\", \"50x20\"]") != std::string::npos);
+        CHECK(text.find("\"ahrt\", \"enter\"]") != std::string::npos);
+    }
+    Test("再生: 記録の読み込み(JSON の文字列、見出し、壊れた行)");
+    {
+        std::string s;
+        size_t pos = 0;
+        CHECK(ParseJsonString("\"a\\\"b\\\\\\n\\u001b\\u65e5\"", pos, s) && s == "a\"b\\\n\x1b\xe6\x97\xa5");
+        pos = 0;
+        CHECK(ParseJsonString("\"\\ud83d\\ude00\"", pos, s) && s == "\xf0\x9f\x98\x80");   // サロゲートの組
+        pos = 0;
+        CHECK(ParseJsonString("\"\\ud83dx\"", pos, s) && s == "\xef\xbf\xbdx");            // 組でなければ U+FFFD
+        pos = 0;
+        CHECK(!ParseJsonString("\"unterminated", pos, s));
+
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 100, \"height\": 30}\n"
+                        "[0.5, \"o\", \"hi\"]\n"
+                        "broken line\n"
+                        "\n"
+                        "[0.25, \"r\", \"90x20\"]\n"          // 時刻が戻ったら前にそろえる
+                        "[1.0, \"ahrt\", \"enter\"]",
+                        cast, error));
+        CHECK(cast.width == 100 && cast.height == 30 && cast.events.size() == 3);
+        CHECK(cast.events[0].type == "o" && cast.events[0].data == "hi" && cast.events[0].time == 0.5);
+        CHECK(cast.events[1].type == "r" && cast.events[1].time == 0.5);
+        CHECK(cast.Length() == 1.0);
+        CHECK(!ParseCast("{\"version\": 3, \"term\": {\"cols\": 80, \"rows\": 24}}\n", cast, error));
+        CHECK(!ParseCast("[0.1, \"o\", \"x\"]\n", cast, error));
+        CHECK(!ParseCast("", cast, error));
+
+        // 記録したものを読むと、同じ出来事になる
+        const char* path = "bin/cast_roundtrip.cast";
+        Recorder rec;
+        rec.Start(std::fopen(path, "wb"), 80, 24, 0, "");
+        std::string tricky = "\x1b[31m\"q\"\\ \xe6\x97\xa5\r\n\x7f";
+        rec.Output(tricky);
+        rec.Mark("ime 1 10 10 \xe3\x81\x82 \xe3\x81\x84");
+        rec.Stop();
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        CHECK(ParseCast(text, cast, error) && cast.events.size() == 2 && cast.events[0].data == tricky &&
+              cast.events[1].data == "ime 1 10 10 \xe3\x81\x82 \xe3\x81\x84");
+    }
+
+    Test("再生: 時刻どおりに流す。大きさは記録のとおり。Space で一時停止。シェルへは何も送らない");
+    {
+        struct WritePty : Pty {
+            std::string written;
+            void Write(const std::string& s) override { written += s; }
+            void Resize(int, int) override {}
+        };
+        Cast cast;
+        cast.width = 40;
+        cast.height = 10;
+        cast.events = {{0.1, "o", "one"}, {0.2, "r", "30x8"}, {0.3, "o", "\r\ntwo"}, {0.5, "ahrt", "enter"}};
+        App app;
+        int fit = 0, changed = 0, fitCols = 0, fitRows = 0;
+        app.fitGrid = [&](int c, int r) { ++fit; fitCols = c; fitRows = r; };
+        app.playbackChanged = [&] { ++changed; };
+        app.StartPlayback(cast);
+        CHECK(app.Playing() && app.PlaybackRunning() && app.WantsFrame());
+        CHECK(app.screen.Columns() == 40 && app.screen.Rows() == 10 && fitCols == 40 && fitRows == 10);
+        app.ResizeToClient(100 * app.cell.width, 50 * app.cell.height);   // 窓の大きさでは変えない
+        CHECK(app.screen.Columns() == 40 && app.screen.Rows() == 10);
+        app.AdvancePlayback(0.05);
+        CHECK(app.screen.CellAt(0, 0).ch == U' ');
+        app.AdvancePlayback(0.1);   // 0.15 秒: "one" まで
+        CHECK(app.screen.CellAt(0, 0).ch == U'o' && app.screen.CellAt(2, 0).ch == U'e');
+        CHECK(app.screen.Columns() == 40);
+        app.TypeChar(U' ', false);   // 一時停止: 進めても流れない
+        CHECK(app.PlaybackPaused() && !app.PlaybackRunning());
+        app.AdvancePlayback(1.0);
+        CHECK(app.screen.Columns() == 40 && app.PlaybackPosition() < 0.2);
+        app.TypeChar(U' ', false);   // 再開
+        app.AdvancePlayback(0.2);    // 0.35 秒: 大きさの変更と "two"
+        CHECK(app.screen.Columns() == 30 && app.screen.Rows() == 8 && fitCols == 30 && fitRows == 8);
+        CHECK(app.screen.CellAt(0, 1).ch == U't');
+        CHECK(!app.PlaybackEnded());
+        app.AdvancePlayback(1.0);
+        CHECK(app.PlaybackEnded() && !app.PlaybackRunning() && app.PlaybackPosition() == 0.5);
+        CHECK(changed >= 4);   // 始め・一時停止・再開・終わり
+        // 打った文字やキーは、シェルへ送らない(pty があっても)
+        WritePty pty;
+        app.pty = &pty;
+        app.TypeChar(U'x', false);
+        app.KeyDown(Key::Enter, KeyModifiers{});
+        CHECK(pty.written.empty());
+    }
+
+    Test("再生: IME の変換中の文字列と確定を流す");
+    {
+        Cast cast;
+        cast.events = {{0.1, "ahrt", "ime-start"},
+                       {0.2, "ahrt", "ime 1 10 10 \xe3\x81\x82\xe3\x81\x84"},
+                       {0.3, "ahrt", "commit \xe3\x81\x82\xe3\x81\x84"},
+                       {0.4, "ahrt", "ime-end"}};
+        App app;
+        NullDisplay display;
+        app.display = &display;
+        app.StartPlayback(cast);
+        app.AdvancePlayback(0.25);
+        CHECK(app.ime.active && app.ime.text == U"\u3042\u3044" && app.ime.caret == 1);
+        CHECK(app.ime.target.size() == 2 && app.ime.target[0] == 1 && app.ime.target[1] == 0);
+        app.AdvancePlayback(0.1);
+        CHECK(!app.ime.active && app.committed.active && app.committed.text == U"\u3042\u3044");
+        app.AdvancePlayback(0.1);
+        CHECK(app.PlaybackEnded() && !app.ime.active);
+    }
+    Test("記録と再生: さかのぼって見る位置(ホイールなど)");
+    {
+        std::string lines;
+        for(int i = 0; i < 60; ++i) lines += "line " + std::to_string(i) + "\r\n";
+        const char* path = "bin/recorder_view_test.cast";
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        app.StartRecording(std::fopen(path, "wb"), 0);
+        app.OnOutput(lines);
+        app.Frame(true);
+        app.ScrollViewBy(5);   // ホイールでさかのぼる
+        app.Frame(true);
+        app.Frame(true);       // 変わっていなければ書かない
+        app.ScrollViewBy(-5);
+        app.Frame(true);
+        app.StopRecording();
+        std::FILE* in = std::fopen(path, "rb");
+        std::string text;
+        for(int ch; in && (ch = std::fgetc(in)) != EOF;) text += (char)ch;
+        if(in) std::fclose(in);
+        std::remove(path);
+        size_t at5 = text.find("\"ahrt\", \"view 5\"]"), at0 = text.find("\"ahrt\", \"view 0\"]");
+        CHECK(at5 != std::string::npos && at0 != std::string::npos && at5 < at0);
+        CHECK(text.find("view 5", at5 + 20) == std::string::npos);   // 1 回だけ
+
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast(text, cast, error));
+        App player;
+        player.display = &display;
+        player.Start();
+        player.StartPlayback(cast);
+        bool sawBack = false;
+        for(const CastEvent& e : cast.events) {
+            player.AdvancePlayback(e.time - player.PlaybackPosition() + 1e-6);
+            if(e.data == "view 5") sawBack = player.screen.ViewOffset() == 5;
+        }
+        CHECK(sawBack && player.screen.ViewOffset() == 0 && player.PlaybackEnded());
+    }
+    Test("書き出し: 仮想の時計で 1 フレームずつ進める");
+    {
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 20, \"height\": 5}\n"
+                        "[0.5, \"o\", \"A\"]\n[1.0, \"o\", \"B\"]\n", cast, error));
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        app.UseVirtualClock();
+        app.StartPlayback(cast);
+        int frameA = -1, frameB = -1;
+        for(int frame = 0; frame < 120 && !app.PlaybackEnded(); ++frame) {
+            app.Frame(true);
+            if(frameA < 0 && app.screen.CellAt(0, 0).ch == U'A') frameA = frame;
+            if(frameB < 0 && app.screen.CellAt(1, 0).ch == U'B') frameB = frame;
+            app.AdvanceVirtualClock(1.0 / 60);
+        }
+        // 実際の時刻(このループはすぐ終わる)ではなく、進めた時刻で届く: 0.5 秒 = 30 フレーム目、1 秒 = 60 フレーム目
+        CHECK(frameA == 30 || frameA == 31);
+        CHECK(frameB == 60 || frameB == 61);
+        app.TogglePlaybackPause();   // 書き出し中は止めない
+        CHECK(!app.PlaybackPaused());
+    }
+    Test("再生: 途中から(SeekPlayback)、長さを決めて(SetPlaybackEnd)");
+    {
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 20, \"height\": 5}\n"
+                        "[1.0, \"o\", \"A\"]\n[2.0, \"o\", \"B\"]\n[3.0, \"o\", \"C\"]\n", cast, error));
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        app.StartPlayback(cast);
+        app.SeekPlayback(1.5);   // A はすぐに出る
+        CHECK(app.screen.CellAt(0, 0).ch == U'A' && app.screen.CellAt(1, 0).ch == U' ');
+        CHECK(app.PlaybackPosition() == 1.5 && app.PlaybackRunning());
+        app.SetPlaybackEnd(2.5);
+        app.AdvancePlayback(5.0);   // 2.5 で終わる: B は出て、C は出ない
+        CHECK(app.screen.CellAt(1, 0).ch == U'B' && app.screen.CellAt(2, 0).ch == U' ');
+        CHECK(app.PlaybackEnded() && app.PlaybackPosition() == 2.5);
+    }
+    Test("壊れた入力: 大きすぎる CSI の値、1 桁の画面、壊れた記録");
+    {
+        Term t;
+        // 桁の多い値で int があふれ、カーソルが負になって画面の外へ書かないこと
+        t.Feed("\x1b[2147483647C" "a");
+        CHECK(t.screen.CursorX() == kColumns - 1);
+        t.Feed("\x1b[99999999999999999999D" "b");
+        CHECK(t.screen.CursorX() == 1 && t.At(0, 0).ch == U'b');
+        t.Feed("\x1b[99999999999;99999999999H" "c\x1b[1;99999999999r\x1b[99999999999L\x1b[99999999999@");
+        std::string many = "\x1b[";
+        for(int i = 0; i < 100000; ++i) many += "1;";
+        t.Feed(many + "m" "d");   // 値の多すぎる SGR は捨てる(落ちない)
+        CHECK(true);
+
+        // 1 桁の画面は 2 桁にする(全角が入らず、後ろ半分が行の外へはみ出すので)
+        Term narrow;
+        narrow.screen.Resize(1, 3);
+        CHECK(narrow.screen.Columns() == 2);
+        narrow.Feed("\xe6\x97\xa5\xe6\x97\xa5x");   // 日日x
+        CHECK(narrow.At(0, 0).ch == U'日' && narrow.At(0, 1).ch == U'日');
+
+        // 記録: 無限大や途方もない時刻の行は捨てる
+        Cast cast;
+        std::string error;
+        CHECK(ParseCast("{\"version\": 2, \"width\": 1, \"height\": 5}\n[inf, \"o\", \"a\"]\n[1e300, \"o\", \"b\"]\n"
+                        "[nan, \"o\", \"c\"]\n[1.5, \"o\", \"d\"]\n", cast, error));
+        CHECK(cast.events.size() == 1 && cast.events[0].data == "d" && cast.Length() == 1.5);
+
+        // 再生中は、記録の中の OSC 52 でクリップボードに書かない(仕込まれたコマンドを貼らせないように)
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.Start();
+        std::vector<std::wstring> clip;
+        app.setClipboard = [&](const std::wstring& s) { clip.push_back(s); };
+        CHECK(ParseCast("{\"version\": 2, \"width\": 20, \"height\": 5}\n"
+                        "[0.1, \"o\", \"\\u001b]52;c;5pel5pys6Kqe\\u0007x\"]\n[0.2, \"ahrt\", \"view 99999999999999\"]\n",
+                        cast, error));
+        app.StartPlayback(cast);
+        app.AdvancePlayback(1.0);
+        CHECK(clip.empty() && app.screen.CellAt(0, 0).ch == U'x' && app.PlaybackEnded());
+    }
+    Test("DCS / APC / PM / SOS の文字列は読み捨てる。ESC D / ESC E");
+    {
+        Term t;
+        auto row = [&](int y, int n) { std::u32string s; for(int x = 0; x < n; ++x) s += t.At(x, y).ch; return s; };
+        // sixel(DCS)、kitty の画像(APC)、PM、SOS: 中身を画面に出さない
+        t.Feed("a\x1bPq#0;2;0;0;0#0~~@@\x1b\\b\x1b_Gf=24,s=1;AAAA\x1b\\c\x1b^pm\x1b\\d\x1bXsos\x1b\\e");
+        CHECK(row(0, 6) == U"abcde ");
+        // 終わりの抜けた文字列は、次の ESC の命令で打ち切る(後ろの出力を飲み込まない)
+        t.Feed("\r\n\x1bPbroken\x1b[1mf");
+        CHECK(row(1, 2) == U"f " && t.At(0, 1).bold);
+        // CAN で打ち切る
+        t.Feed("\r\n\x1bPxyz\x18g");
+        CHECK(row(2, 2) == U"g ");
+        // ESC D は列をそのまま1行下へ、ESC E は次の行の頭へ
+        t.Feed("\x1b[5;3Hh\x1b" "Di\x1b" "Ej");
+        CHECK(t.At(2, 4).ch == U'h' && t.At(3, 5).ch == U'i' && t.At(0, 6).ch == U'j');
+    }
+
+    Test("ESC の中間の文字(ESC ( B など)と、DEC の罫線の文字集合");
+    {
+        Term t;
+        auto row = [&](int y, int n) { std::u32string s; for(int x = 0; x < n; ++x) s += t.At(x, y).ch; return s; };
+        // tput sgr0 の ESC ( B ESC [ m: B を画面に出さない
+        t.Feed("a\x1b(B\x1b[mb\x1b#8c\x1b%Gd\x1b$(Be");
+        CHECK(row(0, 6) == U"abcde ");
+        // ESC ( 0 で罫線に、ESC ( B で戻る
+        t.Feed("\r\n\x1b(0lqkxmj\x1b(Blq");
+        CHECK(row(1, 8) == U"┌─┐│└┘lq");
+        // ESC ) 0 で G1 を罫線にし、SO / SI で切り替える
+        t.Feed("\r\n\x1b)0x\x0ex\x0fx");
+        CHECK(row(2, 3) == U"x│x");
+        // DECSC / DECRC は文字集合も戻す。RIS で既定へ
+        t.Feed("\r\n\x1b(0\x1b" "7\x1b(Bq\x1b" "8q");
+        CHECK(row(3, 1) == U"─");   // 戻った位置に、罫線の文字集合で書く
+        t.Feed("\x1b" "c" "q");
+        CHECK(t.At(0, 0).ch == U'q');
+        // 途中で切れた中間の命令: 改行は効かせる
+        t.Feed("\x1b(\nz");
+        CHECK(t.screen.CursorY() == 1);
+    }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

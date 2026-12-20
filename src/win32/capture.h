@@ -17,6 +17,11 @@
 bool SaveCapture(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back, bool hdr,
                  float white, float peak, const std::wstring& base, std::wstring& summary);
 
+// 書き出しの 1 フレーム: back を PNG(24 ビット)にして path に書く。HDR なら SDR の白(white)を白にする
+// (白より明るい所は白に飛ぶ。SaveCapture の -white.png と同じ)
+bool SaveFramePng(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back, bool hdr, float white,
+                  const std::wstring& path);
+
 // Ultra HDR JPEG を書く。lin: scRGB の光の量(RGB の float を w*h 個)。white: SDR の白(同じ単位)。
 // headroom: ゲインマップで戻せる最大の倍率の下限(絵の中の最大がそれより明るければ、そこまで広げる)
 bool SaveUltraHdrFromLinear(const std::wstring& path, UINT w, UINT h, const float* lin, float white, float headroom);

@@ -67,4 +67,7 @@ public:
     virtual DisplayStats Stats() const = 0;
     // このフレームで表示の状態を進めるのにかかった時間(ms)。フレームのグラフの処理時間に足す
     virtual void NoteTickMs(double) {}
+    // 書き出し中: 描画の動き(ミニマップの出入り、IME の文字列の動き、目の慣れなど)を、実際の時刻の代わりに
+    // この時刻(秒。App::Now)で進める。呼ばれなければ実際の時刻のまま
+    virtual void SetVirtualTime(double) {}
 };

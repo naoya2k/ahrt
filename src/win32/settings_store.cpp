@@ -75,6 +75,7 @@ void AppSettings::Load() {
     slowKey = (SlowKey)read(L"slowKey", (int)slowKey);
     anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
     enterSlow = read(L"enterSlow", enterSlow) != 0;
+    horizontalScroll = read(L"horizontalScroll", horizontalScroll) != 0;
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
     ligatures = read(L"ligatures", ligatures) != 0;
     clipboardWrite = read(L"clipboardWrite", clipboardWrite) != 0;
@@ -125,6 +126,7 @@ void AppSettings::Save() const {
     write(L"slowKey", (int)slowKey);
     write(L"anyKeySlow", anyKeySlow ? 1 : 0);
     write(L"enterSlow", enterSlow ? 1 : 0);
+    write(L"horizontalScroll", horizontalScroll ? 1 : 0);
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);
     write(L"ligatures", ligatures ? 1 : 0);
     write(L"clipboardWrite", clipboardWrite ? 1 : 0);

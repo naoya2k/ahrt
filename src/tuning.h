@@ -232,7 +232,7 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"ligature.split.intensity", &T::ligatureSplitIntensity, 1, 1, 0, 20, "", 1},
         {"ligature.split.rainbow", &T::ligatureSplitRainbow, 0, 0, 0, 1, "", 1},
         {"ligature.split.sparks", &T::ligatureSplitSparks, 0, 0, 0, 200, "", 1},
-        {"erase.fadeMs", &T::eraseFade, float(53 / kMsToTicks), float(53 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"erase.fadeMs", &T::eraseFade, float(20 / kMsToTicks), float(20 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
         {"erase.startLight", &T::eraseStartLight, 0.5f, 0.5f, 0, 1, "", 1},
         {"move.follow", &T::follow, 0.4f, 0.4f, 0.01f, 1, "", 1},
         {"cursor.settleMs", &T::cursorSettle, float(10 / kMsToTicks), float(10 / kMsToTicks), 0, 1000, "ms", kMsToTicks},

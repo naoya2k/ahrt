@@ -135,6 +135,19 @@ V FullscreenVS(uint id : SV_VertexID) {
     return o;
 }
 
+// 段の間で、ちょうど 2 倍・1/2 倍の位置を読む。画面の大きさが奇数だと、縮小の段は切り捨てで小さくなり
+// (551 → 275)、UV(0〜1)で読むと比が 2 からずれて、画面の下ほど読む位置がずれていく。ずれが半画素になった
+// あたりでは、1px の線(IME の下線など)が奇数の行だけブルームに拾われなくなり、行ごとに光り方が変わる。
+// そこで、描き先の画素の位置(SV_Position。画素の真ん中は 0.5 ずれ)から、読み出し元の位置を決める。
+// 縮小: 描き先の画素 k の真ん中は、読み出し元の 2k+1(2 画素の境目)
+float2 HalfUv(float2 pos) { return pos * 2 * texel; }
+// 拡大・合成で、縦横が半分(切り捨て)の絵 t を読む位置
+float2 DoubleUv(Texture2D t, float2 pos) {
+    uint w, h;
+    t.GetDimensions(w, h);
+    return pos * 0.5 / float2(w, h);
+}
+
 float4 Box4(float2 uv) {
     float4 s = src.Sample(linearClamp, uv + float2(-texel.x, -texel.y))
              + src.Sample(linearClamp, uv + float2( texel.x, -texel.y))
@@ -157,7 +170,7 @@ float3 Lit(float3 c) {
 // 縮小の段を下りるとアルファも平均されるので、いちばん小さい段で画面全体の明るさの平均が取れる。
 // 光の強さをかけてから取り出す(露出の測りの段は lightScale = 1 で取り出す)
 float4 PrefilterPS(V i) : SV_Target {
-    float3 raw = Box4(i.uv).rgb;
+    float3 raw = Box4(HalfUv(i.pos.xy)).rgb;
     float3 c = Lit(raw);
     float bright = max(c.r, max(c.g, c.b));
     float soft = clamp(bright - threshold + knee, 0, 2 * knee);
@@ -171,20 +184,21 @@ float4 CopyPS(V i) : SV_Target {
 }
 
 float4 DownsamplePS(V i) : SV_Target {
-    return Box4(i.uv);
+    return Box4(HalfUv(i.pos.xy));
 }
 
 float4 UpsamplePS(V i) : SV_Target {
     float4 d = float4(texel.x, texel.y, -texel.x, 0);
-    float3 s = src.Sample(linearClamp, i.uv - d.xy).rgb;
-    s += src.Sample(linearClamp, i.uv - d.wy).rgb * 2;
-    s += src.Sample(linearClamp, i.uv - d.zy).rgb;
-    s += src.Sample(linearClamp, i.uv + d.zw).rgb * 2;
-    s += src.Sample(linearClamp, i.uv).rgb * 4;
-    s += src.Sample(linearClamp, i.uv + d.xw).rgb * 2;
-    s += src.Sample(linearClamp, i.uv + d.zy).rgb;
-    s += src.Sample(linearClamp, i.uv + d.wy).rgb * 2;
-    s += src.Sample(linearClamp, i.uv + d.xy).rgb;
+    float2 uv = DoubleUv(src, i.pos.xy);
+    float3 s = src.Sample(linearClamp, uv - d.xy).rgb;
+    s += src.Sample(linearClamp, uv - d.wy).rgb * 2;
+    s += src.Sample(linearClamp, uv - d.zy).rgb;
+    s += src.Sample(linearClamp, uv + d.zw).rgb * 2;
+    s += src.Sample(linearClamp, uv).rgb * 4;
+    s += src.Sample(linearClamp, uv + d.xw).rgb * 2;
+    s += src.Sample(linearClamp, uv + d.zy).rgb;
+    s += src.Sample(linearClamp, uv + d.wy).rgb * 2;
+    s += src.Sample(linearClamp, uv + d.xy).rgb;
     return float4(s / 16, 1);
 }
 
@@ -321,10 +335,11 @@ float4 LeakPS(V i) : SV_Target {
 // 光の強さは、元の絵にかける(ブルームは、もうかけた絵から作っている)。レンズフレアは明るい効果だけから
 // 作るので、ここで同じ倍率をかける(ふつうの文字はゴーストを作らない)
 float4 CompositePS(V i) : SV_Target {
-    float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, i.uv).rgb * intensity
+    // 光のにじみ(extra)と闇のにじみ(dark)は、縦横が半分の絵。ちょうど半分の位置を読む
+    float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, DoubleUv(extra, i.pos.xy)).rgb * intensity
              + flare.Sample(linearClamp, i.uv).rgb * flareIntensity * lightScale;
     // 闇のにじみ: 光を吸い取る(足し引きでなくかけ算なので、負にならず、背景の色合いを保って暗くなる)
-    if(darkIntensity > 0) c *= exp(-max(dark.Sample(linearClamp, i.uv).rgb, 0) * darkIntensity);
+    if(darkIntensity > 0) c *= exp(-max(dark.Sample(linearClamp, DoubleUv(dark, i.pos.xy)).rgb, 0) * darkIntensity);
     float3 bg = Background();
     c = bg + (c - bg) * exposure;
     // 光の量の絵は、ここで sRGB のガンマをかけて出す。トーンカーブ(SoftClip)はガンマのかかった値で決めたので、
@@ -374,6 +389,41 @@ void Renderer::FillGlow(D2D1_POINT_2F c, float inner, float outer, float peak, i
         brush_->SetOpacity(std::clamp(falloff(t0) - falloff(t1), 0.0f, 1.0f));
         dc_->FillEllipse(D2D1::Ellipse(c, r, r), brush_);
     }
+}
+
+void Renderer::StampGlow(D2D1_POINT_2F c, float inner, float outer, float peak) {
+    if(outer <= inner || peak <= 0.0f) return;
+    int k = std::clamp((int)std::lround(inner / outer * (kGlowMasks - 1)), 0, kGlowMasks - 1);
+    ID2D1Bitmap*& mask = glowMasks_[k];
+    if(!mask) {
+        // 中心からの距離 r(外の縁 = 1)で、芯の内側は 1、芯の縁から外の縁へ (1 - t)^2 で 0 へ(FillGlow と同じ)
+        const int n = kGlowMaskSize;
+        const float q = (float)k / (kGlowMasks - 1);
+        std::vector<uint8_t> pixels((size_t)n * n);
+        for(int y = 0; y < n; ++y)
+            for(int x = 0; x < n; ++x) {
+                float dx = (x + 0.5f) / n * 2.0f - 1.0f, dy = (y + 0.5f) / n * 2.0f - 1.0f;
+                float r = std::sqrt(dx * dx + dy * dy), v = 0.0f;
+                if(r <= q) v = 1.0f;
+                else if(r < 1.0f) v = (1.0f - (r - q) / (1.0f - q)) * (1.0f - (r - q) / (1.0f - q));
+                pixels[(size_t)y * n + x] = (uint8_t)std::lround(v * 255.0f);
+            }
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if(FAILED(dc_->CreateBitmap(D2D1::SizeU(n, n), pixels.data(), n, props, &mask))) {
+            mask = nullptr;
+            FillGlow(c, inner, outer, peak, 8);
+            return;
+        }
+    }
+    // 不透明度の絵は、アンチエイリアスを切って描く決まり。濃さが 1 を超えるぶんは重ねて足す
+    D2D1_ANTIALIAS_MODE before = dc_->GetAntialiasMode();
+    dc_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    D2D1_RECT_F dest = D2D1::RectF(c.x - outer, c.y - outer, c.x + outer, c.y + outer);
+    for(float left = peak; left > 0.0f; left -= 1.0f) {
+        brush_->SetOpacity(std::min(left, 1.0f));
+        dc_->FillOpacityMask(mask, brush_, &dest, nullptr);
+    }
+    dc_->SetAntialiasMode(before);
 }
 
 // 16ビットの浮動小数(half)を float にする(露出の測りを CPU で読むため)
@@ -498,6 +548,7 @@ void Renderer::Release() {
     SafeRelease(leakPs_);
     SafeRelease(leakBuffer_);
     SafeRelease(brush_);
+    for(auto& m : glowMasks_) SafeRelease(m);
     SafeRelease(colorMatrix_);
     SafeRelease(defaultTextParams_);
     SafeRelease(linearTextParams_);
@@ -978,9 +1029,9 @@ void Renderer::DrawFrameGraph(const LARGE_INTEGER& frameStart) {
 }
 
 void Renderer::DrawHdrBadge() {
-    if(badgeT_ < 0.0f) return;
+    if(badgeT_ < 0.0f || exportMode) return;
     LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
+    Now(now);
     badgeT_ += (float)((now.QuadPart - badgeLast_.QuadPart) / (double)frequency_.QuadPart);
     badgeLast_ = now;
     const float kIn = 0.25f, kHold = 3.5f, kOut = 1.0f;
@@ -1230,7 +1281,7 @@ const Renderer::GlyphShape& Renderer::Shape(char32_t ch, int cells, int style) {
     shape.inkCX = boxW * 0.5f;
     shape.inkCY = boxH * 0.5f;
     wchar_t text[2];
-    int length = ToUtf16(ch, text);
+    int length = IsDefaultIgnorable(ch) ? 0 : ToUtf16(ch, text);   // 見た目の無い文字は何も描かない
     if(SUCCEEDED(dwrite_->CreateTextLayout(text, length, formats_[style][kind], boxW, boxH, &shape.layout))) {
         DWRITE_LINE_METRICS line{};
         UINT32 lines = 0;
@@ -1600,6 +1651,16 @@ void Renderer::DrawShape(const GlyphShape& shape, float x, float y) {
 // ---------------------------------------------------------------------------
 void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
                     const Selection& selection) {
+    // 前のフレームで GPU のデバイスを失っていたら、描画を全部作り直す
+    if(deviceLost_) {
+        deviceLost_ = false;
+        HWND hwnd = hwnd_;
+        CellMetrics cell = cell_;
+        Release();
+        hdrDirty_ = true;
+        Init(hwnd, cell);
+        ++deviceRecoveries;
+    }
     if(!swapChain_) return;
     // 画面の構成が変わった(HDR の入り切り、画面の付け外しなど)か、hdr.* の値が変わったら、HDR で出すかを決め直す
     if(hdrDirty_ || !hdrFactory_ || !hdrFactory_->IsCurrent()) RefreshHdr();
@@ -1622,7 +1683,28 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     DrawHdrBadge();
     if(frameGraph_) DrawFrameGraph(start);
     if(!captureBase_.empty()) CaptureFrame();
-    swapChain_->Present(1, 0);
+    if(!framePath_.empty()) {   // 書き出しの 1 フレーム
+        ID3D11Texture2D* back = nullptr;
+        frameSaved_ = SUCCEEDED(swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) &&
+                      SaveFramePng(device_, d3d_, back, hdr_, hdrWhite_, framePath_);
+        SafeRelease(back);
+        framePath_.clear();
+    }
+    // 調査用: 環境変数 AHRT_TEST_FRAME_FAULT があると、300 フレーム目は画面に出さず(合図を受け取ったまま)、
+    // 600 フレーム目は「デバイスを失った」とみなす。止まらずに描き続けられるかを確かめる
+    static const bool faultTest = std::getenv("AHRT_TEST_FRAME_FAULT") != nullptr;
+    static int faultFrame = 0;
+    if(faultTest && !exportMode) {
+        ++faultFrame;
+        if(faultFrame == 300) return;
+        if(faultFrame == 600) { lastLostReason = DXGI_ERROR_DEVICE_RESET; deviceLost_ = true; }
+    }
+    HRESULT presented = swapChain_->Present(exportMode ? 0 : 1, 0);
+    if(presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
+        HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : presented;
+        lastLostReason = FAILED(reason) ? reason : presented;
+        deviceLost_ = true;   // 次のフレームで作り直す
+    }
 
     LARGE_INTEGER end;
     QueryPerformanceCounter(&end);
@@ -1718,7 +1800,7 @@ void Renderer::DrawTextLight(const GlyphShape& shape, float x, float y, D2D1_COL
 // 動き始めるフレームは、止まっていた間の時間を数えない
 void Renderer::StepMinimapFade(bool want) {
     LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
+    Now(now);
     float dt = (float)((now.QuadPart - minimapLast_.QuadPart) / (double)frequency_.QuadPart);
     minimapLast_ = now;
     if(minimapFade_ <= 0.0f || minimapFade_ >= 1.0f) dt = 0.0f;
@@ -2036,7 +2118,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     const CompositionView& comp = composition;
     const bool composing = comp.active && !comp.text.empty();
     LARGE_INTEGER nowQ;
-    QueryPerformanceCounter(&nowQ);
+    Now(nowQ);
     float seconds = lastScene_.QuadPart
         ? (float)((nowQ.QuadPart - lastScene_.QuadPart) / (double)frequency_.QuadPart) : 0.0f;
     lastScene_ = nowQ;
@@ -2229,8 +2311,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
                 dc_->SetTransform(D2D1::Matrix3x2F::Scale(p.stretch, p.thin, c) * D2D1::Matrix3x2F::Rotation(p.angle, c));
             brush_->SetColor(Col(p.color, p.intensity * sparkBoost));
             if(linearLight)
-                FillGlow(c, p.radius, p.radius * p.halo * sparkHalo,
-                         p.alpha * tune.glowPeak * (p.firework ? tune.sparkGlow : 1.0f), 8);
+                StampGlow(c, p.radius, p.radius * p.halo * sparkHalo,
+                          p.alpha * tune.glowPeak * (p.firework ? tune.sparkGlow : 1.0f));
             else {
                 // ガンマのまま描くときは、平らな円 1 枚(花火は glow.peak × spark.glow、軌跡は 0.18 の濃さ)
                 brush_->SetOpacity(std::clamp(p.alpha * (p.firework ? tune.glowPeak * tune.sparkGlow : 0.18f), 0.0f, 1.0f));
@@ -2548,7 +2630,7 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
 // (exposureTimeScale。スローの間は目の慣れもゆっくり)
 void Renderer::MeasureExposure() {
     LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
+    Now(now);
     float dt = lastExposure_.QuadPart
         ? (float)((now.QuadPart - lastExposure_.QuadPart) / (double)frequency_.QuadPart) : 0.0f;
     lastExposure_ = now;

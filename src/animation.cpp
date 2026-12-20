@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "animation.h"
+#include <limits>
 #include "keywords.h"
 #include <algorithm>
 #include <cctype>
@@ -407,12 +408,15 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     clock_ += dt;
     pageHintAge_ += dt;
     if(pageHintAge_ >= 120.0f) pageHint_ = 0;   // ページ送りの手がかりは 0.5秒で切れる
+    arrowHintAge_ += dt;
+    if(arrowHintAge_ >= 120.0f) arrowHintX_ = arrowHintY_ = 0;
 
     // 真実(格子)を走査し、GlyphId で表示状態を対応づける。
     // 初めて見るIDのうち、前回の Tick 以降に振られたものは「新しく書かれた」文字、
     // それより古いものは「前からあって、また見えた」文字(代替画面からの復帰など)
     std::vector<GlyphId> written;       // 新しく書かれた文字(種別は全部を数えてから決める)
     std::vector<GlyphId> revealed;      // 前からあって、また見えた文字(スクロールバッファから戻った行など)
+    std::vector<GlyphId> movedNow;      // この更新で別のセルへ移った文字(スクロールの範囲を絞ったとき、範囲の外の分を止める)
     int writtenRows = 0, lastRow = -1;
     for(int y = 0; y < screen.Rows(); ++y) {
         for(int x = 0; x < screen.Columns(); ++x) {
@@ -447,6 +451,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 g.exiting = false;   // 範囲の外へ流れ去る途中で、また見えた(スクロールバッファを行き来したとき)
                 StartAnim(g, AnimKind::Move, config, fromX, fromY);
                 ++stats.moved;
+                movedNow.push_back(cell.id);
             }
             VisualGlyph& g = it->second;
             g.ch = cell.ch;
@@ -506,7 +511,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 
     // 書き直しからスクロールを推定する(emacs のページ送りなど。ConPTY はスクロールの命令ではなく、
     // 行ごとに変わった所だけを書き直して送ってくる)。
-    //   1. 行ごとに中身(文字・色)のハッシュを作り、前回の更新の行と比べる
+    //   1. 行ごとに中身(文字・色)のハッシュを作り、前回の更新の行と比べる。どの行がどこへ動いたかは、
+    //      文字だけのハッシュで探す(Csvi の縞模様のように、背景色が画面の行に付いたまま文字だけが
+    //      動くアプリがある。色まで比べると、どの行も一致しない)
     //   2. 変わった行が、前回のどの行と同じかを探し、ずれ Δ を投票する(空の行は数えない)
     //   3. いちばん多い Δ が 2票以上なら、その Δ で一致した行と、空いた側の変わった行を、
     //      スクロールした範囲とみなす
@@ -514,11 +521,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //      (古い中身なので出現の効果はつけない)。空いた側の行は外から滑り込み、押し出された行は
     //      外へ流れ去る(端末が自分でスクロールしたときと同じ扱い)
     std::vector<uint64_t> rowHash(screen.Rows());
+    std::vector<uint64_t> rowText(screen.Rows());   // 文字と幅だけのハッシュ(行の行き先を探すのに使う)
     std::vector<uint8_t> rowBlank(screen.Rows());
     std::vector<int> rowInk(screen.Rows());   // 空白でない文字の数(1票だけで決めてよいかの判断に使う)
     std::vector<uint8_t> rowBar(screen.Rows());   // 背景色が行の大半を塗っている(モードラインなどの帯)
     for(int y = 0; y < screen.Rows(); ++y) {
-        uint64_t h = 1469598103934665603ull;
+        uint64_t h = 1469598103934665603ull, t = h;
         bool blank = true;
         int ink = 0, colored = 0;
         for(int x = 0; x < screen.Columns(); ++x) {
@@ -528,8 +536,10 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             if(c.bg != kDefaultBg) ++colored;
             uint64_t v = (uint64_t)c.ch ^ ((uint64_t)c.fg << 21) ^ ((uint64_t)c.bg << 42) ^ ((uint64_t)c.width << 62);
             h = (h ^ v) * 1099511628211ull;
+            t = (t ^ ((uint64_t)c.ch ^ ((uint64_t)c.width << 62))) * 1099511628211ull;
         }
         rowHash[y] = h;
+        rowText[y] = t;
         rowBlank[y] = blank;
         rowInk[y] = ink;
         rowBar[y] = colored * 2 >= screen.Columns();
@@ -560,29 +570,80 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             }
         }
     };
+    // 端末のスクロールの範囲を、実際に動いた行に絞る。ConPTY は、アプリがスクロールの範囲(DECSTBM)の中だけを
+    // スクロールしても、画面全体をスクロールしてから、範囲の外の行を元どおりに書き直して送ってくることがある
+    // (vim で窓を上下に分けて、上の窓だけをスクロールしたとき)。そのまま画面全体のスクロールとして扱うと、
+    // 動いていない下の窓まで滑って見える。
+    //   行ごとに、前回の更新と比べて「スクロールのずれで一致する(動いた)」「同じ行と一致する(動いていない)」を見る
+    //   (文字と幅だけで比べる。空の行と、どちらとも一致する行は数えない)。動いた行の上端と下端から、本当の範囲を
+    //   出す(空いた側の |Δ| 行も含める)。範囲の外に動いていない行が1行以上あり、動いた行が無いときだけ絞る
+    //   (範囲の外の書き直された行は、その場で書き換わる)
+    if(screen.ViewOffset() == 0 && prevRowText_.size() == rowText.size()) {
+        int rows = screen.Rows();
+        for(ScrollRegion& r : scrollRegions) {
+            int d = r.delta;
+            if(r.inferred || d == 0) continue;
+            auto moved = [&](int y) {
+                int from = y - d;
+                return from >= r.top && from <= r.bottom && !rowBlank[y] && !prevRowBlank_[from] &&
+                       prevRowText_[from] == rowText[y] && prevRowText_[y] != rowText[y];
+            };
+            auto pinned = [&](int y) {
+                int from = y - d;
+                bool fromSame = from >= r.top && from <= r.bottom && prevRowText_[from] == rowText[y];
+                return !rowBlank[y] && !prevRowBlank_[y] && prevRowText_[y] == rowText[y] && !fromSame;
+            };
+            int firstMoved = -1, lastMoved = -1;
+            for(int y = r.top; y <= std::min(r.bottom, rows - 1); ++y)
+                if(moved(y)) { if(firstMoved < 0) firstMoved = y; lastMoved = y; }
+            if(firstMoved < 0) continue;
+            int k = std::abs(d);
+            int top = d < 0 ? firstMoved : std::max(r.top, firstMoved - k);
+            int bottom = d < 0 ? std::min(r.bottom, lastMoved + k) : lastMoved;
+            if(top == r.top && bottom == r.bottom) continue;
+            if(bottom - top + 1 <= k) continue;
+            int pinnedOutside = 0;
+            for(int y = r.top; y <= std::min(r.bottom, rows - 1); ++y)
+                if((y < top || y > bottom) && pinned(y)) ++pinnedOutside;
+            if(pinnedOutside == 0) continue;
+            // 範囲の外になった行で、スクロールに運ばれて同じ文字の上に来たので残った文字(ID が続いた文字)は、
+            // 動いていないのと同じなので、滑らせずにその場に置く(下の窓の所々の文字だけが1行滑って見えた)
+            for(GlyphId id : movedNow) {
+                VisualGlyph& g = glyphs_[id];
+                int row = (int)std::lround(g.y / cell_.height);
+                if(row < r.top || row > r.bottom || (row >= top && row <= bottom)) continue;
+                g.Anim(AnimKind::Move) = AnimState{};
+                --stats.moved;
+            }
+            r.top = top;
+            r.bottom = bottom;
+            ++stats.scrollNarrowed;
+        }
+    }
     if(config.inferScroll && scrollRegions.empty() && prevRowHash_.size() == rowHash.size()) {
         int rows = screen.Rows();
         auto changed = [&](int y) { return rowHash[y] != prevRowHash_[y]; };
         int changedRows = 0;
         for(int y = 0; y < rows; ++y) if(changed(y)) ++changedRows;
         if(changedRows >= 3) {
-            // 票を入れるのは「一意な行」だけ: 前にも後にも1回しか出てこず、空白以外が4文字以上ある行。
-            // 文章には ``` や --- や表の区切りのような、同じ短い行がいくつもあり、それらが偶然一致して
-            // 小さなずれ(±1、±2)に票が集まり、本当のずれ(ページ送りでは重なる行が1〜2行しかない)が負けるため
-            std::unordered_map<uint64_t, int> oldCount, newCount;
-            for(int i = 0; i < rows; ++i) if(!prevRowBlank_[i]) ++oldCount[prevRowHash_[i]];
-            for(int j = 0; j < rows; ++j) if(!rowBlank[j]) ++newCount[rowHash[j]];
-            std::unordered_map<uint64_t, int> oldRowOf;   // 一意な古い行の位置
-            for(int i = 0; i < rows; ++i)
-                if(!prevRowBlank_[i] && oldCount[prevRowHash_[i]] == 1) oldRowOf[prevRowHash_[i]] = i;
-            std::unordered_map<int, int> votes, longestVoter;
+            // 変わった行(空白以外が4文字以上)ごとに、同じ文字の古い行を探し、そのずれ d に票を入れる。
+            // 古い画面に同じ行が k 回出てくるなら、どれから来たか分からないので、それぞれに 1/k 票ずつ入れる
+            // (表のくり返しのような行は、並びごと一致して初めて票が集まる。一度しか出てこない行は 1 票)。
+            // 偶然の一致は、次の「一致しうる行のうち、本当に一致した割合」でも落とす
+            std::unordered_map<uint64_t, std::vector<int>> oldRowsOf;
+            for(int i = 0; i < rows; ++i) if(!prevRowBlank_[i]) oldRowsOf[prevRowText_[i]].push_back(i);
+            std::unordered_map<int, float> votes;
+            std::unordered_map<int, int> longestVoter;
             for(int j = 0; j < rows; ++j) {
-                if(rowBlank[j] || !changed(j) || rowInk[j] < 4 || newCount[rowHash[j]] != 1) continue;
-                auto f = oldRowOf.find(rowHash[j]);
-                if(f == oldRowOf.end() || f->second == j) continue;
-                int d = j - f->second;
-                ++votes[d];
-                longestVoter[d] = std::max(longestVoter[d], rowInk[j]);
+                if(rowBlank[j] || !changed(j) || rowInk[j] < 4) continue;
+                auto f = oldRowsOf.find(rowText[j]);
+                if(f == oldRowsOf.end()) continue;
+                const float weight = 1.0f / f->second.size();
+                for(int i : f->second) {
+                    if(i == j) continue;
+                    votes[j - i] += weight;
+                    longestVoter[j - i] = std::max(longestVoter[j - i], rowInk[j]);
+                }
             }
             // 候補ごとに「一致しうる行のうち、本当に一致した割合」を確かめる。本当のずれなら、両方が
             // 空でない行の大半が一致するはず。小さなずれは一致しうる行が多いので、偶然の2票では割合が低い。
@@ -594,28 +655,70 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     int i = j - d;
                     if(i < 0 || i >= rows || rowBlank[j] || prevRowBlank_[i] || !changed(j)) continue;
                     ++possible;
-                    if(prevRowHash_[i] == rowHash[j]) ++matched;
+                    if(prevRowText_[i] == rowText[j]) ++matched;
                 }
                 return possible > 0 ? (float)matched / possible : 0.0f;
             };
-            int best = 0, bestVotes = 0, bestMatched = 0;
+            // スクロールは、続いた行の帯をまるごと動かし、空いた側には新しい中身を書く。そこで、
+            //   * 一致した行のいちばん上から下までの行は、書き直されなかった行も含めて、全部がそのずれと
+            //     矛盾しない(一致するか、前後とも空)こと
+            //   * 空いた側(下へずれたなら帯の上、上へずれたなら帯の下)の |d| 行のうち、書き直されずに
+            //     残った(空でない)行が、帯の行数の半分以下であること(新しい中身が、たまたま前と同じ
+            //     行になることはあるので、1行でもあれば違う、とはしない)
+            // 離れた行どうしや、たまたま同じ形の行どうし(テトリスの盤面の空の行と、横の枠の行)が一致した
+            // だけなら、間の行が食い違うか、空いたはずの側の多くが書き直されずに残っている
+            auto bandFits = [&](int d) {
+                int jmin = INT_MAX, jmax = -1;
+                for(int j = 0; j < rows; ++j) {
+                    int i = j - d;
+                    if(i < 0 || i >= rows || rowBlank[j] || !changed(j) || prevRowText_[i] != rowText[j]) continue;
+                    jmin = std::min(jmin, j);
+                    jmax = std::max(jmax, j);
+                }
+                if(jmax < 0) return false;
+                for(int j = jmin; j <= jmax; ++j) {
+                    int i = j - d;
+                    if(!((rowBlank[j] && prevRowBlank_[i]) || prevRowText_[i] == rowText[j])) return false;
+                }
+                int from = d > 0 ? jmin - d : jmax + 1, to = d > 0 ? jmin - 1 : jmax - d, stale = 0;
+                for(int j = std::max(0, from); j <= std::min(rows - 1, to); ++j)
+                    if(!changed(j) && !rowBlank[j]) ++stale;
+                return stale * 2 <= jmax - jmin + 1;
+            };
+            int best = 0, bestMatched = 0;
+            float bestVotes = 0;
+            bool ambiguous = false;
+            const float eps = 1e-4f;   // 1/k を足し合わせた票の、丸めの誤差
             for(auto& v : votes) {
                 int matched = 0;
                 float ratio = matchRatio(v.first, matched);
-                // 1票だけなら、大きな書き直し(8行以上)で、その行が十分に長い(空白以外が8文字以上)ときだけ
-                bool valid = ratio >= 0.5f &&
-                             (v.second >= 2 || (changedRows >= 8 && longestVoter[v.first] >= 8));
+                // 2票未満なら、大きな書き直し(8行以上)で、1票以上あり、その行が十分に長い
+                // (空白以外が8文字以上)ときだけ(ページ送りでは、重なって残る行が1行のこともある)
+                bool valid = ratio >= 0.5f && bandFits(v.first) &&
+                             (v.second >= 2 - eps || (v.second >= 1 - eps && changedRows >= 8 && longestVoter[v.first] >= 8));
                 if(!valid) continue;
-                if(v.second > bestVotes || (v.second == bestVotes && matched > bestMatched) ||
-                   (v.second == bestVotes && matched == bestMatched && std::abs(v.first) < std::abs(best))) {
+                // 票の多いほう、同じなら一致した行が多いほう、同じなら直前の ↑↓ の向き(↓ は中身が上へ)のほう。
+                // それでも並ぶ候補が2つ以上あれば、どちらとも決められない(同じ2行がくり返す画面など)ので推定しない
+                bool hinted = arrowHintY_ != 0 && (v.first < 0) == (arrowHintY_ > 0);
+                bool bestHinted = best != 0 && arrowHintY_ != 0 && (best < 0) == (arrowHintY_ > 0);
+                bool tie = std::abs(v.second - bestVotes) < eps;
+                if(best != 0 && tie && matched == bestMatched && hinted == bestHinted) {
+                    ambiguous = true;
+                } else if((!tie && v.second > bestVotes) || (tie && matched > bestMatched) ||
+                          (tie && matched == bestMatched && hinted && !bestHinted)) {
                     best = v.first;
                     bestVotes = v.second;
                     bestMatched = matched;
+                    ambiguous = false;
                 }
+            }
+            if(ambiguous) {
+                best = 0;
+                bestVotes = 0;
             }
             stats.inferChangedRows = changedRows;
             stats.inferBest = best;
-            stats.inferVotes = bestVotes;
+            stats.inferVotes = (int)std::lround(bestVotes);
 
             // 手がかりの行が無いとき(ページの境目で重なって残る行が、空の行や ``` のような短い行だけ)は、
             // 直前に送ったページ送りのキー(PageDown / PageUp / C-v / M-v)を手がかりにする。
@@ -624,7 +727,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             //     (一致する行は加点、食い違う行は減点)。同点なら前回のページの大きさ、無ければ高さ − 2
             bool fromHint = false;
             ScrollRegion hinted{0, 0, 0, true};
-            if(bestVotes == 0 && pageHint_ != 0 && pageHintAge_ < 120.0f && changedRows >= 8) {
+            if(bestVotes < eps && pageHint_ != 0 && pageHintAge_ < 120.0f && changedRows >= 8) {
                 // 区切り: モードラインのような帯(行番号などで毎回変わっても区切り)。範囲の中に偶然
                 // 前後で同じ行(``` など)があっても区切らない。そのうえで、範囲の上下の端にある、
                 // 変わらず空でもない行(メニューバーなど)を外す
@@ -649,7 +752,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                             if(i < bestTop || i > bestBottom) continue;
                             if(rowBlank[j] && prevRowBlank_[i]) score += 0.5f;
                             else if(rowBlank[j] || prevRowBlank_[i]) score -= 1.0f;
-                            else if(prevRowHash_[i] == rowHash[j]) score += 2.0f;
+                            else if(prevRowText_[i] == rowText[j]) score += 2.0f;
                             else score -= 3.0f;
                         }
                         return score;
@@ -684,6 +787,61 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     }
                 }
             }
+            // 左右に分けた窓の片方だけが書き直されたのなら、行をまるごと動かすスクロールではない
+            // (emacs の C-x 3 で右の窓だけをページ送りしたとき。ConPTY は右の窓の列だけを書き直して送ってくる)。
+            //   範囲の行の左端(または右端)から、前回と同じ文字の列が 8 列以上続く(両端から全部の列が続くなら、
+            //   行全体が変わっていないので数えない)。その列の並びが、行ごとに「前回の同じ行」とは一致し、
+            //   「ずれ d の元の行」とは一致しない(空でない)行が 2 行以上あり、範囲の空でない行の半分以上なら、
+            //   その列は動いていない。そのときは推定しない
+            // (行頭がそろった行どうし(字下げ、「text line 1..」)は、ずれの元の行とも一致するので証拠にしない。
+            // 行をまるごと滑らせると、動いていない側の窓まで滑る。とくにページ送りのキーの手がかりは、
+            // 行が一致しなくても前回のページの大きさで滑らせるので、長く使っていると誤って滑っていた)
+            const int cols = screen.Columns();
+            // 前回の Tick のセル(横スクロールの推定用に、文字と幅を覚えてある。ここではまだ前回のまま)
+            const bool havePrevCells = prevCellCols_ == cols && prevCells_.size() == (size_t)rows * cols;
+            auto prevCh = [&](int x, int y) { return (char32_t)(prevCells_[(size_t)y * cols + x] & 0xffffffffu); };
+            auto sideUntouched = [&](int top, int bottom, int d) {
+                if(!havePrevCells || d == 0) return false;
+                for(int side = 0; side < 2; ++side) {
+                    auto colX = [&](int k) { return side == 0 ? k : cols - 1 - k; };
+                    int k = 0;
+                    for(; k < cols; ++k) {
+                        int x = colX(k);
+                        bool same = true;
+                        for(int y = top; y <= bottom && same; ++y) same = screen.CellAt(x, y).ch == prevCh(x, y);
+                        if(!same) break;
+                    }
+                    if(k < 8 || k >= cols) continue;
+                    // その列の並びが行ごとに違うこと(どの行も同じ並びなら、共通の行頭なので、ずれと矛盾しない)
+                    auto sameBlock = [&](int y1, int y2) {
+                        for(int i = 0; i < k; ++i) if(screen.CellAt(colX(i), y1).ch != screen.CellAt(colX(i), y2).ch) return false;
+                        return true;
+                    };
+                    int pinned = 0, inked = 0, firstInked = -1;
+                    bool varies = false;
+                    for(int y = top; y <= bottom; ++y) {
+                        bool ink = false;
+                        for(int i = 0; i < k && !ink; ++i) ink = screen.CellAt(colX(i), y).ch != U' ';
+                        if(!ink) continue;
+                        ++inked;
+                        if(firstInked < 0) firstInked = y;
+                        else if(!varies && !sameBlock(firstInked, y)) varies = true;
+                        // ずれの元の行が範囲の中にあれば、それと違うこと。範囲の外から入ってきた行(ページ送りの大部分)は、
+                        // 新しく書かれるはずの行が前と同じ並びのまま残っているので、それだけで証拠になる
+                        int from = y - d;
+                        bool sameAsFrom = from >= top && from <= bottom;
+                        for(int i = 0; i < k && sameAsFrom; ++i) sameAsFrom = prevCh(colX(i), from) == screen.CellAt(colX(i), y).ch;
+                        if(!sameAsFrom) ++pinned;
+                    }
+                    if(varies && pinned >= 2 && pinned * 2 >= inked) return true;
+                }
+                return false;
+            };
+            if(fromHint && sideUntouched(hinted.top, hinted.bottom, hinted.delta)) {
+                pageHint_ = 0;
+                fromHint = false;
+                stats.inferSplit = true;
+            }
             if(fromHint) {
                 pageHint_ = 0;   // 手がかりは1回だけ使う
                 lastPageRows_ = std::abs(hinted.delta);
@@ -695,11 +853,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 stats.inferTop = r.top;
                 stats.inferBottom = r.bottom;
                 shiftInferredRows(r);
-            } else if(bestVotes > 0) {
+            } else if(bestVotes >= eps) {
                 int k = std::abs(best), jmin = INT_MAX, jmax = -1;
                 for(int j = 0; j < rows; ++j) {
                     int i = j - best;
-                    if(rowBlank[j] || !changed(j) || i < 0 || i >= rows || prevRowHash_[i] != rowHash[j]) continue;
+                    if(rowBlank[j] || !changed(j) || i < 0 || i >= rows || prevRowText_[i] != rowText[j]) continue;
                     jmin = std::min(jmin, j);
                     jmax = std::max(jmax, j);
                 }
@@ -709,7 +867,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 auto consistent = [&](int j) {
                     int i = j - best;
                     if(j < 0 || j >= rows || i < 0 || i >= rows) return false;
-                    return (rowBlank[j] && prevRowBlank_[i]) || prevRowHash_[i] == rowHash[j];
+                    return (rowBlank[j] && prevRowBlank_[i]) || prevRowText_[i] == rowText[j];
                 };
                 ScrollRegion r{jmin, jmax, best, true};
                 while(consistent(r.top - 1)) --r.top;
@@ -724,18 +882,163 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     int limit = r.top - k;
                     while(r.top - 1 >= 0 && r.top - 1 >= limit && (changed(r.top - 1) || rowBlank[r.top - 1])) --r.top;
                 }
-                if(std::abs(best) >= (r.bottom - r.top + 1) / 2) lastPageRows_ = std::abs(best);   // ページ送りの大きさ
-                scrollRegions.push_back(r);
-                stats.scrollDelta = best;
-                stats.inferredScroll = true;
-                stats.inferTop = r.top;
-                stats.inferBottom = r.bottom;
-                shiftInferredRows(r);
+                if(sideUntouched(r.top, r.bottom, best)) {
+                    stats.inferSplit = true;
+                } else {
+                    if(std::abs(best) >= (r.bottom - r.top + 1) / 2) lastPageRows_ = std::abs(best);   // ページ送りの大きさ
+                    scrollRegions.push_back(r);
+                    stats.scrollDelta = best;
+                    stats.inferredScroll = true;
+                    stats.inferTop = r.top;
+                    stats.inferBottom = r.bottom;
+                    shiftInferredRows(r);
+                }
             }
         }
     }
     prevRowHash_ = rowHash;
+    prevRowText_ = rowText;
     prevRowBlank_ = rowBlank;
+    // 書き直しから横スクロールを推定する(Csvi で列を移ったときなど。行を全部書き直して送ってくる)。
+    // 新しく書かれた文字が3行以上にあり、縦のスクロールが無い更新だけを見る。比べるのは文字と幅だけ。
+    // 画面の全部の行について、ずれ s ごとに、前回の更新の中身を s 桁ずらして重ね、
+    //   一致 M(s): 新しい x の空白でないセルが、古い x + s と同じ(全部の行の合計。全角は 2 と数える)
+    //   重なり P(s): 新しい x の空白でないセルのうち、x + s が画面の中にあるもの
+    // を数え、次の3つを満たす s のうち、M(s) がいちばん大きいもの(同じなら、直前の ← → の向き。
+    // それでも並ぶものがあれば、決められないので推定しない)を横スクロールとみなす。
+    //   1. 重なりの半分以上が一致する(M(s) ≥ P(s) / 2)
+    //   2. ずらさないより多く一致する(M(s) > M(0))。書き直されなかった行も数えるので、画面の一部だけが
+    //      動いた(テトリスのブロック、小さな絵のアニメーション)ときは、動かない所がずらさずに一致して外れる
+    //   3. 書き直された行のうち、ずらしたほうがよく合う行(m(s) > m(0))が3行以上ある
+    // ずらしたほうがよく合う行では、新しく書かれた文字と、そのずれで説明できる残った文字(古い x + s に
+    // 同じ文字があったか、x + s が画面の外)を s だけ横から滑らせる(出現の効果はつけない)。消えた古い文字は、
+    // 行き先に同じ文字が来ていれば捨て(滑ってきた文字が引き継ぐ)、それ以外は滑りながら消える
+    std::unordered_map<GlyphId, float> hLeaving;   // 横スクロールで流れ去る文字と、そのずれ(px。NaN は捨てる)
+    if(config.inferHScroll && config.slideEnabled && scrollRegions.empty() && !written.empty()) {
+        const int cols = screen.Columns();
+        auto rowOf = [this](const VisualGlyph& g) { return (int)std::lround(g.y / cell_.height); };
+        std::unordered_map<int, int> newCount;   // 行 → 新しく書かれた文字の数
+        for(GlyphId id : written) ++newCount[rowOf(glyphs_[id])];
+        if(newCount.size() >= 3 && prevCellCols_ == cols && (int)prevCells_.size() == cols * screen.Rows()) {
+            auto cellKey = [](const TerminalCell& c) { return (uint64_t)c.ch | ((uint64_t)c.width << 32); };
+            auto inked = [](uint64_t k) { return (k & 0xffffffffu) != U' ' && (k >> 32) != 0; };
+            struct RowFit { int y; std::vector<uint64_t> now; std::vector<int> m; };   // m[s + cols]
+            std::vector<RowFit> fits;
+            std::vector<long> M(2 * cols, 0), P(2 * cols, 0);
+            for(auto& nc : newCount) {
+                int y = nc.first;
+                if(y < 0 || y >= screen.Rows()) continue;
+                RowFit fit{y, std::vector<uint64_t>(cols), std::vector<int>(2 * cols, 0)};
+                for(int x = 0; x < cols; ++x) fit.now[x] = cellKey(screen.CellAt(x, y));
+                const uint64_t* old = &prevCells_[(size_t)y * cols];
+                for(int s = 1 - cols; s < cols; ++s) {
+                    int m = 0, p = 0;
+                    for(int x = std::max(0, -s); x < cols && x + s < cols; ++x) {
+                        if(!inked(fit.now[x])) continue;
+                        int w = (int)(fit.now[x] >> 32);
+                        p += w;
+                        if(fit.now[x] == old[x + s]) m += w;
+                    }
+                    fit.m[s + cols] = m;
+                    M[s + cols] += m;
+                    P[s + cols] += p;
+                }
+                fits.push_back(std::move(fit));
+            }
+            // 書き直されなかった行(空白でないセルのある行)も、候補のずれごとに合計へ足す
+            std::vector<int> others;
+            for(int y = 0; y < screen.Rows(); ++y) {
+                if(newCount.count(y)) continue;
+                for(int x = 0; x < cols; ++x)
+                    if(inked(cellKey(screen.CellAt(x, y)))) { others.push_back(y); break; }
+            }
+            auto addOthers = [&](int s, long& m, long& p) {
+                for(int y : others) {
+                    const uint64_t* old = &prevCells_[(size_t)y * cols];
+                    for(int x = std::max(0, -s); x < cols && x + s < cols; ++x) {
+                        uint64_t k = cellKey(screen.CellAt(x, y));
+                        if(!inked(k)) continue;
+                        int w = (int)(k >> 32);
+                        p += w;
+                        if(k == old[x + s]) m += w;
+                    }
+                }
+            };
+            long othersStill = 0, othersStillP = 0;
+            addOthers(0, othersStill, othersStillP);
+            const long M0 = M[cols] + othersStill;
+            int shift = 0, better = 0;
+            long bestM = 0;
+            bool ambiguous = false;
+            for(int s = 1 - cols; s < cols; ++s) {
+                if(s == 0 || M[s + cols] == 0) continue;
+                int rowsBetter = 0;
+                for(const RowFit& fit : fits) if(fit.m[s + cols] > fit.m[cols]) ++rowsBetter;
+                if(rowsBetter < 3) continue;
+                long Ms = M[s + cols], Ps = P[s + cols];
+                addOthers(s, Ms, Ps);
+                if(Ms * 2 < Ps || Ms <= M0) continue;
+                bool hinted = arrowHintX_ != 0 && (s > 0) == (arrowHintX_ > 0);
+                bool bestHinted = shift != 0 && arrowHintX_ != 0 && (shift > 0) == (arrowHintX_ > 0);
+                // 一致の多いほう、同じなら直前の ← → の向きのほう。それでも並ぶ候補があれば推定しない
+                if(shift != 0 && Ms == bestM && hinted == bestHinted) {
+                    ambiguous = true;
+                } else if(Ms > bestM || (Ms == bestM && hinted && !bestHinted)) {
+                    shift = s;
+                    bestM = Ms;
+                    better = rowsBetter;
+                    ambiguous = false;
+                }
+            }
+            if(ambiguous) shift = 0;
+            if(shift != 0) {
+                const float px = shift * (float)cell_.width;
+                std::unordered_set<GlyphId> writtenSet(written.begin(), written.end());
+                std::unordered_map<int, std::vector<GlyphId>> oldByRow;
+                for(auto& kv : glyphs_) {
+                    const VisualGlyph& g = kv.second;
+                    if(!g.seen && !g.Dying()) oldByRow[rowOf(g)].push_back(kv.first);
+                }
+                for(const RowFit& fit : fits) {
+                    if(fit.m[shift + cols] <= fit.m[cols]) continue;
+                    int y = fit.y;
+                    const uint64_t* old = &prevCells_[(size_t)y * cols];
+                    std::unordered_set<GlyphId> done;
+                    for(int x = 0; x < cols; ++x) {
+                        GlyphId id = screen.CellAt(x, y).id;
+                        if(id == 0 || !done.insert(id).second) continue;
+                        bool isWritten = writtenSet.count(id) != 0;
+                        // 画面の外から入ってきた所(x + s が画面の外)の文字は、たまたま前と同じ文字でも滑り込ませる
+                        bool entering = x + shift < 0 || x + shift >= cols;
+                        bool explained = entering || old[x + shift] == fit.now[x];
+                        if(!isWritten && !explained) continue;   // ずれで説明できない残った文字は、その場のまま
+                        auto gt = glyphs_.find(id);
+                        if(gt == glyphs_.end()) continue;
+                        VisualGlyph& g = gt->second;
+                        g.Anim(AnimKind::Move) = AnimState{};
+                        if(StartAnim(g, AnimKind::Move, config, px, 0)) ++stats.moved;
+                        if(isWritten) shiftedWritten.insert(id);
+                    }
+                    auto ot = oldByRow.find(y);
+                    if(ot != oldByRow.end())
+                        for(GlyphId o : ot->second) {
+                            const VisualGlyph& og = glyphs_[o];
+                            int to = (int)std::lround((og.x - px) / cell_.width);
+                            bool inherited = to >= 0 && to < cols && screen.CellAt(to, y).ch == og.ch;
+                            hLeaving[o] = inherited ? std::numeric_limits<float>::quiet_NaN() : px;
+                        }
+                }
+                stats.hScroll = shift;
+                stats.hScrollRows = better;
+            }
+        }
+    }    prevCellCols_ = screen.Columns();
+    prevCells_.resize((size_t)screen.Columns() * screen.Rows());
+    for(int y = 0; y < screen.Rows(); ++y)
+        for(int x = 0; x < screen.Columns(); ++x) {
+            const TerminalCell& c = screen.CellAt(x, y);
+            prevCells_[(size_t)y * screen.Columns() + x] = (uint64_t)c.ch | ((uint64_t)c.width << 32);
+        }
     if(!shiftedWritten.empty()) {   // 古い中身は「新しく書かれた文字」から外す(出現の効果も、花火もつけない)
         std::vector<GlyphId> remaining;
         std::unordered_set<int> rowsLeft;
@@ -792,13 +1095,17 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 auto vit = vanishedByRow.find(row);
                 if(vit != vanishedByRow.end()) {
                     std::vector<GlyphId>& olds = vit->second;
-                    // ずれ(px)ごとの票数。いちばん多いずれを採る(同数なら小さいずれ)
+                    // ずれ(px)ごとの票数。いちばん多いずれを採る(同数なら小さいずれ)。
+                    // ずれていない(同じセルに同じ文字。背景色だけ変えた書き直し)も 1 つの候補として数え、
+                    // それが勝てば何も移さない(後の「色の付け直し」で、その場のまま引き継ぐ)。数えないと、
+                    // 「r = 1; g = f; b = 0;」のように同じ文字がくり返す行で、たまたま合うずれが選ばれ、
+                    // 背景色を変えただけなのに一部の文字が横へ滑る(emacs のリージョンの強調など)
                     std::unordered_map<int, int> votes;
                     for(size_t k = i; k < end; ++k) {
                         const VisualGlyph& g = glyphs_[written[k]];
                         for(GlyphId o : olds) {
                             const VisualGlyph& og = glyphs_[o];
-                            if(same(og, g) && og.x != g.x) ++votes[(int)(og.x - g.x)];
+                            if(same(og, g)) ++votes[(int)(og.x - g.x)];
                         }
                     }
                     int shift = 0, best = 0;
@@ -808,7 +1115,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                             best = v.second;
                         }
                     }
-                    if(best > 0) {
+                    if(best > 0 && shift != 0) {
                         for(size_t k = i; k < end; ++k) {
                             const VisualGlyph& g = glyphs_[written[k]];
                             for(GlyphId& o : olds) {
@@ -1239,7 +1546,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     VisualGlyph last;
     for(auto it = glyphs_.begin(); it != glyphs_.end();) {
         VisualGlyph& g = it->second;
-        if(!g.seen && !g.Dying()) {
+        auto hLeave = g.seen || g.Dying() ? hLeaving.end() : hLeaving.find(it->first);
+        if(hLeave != hLeaving.end() && std::isnan(hLeave->second)) {
+            it = glyphs_.erase(it);   // 行き先の同じ文字が引き継いだ
+            continue;
+        }
+        if(hLeave != hLeaving.end()) {
+            // 横スクロールで流れ去る文字: ずれの向きへ滑りながら消える(消去の花火は出さない)。
+            // 滑り込む文字と同じ Tick から動かすため、このあとの時間を進める処理へそのまま進む
+            GlyphLook now = LookOf(g);
+            float shownX = g.x + now.offsetX, shownY = g.y + now.offsetY;
+            for(AnimState& s : g.anims) s = AnimState{};
+            g.x = shownX - hLeave->second;
+            g.y = shownY;
+            if(!StartAnim(g, AnimKind::Vanish, config)) {
+                it = glyphs_.erase(it);
+                continue;
+            }
+            StartAnim(g, AnimKind::Move, config, hLeave->second, 0);
+            ++stats.vanished;
+        } else if(!g.seen && !g.Dying()) {
             // スクロールで押し出された行の文字は、フェードせず、範囲の外へ流れ去らせる
             // (今見えている位置から、ずれた行数ぶん動かし、範囲で切り抜く。動き終えたら捨てる)
             int row = (int)std::lround(g.y / cell_.height);

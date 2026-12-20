@@ -38,7 +38,7 @@ RES      := $(BIN)/ahrt.res.o
 all: $(APP)
 
 # 中核(OS に依らない。src/)と、Windows の層(src/win32/)
-CORE_SRC := $(addprefix $(SRC)/,app.cpp animation.cpp)
+CORE_SRC := $(addprefix $(SRC)/,app.cpp animation.cpp recorder.cpp cast.cpp)
 WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settings_store.cpp capture.cpp)
 APP_SRC  := $(CORE_SRC) $(WIN_SRC)
 

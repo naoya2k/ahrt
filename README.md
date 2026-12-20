@@ -72,6 +72,8 @@ glow in the text's own color. Joining and splitting each have their own `[tuning
 Inserted text pushes the rest of the line aside; deleted text pulls it back.
 Lines scroll in and out of their region instead of blinking into place, and scrollback (mouse wheel or
 Shift+PageUp/PageDown) slides the whole screen.
+Apps that scroll by redrawing every row (emacs paging, the Csvi CSV editor) slide too, vertically and,
+when most rows shift by the same number of columns, sideways. Sideways sliding can be turned off in Settings.
 
 <p align="center"><img src="doc/images/edit.gif" alt="Inserting text in the middle of a line, the rest of the line slides right" width="640"></p>
 
@@ -164,7 +166,7 @@ are dropped instead of moving the shell's cursor out from under it.
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
 Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
-(system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version next to *Language*.
+(system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version at the bottom of the *Terminal* tab.
 Changes apply immediately and are written to disk only when you press Save. The system menu and the right-click menu also have *Reset terminal…*.
 The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;
 *Language* at the top of the settings window switches it.
@@ -172,12 +174,13 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 ### Terminal basics
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
-- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.8.0`), so `.bashrc` and other scripts can tell they run inside AHRT
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.10.1`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, application cursor keys
 - Mouse reporting for apps that ask for it: clicks, drags, hover and the wheel (`?1000` / `?1002` / `?1003`, SGR `?1006`).
   A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing
 - Synchronized output (`CSI ? 2026 h/l`): a screen the app wraps in it animates as one update, not in pieces
 - Full-width (CJK) characters, surrogate pairs and color emoji
+- Character widths follow one of two rules, both built from Unicode data (`src/unicode_width.h`, regenerated with `tools/gen_unicode_width.py`): the **Unicode rule** (East Asian Width W/F = 2 cells, combining and format characters = 0, else 1; like wcwidth on Linux and macOS, used to play asciinema recordings) and the **ConPTY rule** (exactly what Windows ConPTY puts in its buffer: measured over every character, it differs from the Unicode rule only in that nothing is zero-width and the flag letters 🇦–🇿 take 2 cells; used for ConPTY output and AHRT's own recordings). 🕯 🌡 🖥 and other text-style emoji are 1 cell
 - Bold (three ways, see above), italic, and underlines: single, double, curly, dotted, dashed, with their own color
   (`58`; colon forms like `4:3` and `58:2::r:g:b`)
 - Programming-font ligatures (on by default; untick *Use ligatures* in the settings window, or `ligatures=0`).
@@ -248,6 +251,10 @@ the time each frame took to update and draw (0–50 ms, with marks at 60 and 30 
 On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR automatically. Ordinary text keeps the \"SDR content brightness\", while the bell, sparks, bold light and bloom cores glow brighter than white. At startup, on a switch and on reload, a badge such as \"HDR 591 nit\" shows in the top-right corner for a few seconds (in HDR its letters light up from white to the peak brightness), and the title shows it while HDR is on. The `hdr.*` tuning keys set the peak brightness and more.
 
 **Ctrl+Shift+F12** saves the window as it is shown (to Pictures\AHRT by default; `--capture-dir <folder>` at startup changes it). In HDR it keeps the HDR: `.jxr` (the raw HDR values), `-ultrahdr.jpg` (an Ultra HDR JPEG: HDR in Chrome, Edge and other HDR-aware viewers, an ordinary JPEG elsewhere, so you can share it or put it in a README), `-white.png` (an ordinary screenshot with SDR white as white), `-peak.png` (the display peak as white), `-nits.png` (a brightness map: yellow, red, purple above SDR white) and `.txt` (peak brightness and other numbers). In SDR it saves a `.png`. The bundled `jxr2uhdr.exe` converts any HDR `.jxr` (such as an Xbox Game Bar Win+Alt+PrtScn capture) to an Ultra HDR JPEG: `jxr2uhdr input.jxr [output.jpg] [--white <SDR white nits>] [--crop x,y,w,h]`. `--crop` cuts out a part, and an output name ending in `.jxr` writes a cropped HDR `.jxr` instead.
+
+**Recording:** "Start recording" in the system menu (right-click the title bar, or Alt+Space) or the right-click menu writes the shell output and window size changes, with times, to a file; choose it again to stop. It goes to the same folder as captures (Pictures\AHRT or `--capture-dir`) as a dated `.cast` file, and `--record <file>` at startup records from the start. The format is [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) (asciinema's), so `asciinema play` can replay it too. AHRT-only events (when Enter was pressed, IME composition and commits, how far you scrolled back with the wheel and the like, cell size, terminal reset) are written as `"ahrt"` events, which asciinema ignores. Keystrokes themselves are not written, but everything that reached the screen is (IME commits included). While recording, the title starts with "● REC". A recording started midway begins with the screen as it was (without the scrollback). `ahrt.exe --play <file>` plays a recording back at its original timing, with no shell. It draws with your current settings and font, so you can watch the same session again with different effects (the motion will be close to, not exactly, what you saw). The window fits the recorded columns and rows; **Space** pauses and resumes, the slow-motion key slows playback too, and Shift+PageUp scrolls back. The title starts with "▶ Playing", "⏸ Paused" or "■ Ended". v2 recordings made with asciinema play as well.
+
+**Exporting frames for video:** `ahrt.exe --play <file> --export <folder>` writes the playback one frame at a time as PNG files (`frame00000.png` on) into the folder, then tells you and closes. The clock advances exactly 1/60 s per frame, so every frame is evenly spaced however long drawing takes (`--fps <n>` changes the rate). On an HDR window the frames map SDR white to white. `--ss <time>` starts partway into the recording and `--t <length>` exports only that long (seconds or `1:30`; `-ss` / `-t` work too, and both also apply to plain `--play`). The folder also gets a `make-mp4.cmd` that turns the frames into `out.mp4` with ffmpeg. To keep thin terminal lines sharp it doubles the size without interpolation (the usual MP4 format, yuv420p, stores color at half resolution in each direction), raises the quality, and fixes the color conversion to BT.709. While exporting, the title starts with "⏺ Exporting" and the progress.
 
 The executable is statically linked, so it needs no MinGW DLLs.
 
