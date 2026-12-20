@@ -435,6 +435,7 @@ public:
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
         int scrollNarrowed = 0;        // 端末のスクロールの範囲を、実際に動いた行に絞った数(ConPTY が画面全体をスクロールしたとき)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
+        bool inferSplit = false;       // 左右に分けた窓の片方だけが書き直されたので、スクロールを推定しなかった
         bool inferFromHint = false;    // 推定に、ページ送りのキーの手がかりを使ったか
         int inferChangedRows = 0;      // 推定に使った、変わった行の数
         int inferBest = 0, inferVotes = 0;   // いちばん多かったずれと、その票数

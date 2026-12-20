@@ -752,6 +752,61 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     }
                 }
             }
+            // 左右に分けた窓の片方だけが書き直されたのなら、行をまるごと動かすスクロールではない
+            // (emacs の C-x 3 で右の窓だけをページ送りしたとき。ConPTY は右の窓の列だけを書き直して送ってくる)。
+            //   範囲の行の左端(または右端)から、前回と同じ文字の列が 8 列以上続く(両端から全部の列が続くなら、
+            //   行全体が変わっていないので数えない)。その列の並びが、行ごとに「前回の同じ行」とは一致し、
+            //   「ずれ d の元の行」とは一致しない(空でない)行が 2 行以上あり、範囲の空でない行の半分以上なら、
+            //   その列は動いていない。そのときは推定しない
+            // (行頭がそろった行どうし(字下げ、「text line 1..」)は、ずれの元の行とも一致するので証拠にしない。
+            // 行をまるごと滑らせると、動いていない側の窓まで滑る。とくにページ送りのキーの手がかりは、
+            // 行が一致しなくても前回のページの大きさで滑らせるので、長く使っていると誤って滑っていた)
+            const int cols = screen.Columns();
+            // 前回の Tick のセル(横スクロールの推定用に、文字と幅を覚えてある。ここではまだ前回のまま)
+            const bool havePrevCells = prevCellCols_ == cols && prevCells_.size() == (size_t)rows * cols;
+            auto prevCh = [&](int x, int y) { return (char32_t)(prevCells_[(size_t)y * cols + x] & 0xffffffffu); };
+            auto sideUntouched = [&](int top, int bottom, int d) {
+                if(!havePrevCells || d == 0) return false;
+                for(int side = 0; side < 2; ++side) {
+                    auto colX = [&](int k) { return side == 0 ? k : cols - 1 - k; };
+                    int k = 0;
+                    for(; k < cols; ++k) {
+                        int x = colX(k);
+                        bool same = true;
+                        for(int y = top; y <= bottom && same; ++y) same = screen.CellAt(x, y).ch == prevCh(x, y);
+                        if(!same) break;
+                    }
+                    if(k < 8 || k >= cols) continue;
+                    // その列の並びが行ごとに違うこと(どの行も同じ並びなら、共通の行頭なので、ずれと矛盾しない)
+                    auto sameBlock = [&](int y1, int y2) {
+                        for(int i = 0; i < k; ++i) if(screen.CellAt(colX(i), y1).ch != screen.CellAt(colX(i), y2).ch) return false;
+                        return true;
+                    };
+                    int pinned = 0, inked = 0, firstInked = -1;
+                    bool varies = false;
+                    for(int y = top; y <= bottom; ++y) {
+                        bool ink = false;
+                        for(int i = 0; i < k && !ink; ++i) ink = screen.CellAt(colX(i), y).ch != U' ';
+                        if(!ink) continue;
+                        ++inked;
+                        if(firstInked < 0) firstInked = y;
+                        else if(!varies && !sameBlock(firstInked, y)) varies = true;
+                        // ずれの元の行が範囲の中にあれば、それと違うこと。範囲の外から入ってきた行(ページ送りの大部分)は、
+                        // 新しく書かれるはずの行が前と同じ並びのまま残っているので、それだけで証拠になる
+                        int from = y - d;
+                        bool sameAsFrom = from >= top && from <= bottom;
+                        for(int i = 0; i < k && sameAsFrom; ++i) sameAsFrom = prevCh(colX(i), from) == screen.CellAt(colX(i), y).ch;
+                        if(!sameAsFrom) ++pinned;
+                    }
+                    if(varies && pinned >= 2 && pinned * 2 >= inked) return true;
+                }
+                return false;
+            };
+            if(fromHint && sideUntouched(hinted.top, hinted.bottom, hinted.delta)) {
+                pageHint_ = 0;
+                fromHint = false;
+                stats.inferSplit = true;
+            }
             if(fromHint) {
                 pageHint_ = 0;   // 手がかりは1回だけ使う
                 lastPageRows_ = std::abs(hinted.delta);
@@ -792,13 +847,17 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     int limit = r.top - k;
                     while(r.top - 1 >= 0 && r.top - 1 >= limit && (changed(r.top - 1) || rowBlank[r.top - 1])) --r.top;
                 }
-                if(std::abs(best) >= (r.bottom - r.top + 1) / 2) lastPageRows_ = std::abs(best);   // ページ送りの大きさ
-                scrollRegions.push_back(r);
-                stats.scrollDelta = best;
-                stats.inferredScroll = true;
-                stats.inferTop = r.top;
-                stats.inferBottom = r.bottom;
-                shiftInferredRows(r);
+                if(sideUntouched(r.top, r.bottom, best)) {
+                    stats.inferSplit = true;
+                } else {
+                    if(std::abs(best) >= (r.bottom - r.top + 1) / 2) lastPageRows_ = std::abs(best);   // ページ送りの大きさ
+                    scrollRegions.push_back(r);
+                    stats.scrollDelta = best;
+                    stats.inferredScroll = true;
+                    stats.inferTop = r.top;
+                    stats.inferBottom = r.bottom;
+                    shiftInferredRows(r);
+                }
             }
         }
     }

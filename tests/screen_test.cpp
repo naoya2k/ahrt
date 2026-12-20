@@ -1363,6 +1363,46 @@ int main() {
         CHECK(w.stats.scrollNarrowed == 0 && w.stats.scrollDelta == -1);
     }
 
+    Test("スクロールの推定: 左右に分けた窓の片方だけのページ送りは、行をまるごと滑らせない");
+    {
+        // emacs の C-x 3 で右の窓だけを C-v。ConPTY は右の窓の列だけを書き直して送ってくる。
+        // 前に画面全体のページ送りでページの大きさを覚えていると、行が一致しなくても、ページ送りの
+        // キーの手がかりで滑らせていた(左の窓まで滑る)
+        Term t;
+        VisualTerminal v;
+        auto at = [](int y, int x) { return "\x1b[" + std::to_string(y + 1) + ";" + std::to_string(x + 1) + "H"; };
+        auto full = [](int i) { return "full width line number " + std::to_string(i) + " with some text"; };
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, 0) + full(y));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        // 画面全体のページ送り(重なる行が残るので、行の一致から推定でき、ページの大きさを覚える)
+        const int page = kRows - 3;
+        v.HintPage(+1);
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, 0) + "\x1b[K" + full(y + page));
+        v.Tick(t.screen, 4);
+        CHECK(v.stats.inferredScroll && v.stats.scrollDelta == -page);
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+
+        // 左右に分ける: 左の窓(0〜39 列)と右の窓(40 列〜)
+        const int half = kColumns / 2;
+        auto left = [](int i) { return "left window " + std::to_string(i); };
+        auto right = [](int i) { return "right window line " + std::to_string(i); };
+        t.Feed("\x1b[2J");
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, 0) + left(y) + at(y, half) + right(y));
+        for(int i = 0; i < 1000; ++i) v.Tick(t.screen, 4);
+        // 右の窓だけを、重なる行の無いページへ送る(右の窓の列だけを書き直す)
+        v.HintPage(+1);
+        for(int y = 0; y < kRows; ++y) t.Feed(at(y, half) + "\x1b[K" + right(y + 100));
+        v.Tick(t.screen, 4);
+        CHECK(!v.stats.inferredScroll && v.stats.inferSplit);
+        int sliding = 0;
+        for(int y = 0; y < kRows; ++y)
+            for(int x = 0; x < half; ++x) {
+                const VisualGlyph* g = t.At(x, y).id ? v.Find(t.At(x, y).id) : nullptr;
+                if(g && g->Anim(AnimKind::Move).active) ++sliding;
+            }
+        CHECK(sliding == 0);   // 左の窓は動かない
+    }
+
     Test("スクロール: 押し出された行は範囲の外へ流れ去り、空いた所の行は外から滑り込む");
     {
         Term t;
