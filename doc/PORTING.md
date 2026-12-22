@@ -174,6 +174,15 @@ Windows で ConPTY と二重に答えないよう、返事をするかは `Pty` 
 - コミットと push は、頼まれたときだけ行います。
 - 新しい工夫をしたら、[INVENTIONS.md](INVENTIONS.md) に載せる候補として挙げます。すでに載っている節は書き換えず、「追記」として足します。
 
+## macOS 版の進み具合(`mac` ブランチ)
+
+- **ビルド:** macOS で `make` すると `bin/AHRT.app` ができます(Makefile が `uname` で見分けます。Windows のビルドは変わりません)。`make test` も clang で通ります。
+- **層:** `src/mac/` に `main.mm`(AppKit・CADisplayLink・キー・マウス・IME・メニュー)、`renderer.*`(CoreText + Metal。後処理は HLSL を MSL に書き直したもの)、`unix_pty.h`(forkpty)、`settings_store.mm`(`~/Library/Application Support/ahrt/settings.ini`)、`lang.h`。
+- **済み:** 手順 1〜4 と、手順 5 のうち IME(`NSTextInputClient`)・クリップボード・設定ファイルの読み書き。`--play` / `--export` / `--record` も使えます(`--export` は窓を出さずに PNG を書きます)。
+- **中核に足したもの:** `wchar_t` が 32 ビットのときの `ToUtf16`、`Pty::AnswersQueries` と `VtParser::reply`(CSI 5 n / 6 n / ? 6 n / c / > c / > q)、タブ(HT・HTS・TBC・CHT・CBT)、REP、CNL / CPL、DECOM、DECAWM、DECSTR、DECALN。テストつき。
+- **キー:** Option は Meta(`TypeAltChar`)。Cmd はメニュー(コピー・貼り付け・文字の大きさ・設定ファイル・設定の読み直し)。Cmd+ホイールで文字の大きさ、Cmd+Shift+ホイールで画面の明るさ。
+- **まだ:** 設定画面(いまは「設定ファイルを開く」と「設定を読み直す」)、HDR(EDR)、窓の絵の保存、フレームのグラフ、Option を記号の入力に使う設定、テンキーのモード(`ESC =` / `ESC >`)。IME と実際のキー入力は、窓を開いて手で確かめる必要があります。
+
 ## まだ入っていないもの
 
 合字(リガチャ)は、作業中のブランチにあり、公開していません。`Display` と描画に手が入るので、macOS の描画を作るときは、2 文字以上を 1 つの形として描けるようにしておくと、後で合わせやすくなります。

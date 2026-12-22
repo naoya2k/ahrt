@@ -15,11 +15,17 @@
 # コンパイルし直す(どのヘッダを読むかは、コンパイルのときに -MMD で .d に書き出したものを使う)。
 # make -j8 のようにすると並べてコンパイルする。
 
+# macOS では clang++ で、Metal / AppKit の層(src/mac/)と bin/AHRT.app を作る
+UNAME    := $(shell uname -s)
 CXX      := x86_64-w64-mingw32-g++
 WINDRES  := x86_64-w64-mingw32-windres
 CXXFLAGS := -std=c++20 -Wall -Wextra
 # -static: MinGW の DLL(libstdc++-6.dll など)が無くても動くようにする
 LDFLAGS  := -static
+ifeq ($(UNAME),Darwin)
+CXX      := clang++
+LDFLAGS  :=
+endif
 
 SRC      := src
 WIN      := $(SRC)/win32
@@ -32,6 +38,10 @@ REPLAY   := $(BIN)/replay.exe
 HDRPROBE := $(BIN)/hdrprobe.exe
 JXR2UHDR := $(BIN)/jxr2uhdr.exe
 RES      := $(BIN)/ahrt.res.o
+ifeq ($(UNAME),Darwin)
+BUNDLE   := $(BIN)/AHRT.app
+APP      := $(BUNDLE)/Contents/MacOS/ahrt
+endif
 
 .PHONY: all run test check-core replay hdrprobe jxr2uhdr dist zip clean
 
@@ -41,10 +51,15 @@ all: $(APP)
 CORE_SRC := $(addprefix $(SRC)/,app.cpp animation.cpp recorder.cpp cast.cpp)
 WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settings_store.cpp capture.cpp)
 APP_SRC  := $(CORE_SRC) $(WIN_SRC)
+ifeq ($(UNAME),Darwin)
+MAC      := $(SRC)/mac
+MAC_SRC  := $(addprefix $(MAC)/,main.mm renderer.mm settings_store.mm)
+APP_SRC  := $(CORE_SRC) $(MAC_SRC)
+endif
 
 # アプリは -O2、テストと再生ツールは -O1 なので、.o の置き場所を分ける
 #   src/app.cpp → bin/obj/app/src/app.o(アプリ用)、bin/obj/test/src/app.o(テスト用)
-APP_OBJ    := $(APP_SRC:%.cpp=$(OBJ)/app/%.o)
+APP_OBJ    := $(addprefix $(OBJ)/app/,$(addsuffix .o,$(basename $(APP_SRC))))
 TEST_OBJ   := $(OBJ)/test/tests/screen_test.o $(CORE_SRC:%.cpp=$(OBJ)/test/%.o)
 REPLAY_OBJ := $(OBJ)/test/tests/replay.o
 HDRPROBE_OBJ := $(OBJ)/test/tests/hdrprobe.o
@@ -58,15 +73,27 @@ $(OBJ)/app/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -O2 -MMD -MP -c $< -o $@
 
+$(OBJ)/app/%.o: %.mm
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -fobjc-arc -O2 -MMD -MP -c $< -o $@
+
 $(OBJ)/test/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -O1 -MMD -MP -c $< -o $@
 
 -include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d) $(HDRPROBE_OBJ:.o=.d) $(OBJ)/app/tools/jxr2uhdr.d
 
+ifeq ($(UNAME),Darwin)
+$(APP): $(APP_OBJ) $(MAC)/Info.plist | $(BIN)
+	@mkdir -p $(@D)
+	$(CXX) $(APP_OBJ) -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText \
+	    -framework Carbon -framework ImageIO -framework UniformTypeIdentifiers -o $@
+	sed 's/@VERSION@/$(VERSION)/' $(MAC)/Info.plist > $(BUNDLE)/Contents/Info.plist
+else
 $(APP): $(APP_OBJ) $(RES) | $(BIN)
 	$(CXX) $(LDFLAGS) -municode -mwindows $(APP_OBJ) $(RES) \
 	    -limm32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ld3dcompiler_47 -lcomctl32 -lole32 -loleaut32 -lwindowscodecs -lshell32 -luuid -o $@
+endif
 
 # アイコンとマニフェスト(設定画面のコントロールを今の見た目にする)とバージョン情報(version.h)
 $(RES): $(WIN)/ahrt.rc $(WIN)/ahrt.manifest $(WIN)/ahrt.ico $(SRC)/version.h | $(BIN)
@@ -113,7 +140,7 @@ dist: $(APP) $(JXR2UHDR)
 	cp third_party/README.md third_party/COPYING.* $(DIST)/third_party/
 
 # GitHub の Release に添付する zip: bin/ahrt-<版>-win-x64.zip(中は ahrt-<版>/ のフォルダ1つ)。Cygwin の zip を使う
-VERSION  := $(shell sed -n 's/^\#define AHRT_VERSION_\(MAJOR\|MINOR\|PATCH\) *//p' $(SRC)/version.h | paste -sd.)
+VERSION  := $(shell sed -nE 's/^\#define AHRT_VERSION_(MAJOR|MINOR|PATCH) *//p' $(SRC)/version.h | paste -sd. -)
 ZIPDIR   := ahrt-$(VERSION)
 ZIP      := $(BIN)/$(ZIPDIR)-win-x64.zip
 zip: dist
