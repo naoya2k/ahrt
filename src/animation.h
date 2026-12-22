@@ -91,6 +91,10 @@ struct AnimationConfig {
     // 出現の量の分類からは外す(色だけ変わった文字は、新しく出た文字ではない)。
     // 効果をつけるのは、カーソルの左で打ち終えたキーワード(keywords.h)に色が付いたときだけ
     RecolorConfig recolor;
+    // 打った文字を虹色に光らせるか。false なら、打った文字は自分の色のまま光り、虹色になるのはキーワードだけ
+    bool typedRainbow = true;
+    // 利用者が足したキーワード(ASCII)。色が付け直されなくても、打ち終えた瞬間に虹色に光らせる
+    std::vector<std::string> extraKeywords;
     // 再表示: 前からあった文字が、また見えるようになった
     RevealConfig reveal;
 
@@ -157,6 +161,7 @@ struct AnimState {
     bool active = false;
     float t = 0;                    // その効果が始まってからの時間(tick)
     float fromX = 0, fromY = 0;     // Move: 開始時の、目標位置からのずれ(px)
+    bool keyword = false;           // Typed: キーワードを打ち終えた文字(typedRainbow が false でも虹色にする)
 };
 
 // 効果関数が返す見た目

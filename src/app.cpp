@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // app.cpp — アプリの中核(app.h)。OS に依らない入力・出力・フレームの進め方
 #include "app.h"
+#include "keywords.h"
 #include <cstdlib>
 
 FILE* App::AnimLog() {
@@ -479,10 +480,10 @@ void App::ApplySettings() {
     const Tuning tune = ResolveTuning(settings.tuning, settings.linearLight);
     visual.config.tune = tune;
     visual.config.sparkFlash = tune.sparkFlash * seen(settings.sparkFlash);
-    visual.config.sparkBrightness = tune.sparkBrightness * seen(settings.sparkBrightness);
+    visual.config.sparkBrightness = settings.sparksEnabled ? tune.sparkBrightness * seen(settings.sparkBrightness) : 0.0f;
     AnimationConfig& c = visual.config;
     c.typed.popTicks = tune.typedPop;
-    c.typed.popScale = tune.typedPopScale;
+    c.typed.popScale = settings.appearEnabled ? tune.typedPopScale : 0.0f;
     c.typed.glowTicks = tune.typedGlow;
     c.typed.glowHueSpeed = tune.typedHueSpeed;
     c.burst.flashTicks = tune.burstFlash;
@@ -498,14 +499,16 @@ void App::ApplySettings() {
     c.follow = tune.follow;
     c.cursorSettleTicks = tune.cursorSettle;
     c.cursorHideGraceTicks = tune.cursorHideGrace;
-    visual.config.appearStrength = settings.appearStrength / 100.0f;
+    visual.config.appearStrength = settings.appearEnabled ? settings.appearStrength / 100.0f : 0.0f;
     visual.config.inferHScroll = settings.horizontalScroll;
+    visual.config.typedRainbow = settings.typedRainbow;
+    visual.config.extraKeywords = ParseKeywords(settings.keywords);
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;
     look.boldStyle = settings.boldStyle;
     look.tune = tune;
-    look.flareIntensity = 0.6f * seen(settings.flareStrength);
+    look.flareIntensity = settings.flareEnabled ? 0.6f * seen(settings.flareStrength) : 0.0f;
     look.cursorIntensity = seen(settings.cursorBrightness);
     // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)
     look.exposureStrength = 2.6f * settings.exposureStrength / 100.0f;

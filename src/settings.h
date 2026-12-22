@@ -13,6 +13,15 @@ struct AppSettings {
     int sparkBrightness = 100;    // 花火の火花全体の明るさ(0〜400%)
     int sparkFlash = 100;         // 花火が出た瞬間の白い玉の明るさ(0〜400%。最初の版の 1/16)
     int appearStrength = 100;     // 文字が出たときの色の変化と光の強さ(0〜100%。0 で色は変わらない)
+    // 効果ごとの入・切(設定画面のチェックボックス)。切っても強さの値は残るので、入れ直せば元の強さに戻る
+    bool sparksEnabled = true;    // 花火(カーソルの軌跡の火花は含まない)
+    bool flareEnabled = true;     // レンズフレア
+    bool appearEnabled = true;    // 文字が出たときの拡大・色・光(花火と移動は含まない)
+    // 打った文字を虹色に光らせる(AnimationConfig::typedRainbow)。外すと、虹色になるのはキーワードを打ち終えたときだけ
+    bool typedRainbow = true;
+    // 追加のキーワード(空白かコンマで区切る。keywords.h の ParseKeywords)。打ち終えた瞬間に虹色に光る。
+    // 手で書く値なので、設定画面には出さず、保存もしない(ファイルに書いてあるものはそのまま残る)
+    std::wstring keywords;
     int flareStrength = 100;      // レンズフレアの強さ(0〜400%。100% が最初の版の強さ)
     int cursorBrightness = 100;   // カーソルの明るさ(50〜400%。100% を超えるとブルームで光る)
     int exposureStrength = 100;   // 目の慣れ(明るい効果が出ている間、全体を暗くする強さ。0〜400%、0 で無効)

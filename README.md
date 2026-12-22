@@ -46,6 +46,15 @@ AHRT reconstructs **what actually happened** from those diffs, and animates that
 Each keystroke pops in at double size, glows in rainbow colors and throws a small firework of sparks.
 Sparks are drawn additively in HDR, so where they overlap they burn brighter and bloom.
 
+Prefer it calmer? Untick **Rainbow on typed text** in Settings (`typedRainbow=0`): typed characters then glow softly
+in their own color, and only finished keywords turn rainbow. Built-in keywords light up when your editor's syntax highlighting colors them.
+Add your own in the `[settings]` section of settings.ini, separated by spaces or commas; those light up the moment you finish typing them,
+even in a plain shell (case-sensitive, ASCII, two characters or more):
+
+```ini
+keywords=TODO, sudo, apt-get
+```
+
 <p align="center"><img src="doc/images/typing.png" alt="A keystroke firework with bloom" width="640"></p>
 
 One keystroke, frame by frame — the flash, the sparks spreading and fading, the rainbow settling back to white:
@@ -156,7 +165,7 @@ are dropped instead of moving the shell's cursor out from under it.
 ### Slow motion
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
-Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
+Sparks, lens flare and the new-text effect can each be switched on or off. Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
 (system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version at the bottom of the *Terminal* tab.
 Changes apply immediately and are written to disk only when you press Save. The system menu and the right-click menu also have *Reset terminal…*.
 The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;

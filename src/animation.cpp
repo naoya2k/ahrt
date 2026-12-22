@@ -52,7 +52,7 @@ struct Animation {
 };
 
 // 1文字の出現(キー入力): 大きく出て等倍へ戻り、そのあと虹色から元の色へ戻る
-static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
+static bool AnimateTyped(float t, const AnimState& s, const AnimationConfig& c,
                          const GlyphLook& base, GlyphLook& out) {
     const TypedConfig& p = c.typed;
     out = base;
@@ -64,8 +64,12 @@ static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
     if(t > p.popTicks && t < p.glowTicks) {
         float brightness = p.popTicks > 0 ? std::clamp(t / p.popTicks, 0.0f, 1.0f) : 1.0f;
         float glow = 1.0f - (t - p.popTicks) / (p.glowTicks - p.popTicks);
-        out.color = Lerp(out.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
-        out.intensity = 1.0f + 3.0f * glow;   // HDR: 虹色の間は明るく光る(最大4倍)
+        if(c.typedRainbow || s.keyword) {
+            out.color = Lerp(out.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
+            out.intensity = 1.0f + 3.0f * glow;   // HDR: 虹色の間は明るく光る(最大4倍)
+        } else {
+            out.intensity = 1.0f + 1.5f * glow;   // 自分の色のまま光る。白い文字は虹色より明るく見えるので控えめに
+        }
     }
     return true;
 }
@@ -1255,6 +1259,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 「in」まで打って「t」を打ち、「int」がキーワードの色になったときは、i と n が虹色に光り、
     // t はキー入力として出現する
     std::vector<GlyphId> rainbow;
+    std::unordered_set<GlyphId> keywordWritten;   // キーワードの文字のうち、いま打ったもの
     if(!recolored.empty() && screen.ViewOffset() == 0) {
         const int kRecolorOutsideMax = 2;
         int cy = screen.CursorY(), cx = screen.CursorX();
@@ -1284,7 +1289,43 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 for(int x = s; x <= e; ++x) {
                     GlyphId id = screen.CellAt(x, cy).id;
                     if(recolorSet.count(id)) rainbow.push_back(id);
+                    else keywordWritten.insert(id);
                 }
+            }
+        }
+    }
+    // 利用者が足したキーワード(config.extraKeywords)は、シェルのように色を付けない所でも光らせたいので、色の付け直しを
+    // 待たない。カーソルのすぐ左(または、その左に1文字はさんだ所。補完が後ろに空白を足したとき)で終わり、最後の文字が
+    // この更新で書かれたときに光らせる。続けて空白を打っても、最後の文字は前からあるので、もう一度は光らない。
+    // 前の文字が英数字や _ なら、もっと長い単語の途中なので光らせない。複数行の出力でも光らせない
+    if(!config.extraKeywords.empty() && !written.empty() && writtenRows <= 1 && screen.ViewOffset() == 0) {
+        const int cy = screen.CursorY(), cx = screen.CursorX();
+        auto cellChar = [&](int x) -> char32_t {
+            if(x < 0 || x >= screen.Columns()) return 0;
+            const TerminalCell& c = screen.CellAt(x, cy);
+            return c.id != 0 && c.width == 1 && c.ch < 128 ? c.ch : 0;
+        };
+        auto isWord = [](char32_t c) { return c != 0 && (std::isalnum((int)c) || c == U'_'); };
+        std::unordered_set<GlyphId> writtenSet(written.begin(), written.end());
+        int bestStart = -1, bestEnd = -1;   // 当てはまるものが2つ以上あれば、長いほう
+        for(const std::string& word : config.extraKeywords) {
+            const int n = (int)word.size();
+            for(int e = cx - 1; e >= cx - 2; --e) {
+                const int s = e - n + 1;
+                if(n == 0 || s < 0 || !cellChar(e) || !writtenSet.count(screen.CellAt(e, cy).id)) continue;
+                if(e == cx - 2 && isWord(cellChar(cx - 1))) continue;
+                if(isWord((unsigned char)word[0]) && isWord(cellChar(s - 1))) continue;
+                bool same = true;
+                for(int k = 0; k < n && same; ++k) same = cellChar(s + k) == (char32_t)(unsigned char)word[k];
+                if(same && n > bestEnd - bestStart + (bestStart < 0 ? 0 : 1)) { bestStart = s; bestEnd = e; }
+            }
+        }
+        if(bestStart >= 0) {
+            std::unordered_set<GlyphId> already(rainbow.begin(), rainbow.end());
+            for(int x = bestStart; x <= bestEnd; ++x) {
+                GlyphId id = screen.CellAt(x, cy).id;
+                if(writtenSet.count(id)) keywordWritten.insert(id);
+                else if(!already.count(id) && glyphs_.count(id)) rainbow.push_back(id);
             }
         }
     }
@@ -1361,6 +1402,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         VisualGlyph& g = glyphs_[id];
         auto d = delays.find(id);
         StartAnim(g, appear, config, 0, 0, d == delays.end() ? 0.0f : d->second);
+        g.Anim(appear).keyword = keywordWritten.count(id) != 0;
         g.born = appear;
         g.bornTick = tickCount_;
         // 光る絵文字は、出現の効果が始まるのと同時に光り始める(時間差で始まる文字は、その分遅らせる)

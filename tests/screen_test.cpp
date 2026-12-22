@@ -9,6 +9,7 @@
 #include "../src/app.h"
 #include "../src/recorder.h"
 #include "../src/cast.h"
+#include "../src/keywords.h"
 #include <cstdio>
 #include <set>
 
@@ -606,6 +607,99 @@ int main() {
         t.Feed("\x1b[1;1Hfoo");
         v.Tick(t.screen, 4);
         CHECK(v.stats.recolored == 0 && v.stats.written == 3 && bornNow(0, 0, AnimKind::Burst));
+    }
+
+    Test("打った文字の虹色を切る(typedRainbow)と、追加のキーワード(extraKeywords)");
+    {
+        CHECK((ParseKeywords(L" TODO, sudo\tapt-get ,,sudo x 日本 FIXME") ==
+               std::vector<std::string>{"TODO", "sudo", "apt-get", "FIXME"}));   // 重なり・1文字・ASCII 以外は飛ばす
+        CHECK(ParseKeywords(L"").empty());
+
+        AnimationConfig c;
+        GlyphLook base, out;
+        base.color = Rgb(200, 200, 200);
+        const float t = c.typed.popTicks + 10;
+        AnimState plain, key;
+        key.keyword = true;
+        CHECK(AnimateGlyph(AnimKind::Typed, t, plain, c, base, out) && out.color != base.color);
+        const float rainbowLight = out.intensity;
+        c.typedRainbow = false;
+        CHECK(AnimateGlyph(AnimKind::Typed, t, plain, c, base, out) && out.color == base.color);
+        CHECK(out.intensity > 1.0f && out.intensity < rainbowLight);   // 自分の色のまま、控えめに光る
+        CHECK(AnimateGlyph(AnimKind::Typed, 0, plain, c, base, out) && out.scale > 1.5f);   // 拡大は変わらない
+        CHECK(AnimateGlyph(AnimKind::Typed, t, key, c, base, out) && out.color != base.color);   // キーワードの文字は虹色
+
+        // s を1文字ずつ打ち、最後の更新で虹色に光らせた文字の数を返す(最後の1文字は Typed のまま虹色になる)
+        auto type = [](Term& d, VisualTerminal& w, const std::string& s) {
+            for(char ch : s) {
+                d.Feed(std::string(1, ch));
+                w.Tick(d.screen, 4);
+            }
+            return w.stats.keywords;
+        };
+        Term d;
+        VisualTerminal w;
+        w.config.typedRainbow = false;
+        w.config.extraKeywords = {"sudo", "apt-get", "get"};
+        d.Feed("$ ");
+        w.Tick(d.screen, 4);
+        CHECK(type(d, w, "sud") == 0);
+        CHECK(!w.Find(d.At(4, 0).id)->Anim(AnimKind::Typed).keyword);
+        CHECK(type(d, w, "o") == 3);   // 色が付かなくても、打ち終えた瞬間に s u d が光る
+        CHECK(w.Find(d.At(2, 0).id)->Anim(AnimKind::Recolor).active);
+        CHECK(w.Find(d.At(5, 0).id)->Anim(AnimKind::Typed).keyword && w.stats.fireworks == 1);
+        CHECK(type(d, w, " ") == 0);          // 続けて空白を打っても、もう一度は光らない
+        CHECK(type(d, w, "apt-get") == 6);    // 記号入り。get も当てはまるが、長いほう
+        CHECK(type(d, w, " xsudo") == 0);     // もっと長い単語の途中
+        CHECK(type(d, w, " su") == 0);
+        d.Feed("do ");                        // 補完が残りと空白をまとめて足した
+        w.Tick(d.screen, 4);
+        CHECK(w.stats.keywords == 2 && w.Find(d.At(0, 0).id) != nullptr);
+        d.Feed("\r\nls\r\nsudo\r\n$ sudo");   // 複数行の出力では光らない
+        w.Tick(d.screen, 4);
+        CHECK(w.stats.keywords == 0);
+        // 一覧に無ければ光らない
+        w.config.extraKeywords.clear();
+        CHECK(type(d, w, " sudo") == 0);
+
+        // エディタが色を付けたキーワード: typedRainbow が false でも、最後に打った文字まで虹色
+        Term e;
+        VisualTerminal u;
+        u.config.typedRainbow = false;
+        type(e, u, "in");
+        e.Feed("\r\x1b[34mint\x1b[0m");
+        u.Tick(e.screen, 4);
+        CHECK(u.stats.keywords == 2 && u.Find(e.At(2, 0).id)->Anim(AnimKind::Typed).keyword);
+    }
+
+    Test("効果ごとの入・切: 花火、レンズフレア、文字出現効果。切っても強さの値は残る");
+    {
+        struct LookDisplay : NullDisplay {
+            DisplayLook look;
+            void SetLook(const DisplayLook& l) override { look = l; }
+        } display;
+        App app;
+        app.display = &display;
+        auto type = [&](const char* s) {   // 1文字打って、出した花火の数を返す
+            FeedApp(app, s);
+            app.visual.Tick(app.screen, 4);
+            return app.visual.stats.fireworks;
+        };
+        app.ApplySettings();
+        CHECK(display.look.flareIntensity > 0 && app.visual.config.appearStrength == 1.0f && app.visual.config.typed.popScale > 0);
+        CHECK(type("a") == 1);
+        app.settings.sparksEnabled = app.settings.flareEnabled = app.settings.appearEnabled = false;
+        app.ApplySettings();
+        CHECK(display.look.flareIntensity == 0 && app.visual.config.appearStrength == 0 && app.visual.config.typed.popScale == 0);
+        CHECK(type("b") == 0);
+        const VisualGlyph* g = app.visual.Find(app.screen.CellAt(1, 0).id);
+        GlyphLook base, out;
+        AnimateGlyph(AnimKind::Typed, 0, AnimState{}, app.visual.config, base, out);
+        CHECK(g && out.scale == 1.0f);   // 拡大しない
+        CHECK(app.settings.sparkBrightness == 100 && app.settings.flareStrength == 100 && app.settings.appearStrength == 100);
+        app.settings.sparksEnabled = app.settings.flareEnabled = app.settings.appearEnabled = true;
+        app.ApplySettings();
+        CHECK(display.look.flareIntensity > 0 && type("c") == 1);
     }
 
     Test("調整の値: 既定の値は今までの値と同じ。[tuning] と描き方の節の重ね方、ms の直し方、範囲、一覧の書き漏れ");

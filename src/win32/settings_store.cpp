@@ -76,6 +76,10 @@ void AppSettings::Load() {
     anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
     enterSlow = read(L"enterSlow", enterSlow) != 0;
     horizontalScroll = read(L"horizontalScroll", horizontalScroll) != 0;
+    sparksEnabled = read(L"sparksEnabled", sparksEnabled) != 0;
+    flareEnabled = read(L"flareEnabled", flareEnabled) != 0;
+    appearEnabled = read(L"appearEnabled", appearEnabled) != 0;
+    typedRainbow = read(L"typedRainbow", typedRainbow) != 0;
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
     clipboardWrite = read(L"clipboardWrite", clipboardWrite) != 0;
     linearLight = read(L"linearLight", linearLight) != 0;
@@ -83,6 +87,11 @@ void AppSettings::Load() {
     wchar_t text[1024];
     GetPrivateProfileStringW(L"settings", L"shell", shell.c_str(), text, (DWORD)std::size(text), path.c_str());
     shell = text;
+    {   // 追加のキーワード。長く書けるように、大きな入れ物で読む(Save では書かない)
+        std::vector<wchar_t> list(32768);
+        GetPrivateProfileStringW(L"settings", L"keywords", L"", list.data(), (DWORD)list.size(), path.c_str());
+        keywords = list.data();
+    }
     fontSize = read(L"fontSize", fontSize);
     lineGap = read(L"lineGap", lineGap);
     GetPrivateProfileStringW(L"settings", L"fontName", fontName.c_str(), text, (DWORD)std::size(text), path.c_str());
@@ -126,6 +135,10 @@ void AppSettings::Save() const {
     write(L"anyKeySlow", anyKeySlow ? 1 : 0);
     write(L"enterSlow", enterSlow ? 1 : 0);
     write(L"horizontalScroll", horizontalScroll ? 1 : 0);
+    write(L"sparksEnabled", sparksEnabled ? 1 : 0);
+    write(L"flareEnabled", flareEnabled ? 1 : 0);
+    write(L"appearEnabled", appearEnabled ? 1 : 0);
+    write(L"typedRainbow", typedRainbow ? 1 : 0);
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);
     write(L"clipboardWrite", clipboardWrite ? 1 : 0);
     write(L"linearLight", linearLight ? 1 : 0);
