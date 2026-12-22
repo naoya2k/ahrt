@@ -21,6 +21,9 @@ const wchar_t* AppSettings::DefaultShell() {
     return shell.c_str();
 }
 
+const wchar_t* AppSettings::DefaultFont() { return MetalRenderer::DefaultNarrowFont(); }
+const wchar_t* AppSettings::DefaultWideFont() { return MetalRenderer::DefaultWideFont(); }
+
 static std::string ToUtf8(const std::wstring& s) {
     std::string out;
     for(wchar_t c : s) out += ToUtf8((char32_t)c);

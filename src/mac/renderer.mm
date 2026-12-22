@@ -5,6 +5,7 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "renderer.h"
+#include "capture.h"
 #include "../emoji.h"
 #include "../unicode.h"
 #include <array>
@@ -412,6 +413,9 @@ bool MetalRenderer::CreatePipelines() {
     leakAddPs_ = make(nil, @"LeakPS", hdr, true, false);
     copyAddPs_ = make(nil, @"CopyPS", hdr, true, false);
     compositePs_ = make(nil, @"CompositePS", MTLPixelFormatBGRA8Unorm, false, false);
+    compositeHdrPs_ = make(nil, @"CompositePS", MTLPixelFormatRGBA16Float, false, false);
+    overlayPipelines_[0] = make(@"QuadVS", @"QuadPS", MTLPixelFormatBGRA8Unorm, false, true);
+    overlayPipelines_[1] = make(@"QuadVS", @"QuadPS", MTLPixelFormatRGBA16Float, false, true);
     MTLSamplerDescriptor* s = [MTLSamplerDescriptor new];
     s.minFilter = s.magFilter = MTLSamplerMinMagFilterLinear;
     s.sAddressMode = s.tAddressMode = MTLSamplerAddressModeClampToEdge;
@@ -424,7 +428,7 @@ bool MetalRenderer::CreatePipelines() {
     for(int i = 0; i < kReadbackCount; ++i)
         readback_[i] = [device_ newBufferWithLength:256 options:MTLResourceStorageModeShared];
     return quadPipelines_[0] && quadPipelines_[1] && prefilterPs_ && downsamplePs_ && upsamplePs_ && upsampleAddPs_ &&
-           maxDownPs_ && flarePs_ && measurePs_ && leakAddPs_ && copyAddPs_ && compositePs_ && linear_ && dummy_;
+           maxDownPs_ && flarePs_ && measurePs_ && leakAddPs_ && copyAddPs_ && compositePs_ && compositeHdrPs_ && overlayPipelines_[0] && overlayPipelines_[1] && linear_ && dummy_;
 }
 
 bool MetalRenderer::CreateAtlases() {
@@ -467,7 +471,7 @@ MetalRenderer::RenderTexture MetalRenderer::MakeTarget(int width, int height, MT
 
 bool MetalRenderer::CreateSizeDependent() {
     sceneRt_ = MakeTarget(width_, height_);
-    output_ = MakeTarget(width_, height_, MTLPixelFormatBGRA8Unorm);
+    output_ = MakeTarget(width_, height_, OutputFormat());
     darkRt_ = RenderTexture{};
     boldRt_ = RenderTexture{};
     int w = width_, h = height_;
@@ -919,11 +923,15 @@ void MetalRenderer::Draw(const TerminalScreen& screen, const VisualTerminal& vis
         EncodeLayer(cb, bold_, boldRt_, true, MTLClearColorMake(0, 0, 0, 0));
     }
     PostProcess(cb);
+    // HDR か SDR かの札: 後処理の後の絵へ、じかに重ねる(にじみ・目の慣れを通さない)
+    overlay_.Clear();
+    DrawHdrBadge();
+    if(!overlay_.Empty()) EncodeLayer(cb, overlay_, output_, false, MTLClearColorMake(0, 0, 0, 0), true);
 
-    // 書き出し: 合成した絵を CPU で読める所へ写す
+    // 書き出しと窓の絵の保存: 画面に出すのと同じ絵を、CPU で読める所へ写す
     id<MTLBuffer> frameBuffer = nil;
-    const size_t rowBytes = (size_t)width_ * 4;
-    if(!framePath_.empty()) {
+    const size_t rowBytes = (size_t)width_ * (hdr_ ? 8 : 4);
+    if(!framePath_.empty() || !captureBase_.empty()) {
         frameBuffer = [device_ newBufferWithLength:rowBytes * height_ options:MTLResourceStorageModeShared];
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         [blit copyFromTexture:output_.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
@@ -933,7 +941,8 @@ void MetalRenderer::Draw(const TerminalScreen& screen, const VisualTerminal& vis
     }
     id<CAMetalDrawable> drawable = nil;
     if(layer_ && !exportMode) drawable = [layer_ nextDrawable];
-    if(drawable && drawable.texture.width == (NSUInteger)width_ && drawable.texture.height == (NSUInteger)height_) {
+    if(drawable && drawable.texture.width == (NSUInteger)width_ && drawable.texture.height == (NSUInteger)height_ &&
+       drawable.texture.pixelFormat == output_.texture.pixelFormat) {
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         [blit copyFromTexture:output_.texture toTexture:drawable.texture];
         [blit endEncoding];
@@ -942,37 +951,25 @@ void MetalRenderer::Draw(const TerminalScreen& screen, const VisualTerminal& vis
     [cb commit];
     if(frameBuffer) {
         [cb waitUntilCompleted];
-        frameSaved_ = SavePng(frameBuffer, width_, height_, rowBytes, framePath_);
-        framePath_.clear();
+        if(!framePath_.empty()) {
+            frameSaved_ = SaveFramePng(frameBuffer.contents, rowBytes, width_, height_, hdr_, hdrWhite_, framePath_);
+            framePath_.clear();
+        }
+        if(!captureBase_.empty()) {
+            std::string base, summary;
+            base.swap(captureBase_);
+            bool ok = SaveCapture(frameBuffer.contents, rowBytes, width_, height_, hdr_, hdrWhite_, hdrPeak_, base,
+                                  summary);
+            if(captured) captured(ok, summary.empty() ? base : summary);
+        }
     }
     lastDrawMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     lastGlyphs_ = (int)list_.size();
 }
 
-bool MetalRenderer::SavePng(id<MTLBuffer> buffer, int width, int height, size_t rowBytes, const std::string& path) {
-    // BGRA8 → CGImage → PNG
-    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGDataProviderRef provider = CGDataProviderCreateWithData(nullptr, buffer.contents, rowBytes * height, nullptr);
-    CGImageRef image = CGImageCreate(width, height, 8, 32, rowBytes, srgb,
-                                     (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst, provider, nullptr, false,
-                                     kCGRenderingIntentDefault);
-    bool ok = false;
-    NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
-    CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
-                                                                 (__bridge CFStringRef)UTTypePNG.identifier, 1, nullptr);
-    if(dest && image) {
-        CGImageDestinationAddImage(dest, image, nullptr);
-        ok = CGImageDestinationFinalize(dest);
-    }
-    if(dest) CFRelease(dest);
-    if(image) CGImageRelease(image);
-    CGDataProviderRelease(provider);
-    CGColorSpaceRelease(srgb);
-    return ok;
-}
 
 void MetalRenderer::EncodeLayer(id<MTLCommandBuffer> cb, Layer& layer, const RenderTexture& target, bool clear,
-                                MTLClearColor clearColor) {
+                                MTLClearColor clearColor, bool overlay) {
     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target.texture;
     pass.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -989,7 +986,7 @@ void MetalRenderer::EncodeLayer(id<MTLCommandBuffer> cb, Layer& layer, const Ren
         [enc setFragmentTexture:glyphAtlas_.texture atIndex:0];
         [enc setFragmentTexture:emojiAtlas_.texture atIndex:1];
         for(const Batch& b : layer.batches) {
-            [enc setRenderPipelineState:quadPipelines_[b.blend]];
+            [enc setRenderPipelineState:overlay ? overlayPipelines_[hdr_ ? 1 : 0] : quadPipelines_[b.blend]];
             id<MTLTexture> image = b.image == kMinimapImage ? minimapTexture_
                                  : b.image == kMinimapGlowImage ? minimapGlowTexture_ : dummy_;
             [enc setFragmentTexture:image ? image : dummy_ atIndex:2];
@@ -1617,8 +1614,8 @@ void MetalRenderer::FullscreenPass(id<MTLCommandBuffer> cb, id<MTLRenderPipeline
     p.intensity = tune_.bloomIntensity;
     p.linearLight = linearLight_ ? 1.0f : 0.0f;
     p.darkIntensity = passDark_;
-    p.hdrWhite = 0.0f;
-    p.hdrPeak = 1.0f;
+    p.hdrWhite = hdr_ ? hdrWhite_ : 0.0f;
+    p.hdrPeak = hdrPeak_;
     p.flareIntensity = flareIntensity_ * std::pow(cell_.Scale(), -tune_.flareAreaExponent) * tune_.flareScale;
     p.ghostDispersal = tune_.flareGhostDispersal;
     p.haloWidth = tune_.flareHaloWidth;
@@ -1730,7 +1727,92 @@ void MetalRenderer::PostProcess(id<MTLCommandBuffer> cb) {
         for(int i = kBloomLevels - 2; i >= 0; --i) FullscreenPass(cb, upsampleAddPs_, darkChain_[i], &darkChain_[i + 1]);
         passDark_ = tune_.bloomIntensity * tune_.boldDarkBleed;
     }
-    FullscreenPass(cb, compositePs_, output_, &sceneRt_, &bloom_[0], flareIntensity_ > 0.0f ? &flare_ : nullptr,
+    FullscreenPass(cb, hdr_ ? compositeHdrPs_ : compositePs_, output_, &sceneRt_, &bloom_[0], flareIntensity_ > 0.0f ? &flare_ : nullptr,
                    hasDark_ ? &darkChain_[0] : nullptr);
     passDark_ = 0;
+}
+
+// ---------------------------------------------------------------------------
+// HDR(EDR)
+//
+// Windows の scRGB(1.0 = 80 nit)と違い、EDR では 1.0 が SDR の白。合成のシェーダーは、光の量に hdrWhite を
+// 掛けて出すので、hdrWhite = ふつうの白(hdr.whiteScale。1 で SDR の白と同じ)、hdrPeak = 画面が出せる倍率にする。
+// hdr.maxNits の上限は、SDR の白を kAssumedWhiteNits と見なして倍率に直す(macOS は SDR の白の nit を教えないため)
+// ---------------------------------------------------------------------------
+static constexpr float kAssumedWhiteNits = 100.0f;
+
+bool MetalRenderer::RefreshHdr(double potential, double current) {
+    displayHdr_ = potential > 1.01;
+    const bool want = displayHdr_ && tune_.hdrEnable >= 0.5f && layer_ && !exportMode;
+    // EDR を頼むまでは current は 1 のまま。頼んだ後は、いまの明るさで出せる倍率(明るさを上げると小さくなる)
+    const float headroom = (float)(current > 1.01 ? current : potential);
+    const float oldPeak = hdrPeak_;
+    hdrWhite_ = std::clamp(tune_.hdrWhiteScale, 0.25f, std::max(1.0f, headroom));
+    hdrPeak_ = std::max(hdrWhite_, std::min(headroom, tune_.hdrMaxNits / kAssumedWhiteNits));
+    if(want == hdr_) return hdr_ && std::fabs(hdrPeak_ - oldPeak) > 0.05f;
+    hdr_ = SetBackFormat(want) && want;
+    ShowHdrBadge();
+    return true;
+}
+
+// 窓の描き先と、後処理の最後の絵の形を変える。HDR: FP16 のリニアの光の量(extended linear sRGB)。SDR: 8 ビットの sRGB
+bool MetalRenderer::SetBackFormat(bool hdr) {
+    if(!layer_) return !hdr;
+    hdr_ = hdr;
+    layer_.wantsExtendedDynamicRangeContent = hdr;
+    layer_.pixelFormat = OutputFormat();
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(hdr ? kCGColorSpaceExtendedLinearSRGB : kCGColorSpaceSRGB);
+    layer_.colorspace = space;
+    CGColorSpaceRelease(space);
+    output_ = MakeTarget(width_, height_, OutputFormat());
+    return output_.texture != nil;
+}
+
+// 札: 窓の右上に「HDR ×2.0」か「SDR」。すっと出て 3.5 秒残り、1 秒で消える。HDR では「HDR」の字が、
+// ふつうの白から上限の明るさへ 0.8 秒かけて灯る(白より明るい光が出ていることが分かる)
+void MetalRenderer::DrawHdrBadge() {
+    if(badgeT_ < 0.0f || exportMode) return;
+    const double now = NowSeconds();
+    if(badgeLast_ >= 0) badgeT_ += (float)std::clamp(now - badgeLast_, 0.0, 0.1);
+    badgeLast_ = now;
+    const float kIn = 0.25f, kHold = 3.5f, kOut = 1.0f;
+    if(badgeT_ >= kHold + kOut) { badgeT_ = -1.0f; return; }
+    float fade = badgeT_ < kIn ? badgeT_ / kIn : badgeT_ < kHold ? 1.0f : 1.0f - (badgeT_ - kHold) / kOut;
+    fade = fade * fade * (3.0f - 2.0f * fade);
+    float glow = std::clamp((badgeT_ - kIn) / 0.8f, 0.0f, 1.0f);
+    glow = glow * glow * (3.0f - 2.0f * glow);
+    // 出す絵の値: SDR はガンマのかかった値、HDR は光の量(1 = SDR の白)
+    auto out = [&](float v) { return hdr_ ? SrgbToLinear(v) * hdrWhite_ : v; };
+    const float title = hdr_ ? hdrWhite_ + (hdrPeak_ - hdrWhite_) * glow : 1.0f;
+
+    std::u32string label = hdr_ ? U"HDR" : U"SDR";
+    char detailText[32] = "";
+    if(hdr_) snprintf(detailText, sizeof(detailText), "*%.1f", hdrPeak_);
+    else if(displayHdr_) snprintf(detailText, sizeof(detailText), "HDR off");
+    std::u32string detail(detailText, detailText + strlen(detailText));
+    if(!detail.empty() && detail[0] == U'*') detail[0] = U'×';
+    const float cw = (float)cell_.width, ch = (float)cell_.height;
+    const float pad = ch * 0.45f, gap = detail.empty() ? 0.0f : cw;
+    const float w = pad * 2 + cw * (label.size() + detail.size()) + gap, h = ch + pad * 0.6f;
+    const float x = width_ - w - ch * 0.6f, y = ch * 0.6f;
+    {
+        const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+        const float uv[4][2] = {{-w * 0.5f, -h * 0.5f}, {w * 0.5f, -h * 0.5f}, {-w * 0.5f, h * 0.5f}, {w * 0.5f, h * 0.5f}};
+        PushQuad(overlay_, Corners{{x, x + w, x, x + w}, {y, y, y + h, y + h}}, uv,
+                 Rgb3{out(0.01f), out(0.012f), out(0.02f)}, 0.8f * fade, kRoundRect, kOver, kNoImage, 0, kNoClip,
+                 w * 0.5f, h * 0.5f, h * 0.5f);
+        (void)cx; (void)cy;
+    }
+    float tx = x + pad;
+    const float ty = y + pad * 0.3f;
+    for(char32_t c : label) {
+        DrawGlyph(overlay_, Shape(c, 1, kStyleHeavy), tx, ty, 1.0f, Rgb3{title, title, title}, fade, kOver);
+        tx += cw;
+    }
+    tx += gap;
+    const float v = out(0.75f);
+    for(char32_t c : detail) {
+        DrawGlyph(overlay_, Shape(c, 1), tx, ty, 1.0f, Rgb3{v, v, v}, fade, kOver);
+        tx += cw;
+    }
 }

@@ -19,6 +19,7 @@
 #include "../display.h"
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -49,7 +50,7 @@ public:
     bool ExposureAdapting() const override {
         return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0 ||
                (minimapWant_ ? minimapFade_ < 1.0f : minimapFade_ > 0.0f) ||
-               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f);
+               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f) || badgeT_ >= 0.0f;
     }
     void SetComposition(const CompositionView& c) override { composition_ = c; }
     void SetImeOn(bool on) override { imeOn_ = on; }
@@ -67,6 +68,22 @@ public:
     bool LastFrameSaved() const { return frameSaved_; }
     // 書き出し中は、画面に出さない(描けるだけ速く進める)
     bool exportMode = false;
+
+    // HDR(EDR)。potential: 窓のある画面が出せる白の何倍までの光か(NSScreen の maximumPotential…)、
+    // current: いまの明るさで出せる倍率(maximumExtended…。画面の明るさで変わる)。1 なら SDR の画面。
+    // HDR で出すかを決め直し、HDR と SDR が切り替わったら札を出す。毎フレーム呼んでよい。
+    // 切り替わったか、上限の明るさが目に見えて変わったら true(タイトルの {hdr} を付け直す)
+    bool RefreshHdr(double potential, double current);
+    bool HdrActive() const { return hdr_; }
+    bool DisplayHdr() const { return displayHdr_; }
+    float HdrWhite() const { return hdrWhite_; }   // ふつうの白(EDR の値。1 = SDR の白)
+    float HdrPeak() const { return hdrPeak_; }     // いちばん明るい光の上限(同じ単位)
+    // HDR か SDR かの札を、窓の右上に数秒出す
+    void ShowHdrBadge() { badgeT_ = 0.0f; badgeLast_ = -1; }
+
+    // 窓の絵の保存(capture.h)。次に描くフレームを base(拡張子の前までのパス)に保存し、終わったら captured を呼ぶ
+    void RequestCapture(const std::string& base) { captureBase_ = base; }
+    std::function<void(bool ok, const std::string& summary)> captured;
 
     // ミニマップ(スクロールバッファをさかのぼって見ている間、右端に出る全体の縮小)
     void SetMinimapDragging(bool dragging) { minimapDragging_ = dragging; }
@@ -170,13 +187,22 @@ private:
     bool CreateSizeDependent();
     RenderTexture MakeTarget(int width, int height, MTLPixelFormat format = MTLPixelFormatRGBA16Float);
     void EncodeLayer(id<MTLCommandBuffer> cb, Layer& layer, const RenderTexture& target, bool clear,
-                     MTLClearColor clearColor);
+                     MTLClearColor clearColor, bool overlay = false);
     void FullscreenPass(id<MTLCommandBuffer> cb, id<MTLRenderPipelineState> pipeline, const RenderTexture& target,
                         const RenderTexture* src, const RenderTexture* src2 = nullptr,
                         const RenderTexture* src3 = nullptr, const RenderTexture* src4 = nullptr);
     void PostProcess(id<MTLCommandBuffer> cb);
     void MeasureExposure(id<MTLCommandBuffer> cb);
-    bool SavePng(id<MTLBuffer> buffer, int width, int height, size_t rowBytes, const std::string& path);
+    // HDR
+    bool SetBackFormat(bool hdr);
+    MTLPixelFormat OutputFormat() const { return hdr_ ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm; }
+    void DrawHdrBadge();
+    bool hdr_ = false, displayHdr_ = false;
+    float hdrWhite_ = 1.0f, hdrPeak_ = 1.0f;
+    float badgeT_ = -1.0f;      // 札が出てからの秒数(負なら出ていない)
+    double badgeLast_ = -1;
+    Layer overlay_;             // 後処理の後の絵に、じかに重ねるもの(札)
+    std::string captureBase_;
 
     CAMetalLayer* layer_ = nil;
     id<MTLDevice> device_ = nil;
@@ -185,7 +211,8 @@ private:
     id<MTLRenderPipelineState> quadPipelines_[2] = {};   // [Blend]
     id<MTLRenderPipelineState> prefilterPs_ = nil, downsamplePs_ = nil, upsamplePs_ = nil, maxDownPs_ = nil,
                                flarePs_ = nil, measurePs_ = nil, compositePs_ = nil;
-    id<MTLRenderPipelineState> upsampleAddPs_ = nil, leakAddPs_ = nil, copyAddPs_ = nil;
+    id<MTLRenderPipelineState> upsampleAddPs_ = nil, leakAddPs_ = nil, copyAddPs_ = nil, compositeHdrPs_ = nil;
+    id<MTLRenderPipelineState> overlayPipelines_[2] = {};   // 後処理の後の絵に重ねる [0: SDR(BGRA8) 1: HDR(FP16)]
     id<MTLSamplerState> linear_ = nil;
     id<MTLTexture> dummy_ = nil;    // 読まないスロットに入れる 1×1 の黒
     id<MTLTexture> minimapTexture_ = nil, minimapGlowTexture_ = nil;

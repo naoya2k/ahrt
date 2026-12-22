@@ -7,9 +7,11 @@
 #import <QuartzCore/QuartzCore.h>
 #include "../app.h"
 #include "../unicode.h"
+#include "capture.h"
 #include "renderer.h"
 #include "unix_pty.h"
 #include "lang.h"
+#include "settings_dialog.h"
 #include <sys/stat.h>
 
 @class TerminalView;
@@ -22,6 +24,9 @@ struct MacState {
     TerminalView* view = nil;
     std::wstring shellOverride;   // 起動時の引数で指定したシェル(空なら設定のシェル)
     std::string recordPath;       // 起動したときから記録するファイル(--record)
+    std::string captureDir;       // 窓の絵の保存先(--capture-dir。空ならピクチャ/AHRT)
+    std::vector<double> captureAt;   // 再生のこの位置(秒)で窓の絵を保存し、最後のを保存したら終える(--capture-at)
+    size_t captureNext = 0;
     std::string playPath;         // 再生する記録(--play)
     Cast playCast;
     std::string exportDir;        // 書き出し(--export。--play と使う)
@@ -66,6 +71,9 @@ static CellMetrics CellFromSettings(double scale) {
 
 static void UpdateTitle();
 static void ShowTip(NSString* text);
+static void RefreshHdr();
+static void BuildMenu();
+static void Capture();
 
 // ---------------------------------------------------------------------------
 // 端末の窓の中身
@@ -126,6 +134,13 @@ static void ShowTip(NSString* text);
 // 画面の更新ごと: 描くものがあれば 1 フレーム描く。無ければ合図を止めて、CPU を使わずに待つ
 - (void)tick:(CADisplayLink*)link {
     if(!g.app.display) return;
+    RefreshHdr();   // 画面の明るさを変えると、出せる光の上限も変わる
+    // --capture-at: 再生がその位置を過ぎたら、次に描くフレームを保存する
+    if(g.captureNext < g.captureAt.size() && g.app.Playing() &&
+       (g.app.PlaybackPosition() >= g.captureAt[g.captureNext] || g.app.PlaybackEnded())) {
+        ++g.captureNext;
+        Capture();
+    }
     if(g.app.WantsFrame()) {
         g.app.Frame(true);
         return;
@@ -363,11 +378,13 @@ static KeyModifiers ModifiersOf(NSEventModifierFlags f) {
             s.Clamp();
             g.app.ApplySettings();
             ShowTip([NSString stringWithFormat:Tr(@"画面の明るさ %d%%", @"Brightness %d%%"), s.toneBrightness]);
+            RefreshSettingsDialog();
         } else {
             s.fontSize += notches > 0 ? 1 : -1;
             s.Clamp();
             [self applyFont];
             ShowTip([NSString stringWithFormat:Tr(@"文字の大きさ %dpx", @"Font size %dpx"), s.fontSize]);
+            RefreshSettingsDialog();
         }
         g.app.NeedsDraw();
         [self wake];
@@ -427,6 +444,11 @@ static char32_t FirstCodepoint(NSString* s) {
     [_keysDown addObject:@(event.keyCode)];
     NSEventModifierFlags f = event.modifierFlags;
     // 変換中は、キーをすべて IME へ(Enter や矢印は IME が使う。シェルへ送らない)
+    // Ctrl+Shift+F12: 窓の絵を保存する(Windows と同じキー。メニューの Cmd+Shift+S でも)
+    if(event.keyCode == kVK_F12 && (f & NSEventModifierFlagControl) && (f & NSEventModifierFlagShift)) {
+        Capture();
+        return;
+    }
     if(_marked.length > 0) {
         [self.inputContext handleEvent:event];
         [self wake];
@@ -596,6 +618,7 @@ static char32_t FirstCodepoint(NSString* s) {
 }
 
 - (void)resetTerminal:(id)sender {
+    if(!ConfirmResetTerminal()) return;
     g.app.ResetTerminal();
     [self wake];
 }
@@ -631,6 +654,25 @@ static char32_t FirstCodepoint(NSString* s) {
 
 static void ShowTip(NSString* text) { [g.view showTip:text]; }
 
+// HDR で出すかを、窓のある画面の EDR の余裕から決め直す。変わったらタイトルを付け直し、描き直す
+static void RefreshHdr() {
+    NSScreen* screen = g.window.screen ? g.window.screen : NSScreen.mainScreen;
+    if(!screen) return;
+    if(g.renderer.RefreshHdr(screen.maximumPotentialExtendedDynamicRangeColorComponentValue,
+                             screen.maximumExtendedDynamicRangeColorComponentValue)) {
+        UpdateTitle();
+        g.app.NeedsDraw();
+        [g.view wake];
+    }
+}
+
+// 窓の絵を保存する(次に描くフレーム。終わったら札で知らせる。capture.h)
+static void Capture() {
+    g.renderer.RequestCapture(DefaultCaptureBase(g.captureDir));
+    g.app.NeedsDraw();
+    [g.view wake];
+}
+
 // ---------------------------------------------------------------------------
 // タイトル・記録
 // ---------------------------------------------------------------------------
@@ -639,8 +681,10 @@ static void UpdateTitle() {
     const std::wstring& appTitle = g.app.AppTitle();
     wchar_t size[32];
     swprintf(size, 32, L"%d×%d", g.app.screen.Columns(), g.app.screen.Rows());
+    wchar_t hdr[64] = L"";
+    if(g.renderer.HdrActive()) swprintf(hdr, 64, L"  ·  HDR ×%.1f", g.renderer.HdrPeak());
     std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
-                                     {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", L""}});
+                                     {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
     if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
     NSString* t = ToNS(title);
     if(g.app.Playing()) {
@@ -686,7 +730,11 @@ static void StartRecording(std::string path) {
     g.app.StopRecording();
     g.pty.Stop();
 }
-- (void)windowDidChangeScreen:(NSNotification*)note { [g.view viewDidChangeBackingProperties]; }
+- (void)windowDidChangeScreen:(NSNotification*)note {
+    [g.view viewDidChangeBackingProperties];
+    RefreshHdr();
+}
+- (void)captureWindow:(id)sender { Capture(); }
 
 - (void)toggleRecording:(id)sender {
     if(g.app.recorder.Active()) {
@@ -706,6 +754,10 @@ static void StartRecording(std::string path) {
     if(!AppSettings::useFile) {
         ShowTip(Tr(@"既定の設定で起動しているので、読み直す設定ファイルはありません",
                    @"Started with defaults: there is no settings file to reload"));
+        return;
+    }
+    if(SettingsDialogOpen()) {   // 保存していない変更を、ファイルの値で上書きしないように
+        ShowTip(Tr(@"設定画面を閉じてから読み直してください", @"Close the settings window to reload"));
         return;
     }
     AppSettings fresh;
@@ -734,6 +786,30 @@ static void StartRecording(std::string path) {
     s.Clamp();
     [g.view applyFont];
     ShowTip([NSString stringWithFormat:Tr(@"文字の大きさ %dpx", @"Font size %dpx"), s.fontSize]);
+    RefreshSettingsDialog();
+}
+- (void)showSettings:(id)sender {
+    SettingsDialogHooks hooks;
+    hooks.changed = [] {
+        const bool languageChanged = g_language != g.app.settings.language;
+        g_language = g.app.settings.language;
+        g.app.ApplySettings();
+        [g.view applyFont];
+        UpdateTitle();
+        if(languageChanged) BuildMenu();
+        g.app.NeedsDraw();
+        [g.view wake];
+    };
+    hooks.resetTerminal = [] {
+        g.app.ResetTerminal();
+        [g.view wake];
+    };
+    hooks.titleFormatChanged = [] { UpdateTitle(); };
+    hooks.currentSize = [](int& columns, int& rows) {
+        columns = g.app.screen.Columns();
+        rows = g.app.screen.Rows();
+    };
+    OpenSettingsDialog(&g.app.settings, hooks);
 }
 @end
 
@@ -749,8 +825,9 @@ static void BuildMenu() {
     [app addItemWithTitle:Tr(@"AHRT について", @"About AHRT") action:@selector(orderFrontStandardAboutPanel:)
             keyEquivalent:@""];
     [app addItem:NSMenuItem.separatorItem];
+    [app addItemWithTitle:Tr(@"設定…", @"Settings…") action:@selector(showSettings:) keyEquivalent:@","];
     [app addItemWithTitle:Tr(@"設定ファイルを開く…", @"Open Settings File…") action:@selector(openSettingsFile:)
-            keyEquivalent:@","];
+            keyEquivalent:@""];
     [app addItemWithTitle:Tr(@"設定を読み直す", @"Reload Settings") action:@selector(reloadSettings:) keyEquivalent:@"r"];
     [app addItem:NSMenuItem.separatorItem];
     [app addItemWithTitle:Tr(@"AHRT を隠す", @"Hide AHRT") action:@selector(hide:) keyEquivalent:@"h"];
@@ -768,6 +845,7 @@ static void BuildMenu() {
     NSMenu* term = submenu(Tr(@"端末", @"Terminal"));
     [term addItemWithTitle:Tr(@"端末のリセット", @"Reset Terminal") action:@selector(resetTerminal:) keyEquivalent:@""];
     [term addItemWithTitle:Tr(@"記録を始める", @"Start Recording") action:@selector(toggleRecording:) keyEquivalent:@""];
+    [term addItemWithTitle:Tr(@"窓の絵を保存", @"Save Window Image") action:@selector(captureWindow:) keyEquivalent:@"S"];
     NSMenu* window = submenu(Tr(@"ウインドウ", @"Window"));
     [window addItemWithTitle:Tr(@"しまう", @"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [window addItemWithTitle:Tr(@"閉じる", @"Close") action:@selector(performClose:) keyEquivalent:@"w"];
@@ -894,6 +972,18 @@ int main(int argc, const char* argv[]) {
             else if(a == "--record") g.recordPath = AbsolutePath(next());
             else if(a == "--play") g.playPath = AbsolutePath(next());
             else if(a == "--export") g.exportDir = AbsolutePath(next());
+            else if(a == "--capture-dir") g.captureDir = AbsolutePath(next());
+            else if(a == "--capture-at") {   // 秒をコンマで区切って(--play と使う。調べる・比べるため)
+                std::string list = next();
+                for(size_t k = 0; k <= list.size();) {
+                    size_t comma = list.find(',', k);
+                    if(comma == std::string::npos) comma = list.size();
+                    double t = ParseTimeArg(list.substr(k, comma - k));
+                    if(t >= 0) g.captureAt.push_back(t);
+                    k = comma + 1;
+                }
+                std::sort(g.captureAt.begin(), g.captureAt.end());
+            }
             else if(a == "--fps") g.exportFps = std::clamp(atoi(next().c_str()), 1, 240);
             else if(a == "--ss" || a == "-ss") g.playStart = std::max(0.0, ParseTimeArg(next()));
             else if(a == "--t" || a == "-t") g.playLength = ParseTimeArg(next());
@@ -966,6 +1056,8 @@ int main(int argc, const char* argv[]) {
             return RunExport();
         }
 
+        // 文字キーの長押しで、アクセント付き文字の候補を出さず、キーをくり返す(端末ではくり返しが要る)
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         AppDelegate* delegate = [AppDelegate new];
@@ -1049,6 +1141,17 @@ int main(int argc, const char* argv[]) {
         }
         app.ApplySettings();
         if(!g.recordPath.empty()) StartRecording(g.recordPath);
+        g.renderer.captured = [](bool ok, const std::string& summary) {
+            NSString* text = [NSString stringWithUTF8String:summary.c_str()];
+            ShowTip([NSString stringWithFormat:@"%@%@", ok ? Tr(@"保存しました: ", @"Saved: ")
+                                                         : Tr(@"保存できませんでした: ", @"Could not save: "), text]);
+            if(!g.captureAt.empty()) {   // --capture-at: 標準エラーにも書き、最後のを保存したら終える
+                fprintf(stderr, "ahrt: %s %s\n", ok ? "saved" : "could not save", summary.c_str());
+                if(g.captureNext >= g.captureAt.size()) [NSApp terminate:nil];
+            }
+        };
+        RefreshHdr();
+        g.renderer.ShowHdrBadge();   // 起動したときも、HDR か SDR かを数秒出す
         UpdateTitle();
         [window makeKeyAndOrderFront:nil];
         [window makeFirstResponder:view];

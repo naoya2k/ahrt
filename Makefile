@@ -53,7 +53,7 @@ WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settin
 APP_SRC  := $(CORE_SRC) $(WIN_SRC)
 ifeq ($(UNAME),Darwin)
 MAC      := $(SRC)/mac
-MAC_SRC  := $(addprefix $(MAC)/,main.mm renderer.mm settings_store.mm)
+MAC_SRC  := $(addprefix $(MAC)/,main.mm renderer.mm settings_store.mm capture.mm settings_dialog.mm)
 APP_SRC  := $(CORE_SRC) $(MAC_SRC)
 endif
 
