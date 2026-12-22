@@ -9,7 +9,7 @@ rendered in high dynamic range, with bloom, lens flares and particle fireworks.
 On an HDR display it simply shines further.
 
 <p align="center">
-  <img src="doc/images/hero.gif" alt="AHRT: typing a command, fireworks on each keystroke, output rippling in from the left" width="640">
+  <img src="doc/images/hero4.webp" alt="AHRT: fireworks on each keystroke, ls output lighting up as it appears, and vim pages sliding smoothly" width="512">
 </p>
 
 It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY, and full-screen apps
