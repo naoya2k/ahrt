@@ -182,6 +182,24 @@ bool ConfirmResetTerminal() {
     [row mergeCellsInRange:NSMakeRange(1, grid.numberOfColumns - 1)];
     [grid cellForView:view].xPlacement = NSGridCellPlacementLeading;
 }
+// 説明の小さな灰色の字(折り返す)。部品の列にそろえて置く
+- (void)addNote:(NSString*)text to:(NSGridView*)grid {
+    NSTextField* t = [self label:text];
+    t.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    t.textColor = NSColor.secondaryLabelColor;
+    t.preferredMaxLayoutWidth = 420;
+    [self addWide:t to:grid];
+    [grid rowAtIndex:grid.numberOfRows - 1].topPadding = -4;
+}
+// 見出しを兼ねたチェックボックス(効果の入・切)。下の行がその効果の強さ
+- (void)addSectionCheck:(NSString*)title tag:(Check)tag to:(NSGridView*)grid {
+    NSButton* b = [self check:title tag:tag];
+    b.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
+    NSGridRow* row = [grid addRowWithViews:@[b]];
+    [row mergeCellsInRange:NSMakeRange(0, grid.numberOfColumns)];
+    [grid cellForView:b].xPlacement = NSGridCellPlacementLeading;
+    row.topPadding = grid.numberOfRows > 1 ? 14 : 0;
+}
 - (NSGridView*)grid {
     NSGridView* g = [NSGridView gridViewWithNumberOfColumns:3 rows:0];
     g.rowSpacing = 8;
@@ -195,7 +213,7 @@ bool ConfirmResetTerminal() {
     NSGridRow* row = [grid addRowWithViews:@[t]];
     [row mergeCellsInRange:NSMakeRange(0, grid.numberOfColumns)];
     [grid cellForView:t].xPlacement = NSGridCellPlacementLeading;
-    row.topPadding = 8;
+    row.topPadding = grid.numberOfRows > 1 ? 14 : 0;
 }
 - (NSView*)page:(NSGridView*)grid {
     NSView* v = [NSView new];
@@ -209,11 +227,13 @@ bool ConfirmResetTerminal() {
     return v;
 }
 
+static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
+
 // ---- 画面を作る(言語を変えたら作り直す) --------------------------------------------------
 - (void)build {
     _checks = [NSMutableArray new];
 
-    // 1 枚目「端末」
+    // 1 枚目「端末」: 表示(言語・フォント・文字の大きさ・太字)、キーとクリップボード、シェルとウィンドウ
     NSGridView* term = [self grid];
     std::vector<NSString*> mono, japanese;
     ListFonts(mono, japanese);
@@ -221,27 +241,32 @@ bool ConfirmResetTerminal() {
     for(NSString* n : mono) [monoNames addObject:n];
     NSMutableArray* japaneseNames = [NSMutableArray new];
     for(NSString* n : japanese) [japaneseNames addObject:n];
+    NSView* none = [NSGridCell emptyContentView];
+    [self addSection:Tr(@"表示", @"Display") to:term];
     _language = [self popup:@[Tr(@"自動(macOS の言語)", @"Auto (macOS language)"), @"日本語", @"English"]
                      action:@selector(languageChanged:)];
-    [term addRowWithViews:@[[self label:Tr(@"言語 (Language)", @"Language (言語)")], _language, [NSGridCell emptyContentView]]];
+    [term addRowWithViews:@[[self label:Tr(@"言語 (Language)", @"Language (言語)")], _language, none]];
     _font = [self popup:monoNames action:@selector(fontChanged:)];
-    [term addRowWithViews:@[[self label:Tr(@"半角フォント(等幅)", @"Font (monospace)")], _font, [NSGridCell emptyContentView]]];
+    [term addRowWithViews:@[[self label:Tr(@"半角フォント(等幅)", @"Font (monospace)")], _font, none]];
     _wideFont = [self popup:japaneseNames action:@selector(fontChanged:)];
-    [term addRowWithViews:@[[self label:Tr(@"全角フォント(日本語)", @"Wide font (Japanese)")], _wideFont,
-                            [NSGridCell emptyContentView]]];
+    [term addRowWithViews:@[[self label:Tr(@"全角フォント(日本語)", @"Wide font (Japanese)")], _wideFont, none]];
     [term addRowWithViews:[self trackRow:0]];
     [term addRowWithViews:[self trackRow:1]];
-    _bold = [self popup:@[Tr(@"光(背景との明るさの差を強める。暗い文字は黒くにじむ)", @"Light (more contrast; dark text bleeds darkness)"),
+    _bold = [self popup:@[Tr(@"光(背景との明るさの差を強める)", @"Light (more contrast)"),
                           Tr(@"太い字(フォントの太字)", @"Heavy (bold font)"),
                           Tr(@"明るい色(基本の8色だけ)", @"Bright (basic 8 colors only)")]
                  action:@selector(boldChanged:)];
-    [term addRowWithViews:@[[self label:Tr(@"太字の表し方", @"Bold text")], _bold, [NSGridCell emptyContentView]]];
-    [self addWide:[self check:Tr(@"C-M-% や C-; のように従来の形で表せないキーを、modifyOtherKeys の形で送る(emacs 用)",
-                                 @"Send keys with no traditional encoding (C-M-%, C-;) as modifyOtherKeys (for emacs)")
-                          tag:kModifyOtherKeys] to:term];
-    [self addWide:[self check:Tr(@"アプリがクリップボードに書くのを許す(OSC 52。読み出しは許さない)",
-                                 @"Let apps write to the clipboard (OSC 52; reading is never allowed)")
+    [term addRowWithViews:@[[self label:Tr(@"太字の表し方", @"Bold text")], _bold, none]];
+    [self addSection:Tr(@"キーとクリップボード", @"Keys and clipboard") to:term];
+    [self addWide:[self check:Tr(@"modifyOtherKeys の形で送る", @"Send modifyOtherKeys") tag:kModifyOtherKeys] to:term];
+    [self addNote:Tr(@"C-M-% や C-; のように、従来の形で表せないキーのため(emacs 用。bash では、そのまま文字が入ってしまう)",
+                     @"For keys with no traditional encoding, such as C-M-% and C-; (for emacs; bash would get stray text)")
+               to:term];
+    [self addWide:[self check:Tr(@"アプリがクリップボードに書くのを許す", @"Let apps write to the clipboard")
                           tag:kClipboardWrite] to:term];
+    [self addNote:Tr(@"OSC 52。emacs・vim・tmux のコピー。読み出しは許さない",
+                     @"OSC 52: copy from emacs, vim, tmux. Reading is never allowed") to:term];
+    [self addSection:Tr(@"シェルとウィンドウ", @"Shell and window") to:term];
     _shell = [NSComboBox new];
     _shell.delegate = self;
     _shell.completes = NO;
@@ -250,20 +275,17 @@ bool ConfirmResetTerminal() {
         if([line hasPrefix:@"/"]) [_shell addItemWithObjectValue:line];
     for(NSString* extra in @[@"/opt/homebrew/bin/fish", @"/opt/homebrew/bin/bash", @"/opt/homebrew/bin/zsh"])
         if([NSFileManager.defaultManager isExecutableFileAtPath:extra]) [_shell addItemWithObjectValue:extra];
-    [term addRowWithViews:@[[self label:Tr(@"起動するシェル", @"Shell")], _shell, [NSGridCell emptyContentView]]];
-    [self addWide:[self label:Tr(@"(次に起動したときから。一覧から選ぶか、コマンドを書く)",
-                                 @"(from the next launch; pick one or type a command)")] to:term];
+    [term addRowWithViews:@[[self label:Tr(@"起動するシェル", @"Shell")], _shell, none]];
+    [self addNote:Tr(@"次に起動したときから。一覧から選ぶか、コマンドを書く", @"From the next launch. Pick one or type a command")
+               to:term];
     _titleSet = [NSTextField textFieldWithString:@""];
     _titleSet.delegate = self;
     _titleUnset = [NSTextField textFieldWithString:@""];
     _titleUnset.delegate = self;
-    [term addRowWithViews:@[[self label:Tr(@"タイトル(設定されたとき)", @"Title (when set)")], _titleSet,
-                            [NSGridCell emptyContentView]]];
-    [term addRowWithViews:@[[self label:Tr(@"タイトル(設定されていないとき)", @"Title (when not set)")], _titleUnset,
-                            [NSGridCell emptyContentView]]];
-    [self addWide:[self label:Tr(@"( {title}: アプリが設定した文字列, {size}: 桁数×行数, {app}: AHRT, {hdr}: HDR 状態 )",
-                                 @"( {title}: text set by the app, {size}: cols×rows, {app}: AHRT, {hdr}: HDR state )")]
-               to:term];
+    [term addRowWithViews:@[[self label:Tr(@"タイトル", @"Title")], _titleSet, none]];
+    [term addRowWithViews:@[[self label:Tr(@"アプリが付けていないとき", @"When the app sets none")], _titleUnset, none]];
+    [self addNote:Tr(@"{title}: アプリが付けたタイトル  {size}: 桁数×行数  {app}: AHRT  {hdr}: HDR の状態",
+                     @"{title}: title set by the app  {size}: cols×rows  {app}: AHRT  {hdr}: HDR state") to:term];
     {
         auto number = [&](NSTextField* __strong& field, NSStepper* __strong& step, int min, int max) {
             field = [NSTextField textFieldWithString:@""];
@@ -288,60 +310,69 @@ bool ConfirmResetTerminal() {
         NSStackView* size = [NSStackView stackViewWithViews:@[_columns, _columnsStep, [self label:Tr(@"桁 ×", @"cols ×")],
                                                               _rows, _rowsStep, [self label:Tr(@"行", @"rows")], current]];
         size.spacing = 4;
-        [term addRowWithViews:@[[self label:Tr(@"起動したときの大きさ", @"Size at startup")], size,
-                                [NSGridCell emptyContentView]]];
+        [term addRowWithViews:@[[self label:Tr(@"起動したときの大きさ", @"Size at startup")], size, none]];
     }
     NSTextField* version = [self label:@"AHRT " AHRT_VERSION_STRING];
-    version.textColor = NSColor.secondaryLabelColor;
+    version.textColor = NSColor.tertiaryLabelColor;
     NSGridRow* versionRow = [term addRowWithViews:@[version]];
     [versionRow mergeCellsInRange:NSMakeRange(0, 3)];
-    versionRow.topPadding = 12;
+    versionRow.topPadding = 16;
     [term cellForView:version].xPlacement = NSGridCellPlacementCenter;
     [term columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    [term columnAtIndex:0].width = kLabelColumn;   // どのタブでも、つまみの位置をそろえる
 
-    // 2 枚目「光とアニメーション」
+    // 2 枚目「光とアニメーション」: 明るさ、目の慣れ、アニメーション
     NSGridView* light = [self grid];
-    [self addSection:Tr(@"光と花火", @"Light and sparks") to:light];
+    [self addSection:Tr(@"明るさ", @"Brightness") to:light];
     [light addRowWithViews:[self trackRow:2]];
     [light addRowWithViews:[self trackRow:3]];
-    [self addWide:[self check:Tr(@"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)",
-                                 @"Compute light linearly (untick for the 0.2.0 look)") tag:kLinearLight] to:light];
-    [self addWide:[self check:Tr(@"花火", @"Sparks") tag:kSparks] to:light];
-    [light addRowWithViews:[self trackRow:kSparkRow]];
-    [light addRowWithViews:[self trackRow:kSparkFlashRow]];
-    [self addWide:[self check:Tr(@"レンズフレア", @"Lens flare") tag:kFlare] to:light];
-    [light addRowWithViews:[self trackRow:kFlareRow]];
-    [self addWide:[self check:Tr(@"文字出現効果", @"New text effect") tag:kAppear] to:light];
-    [self addWide:[self check:Tr(@"打った文字を虹色にする(外すとキーワードだけ)", @"Rainbow on typed text (untick: keywords only)")
-                          tag:kTypedRainbow] to:light];
-    [light addRowWithViews:[self trackRow:kAppearRow]];
-    [self addWide:[self label:Tr(@"目の慣れ", @"Eye adaptation")] to:light];
+    [self addWide:[self check:Tr(@"光をリニア(光の量)で計算する", @"Compute light linearly") tag:kLinearLight] to:light];
+    [self addNote:Tr(@"外すと、0.2.0 までの描き方(ガンマのかかった値のまま計算する)",
+                     @"Untick for the 0.2.0 look (computes on gamma-encoded values)") to:light];
+    [self addSection:Tr(@"目の慣れ", @"Eye adaptation") to:light];
     [light addRowWithViews:[self trackRow:kAdaptRow]];
     [light addRowWithViews:[self trackRow:kAdaptRow + 1]];
     [self addSection:Tr(@"アニメーション", @"Animation") to:light];
     [light addRowWithViews:[self trackRow:kAnimationRow]];
     _slowKey = [self popup:@[Tr(@"右 Control", @"Right Control"), Tr(@"左 Control", @"Left Control"),
                              Tr(@"なし(ゆっくりにしない)", @"None (no slow motion)")] action:@selector(slowKeyChanged:)];
-    [light addRowWithViews:@[[self label:Tr(@"ゆっくりにするキー", @"Slow-motion key")], _slowKey, [NSGridCell emptyContentView]]];
+    [light addRowWithViews:@[[self label:Tr(@"ゆっくりにするキー", @"Slow-motion key")], _slowKey, none]];
     [light addRowWithViews:[self trackRow:kSlowSpeedRow]];
     [self addWide:[self check:Tr(@"どのキーでも、押している間はゆっくり(1/2 の速さ)", @"Any key: slow motion while held (1/2 speed)")
                           tag:kAnyKeySlow] to:light];
     [self addWide:[self check:Tr(@"Enter を押した直後の 1/15 秒はゆっくり(1/10 の速さ)", @"Slow motion for 1/15 s after Enter (1/10 speed)")
                           tag:kEnterSlow] to:light];
-    [self addWide:[self check:Tr(@"横スクロールもスライド表示する(書き直しから推定。Csvi など)",
-                                 @"Slide horizontal scrolling too (guessed from redraws, e.g. Csvi)") tag:kHScroll] to:light];
+    [self addWide:[self check:Tr(@"横スクロールもスライド表示する", @"Slide horizontal scrolling too") tag:kHScroll] to:light];
+    [self addNote:Tr(@"書き直しから推定する(Csvi の列の移動など)", @"Guessed from redraws (e.g. column moves in Csvi)") to:light];
     [light columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    [light columnAtIndex:0].width = kLabelColumn;   // どのタブでも、つまみの位置をそろえる
+
+    // 3 枚目「効果」: 花火、レンズフレア、文字出現効果。見出しのチェックボックスで入・切、下の行で強さ
+    NSGridView* effects = [self grid];
+    [self addSectionCheck:Tr(@"花火", @"Sparks") tag:kSparks to:effects];
+    [effects addRowWithViews:[self trackRow:kSparkRow]];
+    [effects addRowWithViews:[self trackRow:kSparkFlashRow]];
+    [self addSectionCheck:Tr(@"レンズフレア", @"Lens flare") tag:kFlare to:effects];
+    [effects addRowWithViews:[self trackRow:kFlareRow]];
+    [self addSectionCheck:Tr(@"文字出現効果", @"New text effect") tag:kAppear to:effects];
+    [effects addRowWithViews:[self trackRow:kAppearRow]];
+    [self addWide:[self check:Tr(@"打った文字を虹色にする", @"Rainbow on typed text") tag:kTypedRainbow] to:effects];
+    [self addNote:Tr(@"外すと、虹色になるのはキーワードを打ち終えたときだけ", @"Untick: only finished keywords turn rainbow")
+               to:effects];
+    [effects columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    [effects columnAtIndex:0].width = kLabelColumn;   // どのタブでも、つまみの位置をそろえる
 
     _tabs = [NSTabView new];
     _tabs.translatesAutoresizingMaskIntoConstraints = NO;
-    NSTabViewItem* a = [[NSTabViewItem alloc] initWithIdentifier:@"terminal"];
-    a.label = Tr(@"端末", @"Terminal");
-    a.view = [self page:term];
-    NSTabViewItem* b = [[NSTabViewItem alloc] initWithIdentifier:@"light"];
-    b.label = Tr(@"光とアニメーション", @"Light and animation");
-    b.view = [self page:light];
-    [_tabs addTabViewItem:a];
-    [_tabs addTabViewItem:b];
+    NSArray* pages = @[@[@"terminal", Tr(@"端末", @"Terminal"), [self page:term]],
+                       @[@"light", Tr(@"光とアニメーション", @"Light and animation"), [self page:light]],
+                       @[@"effects", Tr(@"効果", @"Effects"), [self page:effects]]];
+    for(NSArray* page in pages) {
+        NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:page[0]];
+        item.label = page[1];
+        item.view = page[2];
+        [_tabs addTabViewItem:item];
+    }
     [_tabs selectTabViewItemAtIndex:_page];
 
     NSButton* reset = [NSButton buttonWithTitle:Tr(@"端末のリセット…", @"Reset terminal…") target:self action:@selector(resetTerminal:)];
