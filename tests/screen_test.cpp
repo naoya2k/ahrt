@@ -1767,6 +1767,40 @@ int main() {
             w.Tick(d.screen, 4);
             CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
         }
+        // 短い帯: emacs で空の行で Enter を押すと、下の `return 0;` と `}` の2行だけが1行下がる。`}` は短くて票に
+        // ならないので1票だけだが、帯がそっくり動き、空いた側も書き直されているので、スクロールとみなす
+        {
+            Term d;
+            VisualTerminal w;
+            const char* src[] = {"#include <stdio.h>", "", "int main(int argc, char **argv) {", "»   switch () {",
+                                 "»   »   ", "»   default:", "»   »   break;", "»   }", "»   ", "»   return 0;", "}"};
+            for(int r = 0; r < 11; ++r) d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + src[r]);
+            d.Feed("\x1b[23;1H\x1b[7m-UU-:---  F1  hoge.c      All   L9     (C/*l ws Abbrev)\x1b[m\x1b[24;1HWrote /tmp/hoge.c");
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            // ConPTY が送ってきたとおり: 9行目を消し、10行目を »   だけにして、その下に return 0; と } を書き直す
+            d.Feed("\x1b[9;1H\x1b[K\x1b[10;5H\x1b[K\r\n»   return 0;\r\n}\x1b[23;2H\x1b[7m**\x1b[m\r\n\x1b[K\x1b[10;5H");
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == 1);
+            const VisualGlyph* ret = w.Find(d.At(4, 10).id);   // 11行目の return の r は、1行上から滑ってくる
+            CHECK(ret && ret->Anim(AnimKind::Move).active);
+        }
+        // 同じ行が並ぶ所(ローグの部屋)で @ が1行下がっただけなら、部屋の行がずれたとはみなさない
+        {
+            Term d;
+            VisualTerminal w;
+            auto room = [&](int at) {   // 17〜21行目が部屋の床。at 行目に @
+                for(int r = 16; r < 21; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";60H" + (r == at ? "|@........|" : "|.........|"));
+                d.Feed("\x1b[16;60H-----------\x1b[22;60H-----------");
+            };
+            room(17);
+            d.Feed("\x1b[24;1HLevel: 6  Gold: 696  Hp: 18(26)");
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            room(18);
+            d.Feed("\x1b[24;1HLevel: 6  Gold: 699  Hp: 19(26)");
+            w.Tick(d.screen, 4);
+            CHECK(!w.stats.inferredScroll);
+        }
         // 中身がまったく別のものに変わったとき(重なる行が無い)は、スクロールとみなさない
         t.Feed("\x1b[2J");
         for(int r = 0; r < 20; ++r) t.Feed("\x1b[" + std::to_string(r + 1) + ";1Hcompletely different " + std::to_string(r));

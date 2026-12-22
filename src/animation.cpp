@@ -654,6 +654,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     if(!changed(j) && !rowBlank[j]) ++stale;
                 return stale * 2 <= jmax - jmin + 1;
             };
+            // 短い帯がそっくり動いたか: ずれた先と一致した(空でない)行のうち、古い画面に一度しか出てこない行が
+            // 2 行以上あり、空いた側の |d| 行が画面の中にあって、すべて書き直されていること(bandFits と合わせて使う)。
+            // 一度しか出てこない行に限るのは、ローグの部屋の `|.........|` のような、同じ行が並ぶ所で、@ が 1 行
+            // 動いただけなのを、部屋の行がずれたと取り違えないため
+            auto smallBandFits = [&](int d) {
+                int jmin = INT_MAX, jmax = -1, uniqueRows = 0;
+                for(int j = 0; j < rows; ++j) {
+                    int i = j - d;
+                    if(i < 0 || i >= rows || rowBlank[j] || !changed(j) || prevRowText_[i] != rowText[j]) continue;
+                    jmin = std::min(jmin, j);
+                    jmax = std::max(jmax, j);
+                    auto f = oldRowsOf.find(rowText[j]);
+                    if(f != oldRowsOf.end() && f->second.size() == 1) ++uniqueRows;
+                }
+                if(uniqueRows < 2) return false;
+                int from = d > 0 ? jmin - d : jmax + 1, to = d > 0 ? jmin - 1 : jmax - d;
+                if(from < 0 || to >= rows) return false;
+                for(int j = from; j <= to; ++j) if(!changed(j)) return false;
+                return true;
+            };
             int best = 0, bestMatched = 0;
             float bestVotes = 0;
             bool ambiguous = false;
@@ -663,8 +683,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 float ratio = matchRatio(v.first, matched);
                 // 2票未満なら、大きな書き直し(8行以上)で、1票以上あり、その行が十分に長い
                 // (空白以外が8文字以上)ときだけ(ページ送りでは、重なって残る行が1行のこともある)
+                // または、1票でも、短い帯がそっくり動いたとき(emacs で Enter を押して、下の `return 0;` と `}` の
+                // 2行だけが1行下がった、など。`}` は短くて票にならない)。帯が 2 行以上で、その行が全部ずれた先と
+                // 一致し、空いた側の行がすべて書き直されていること
                 bool valid = ratio >= 0.5f && bandFits(v.first) &&
-                             (v.second >= 2 - eps || (v.second >= 1 - eps && changedRows >= 8 && longestVoter[v.first] >= 8));
+                             (v.second >= 2 - eps || (v.second >= 1 - eps && changedRows >= 8 && longestVoter[v.first] >= 8) ||
+                              (v.second >= 1 - eps && smallBandFits(v.first)));
                 if(!valid) continue;
                 // 票の多いほう、同じなら一致した行が多いほう、同じなら直前の ↑↓ の向き(↓ は中身が上へ)のほう。
                 // それでも並ぶ候補が2つ以上あれば、どちらとも決められない(同じ2行がくり返す画面など)ので推定しない
