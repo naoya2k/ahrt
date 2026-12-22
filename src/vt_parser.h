@@ -166,7 +166,7 @@ private:
         if(state_ == State::Osc) {
             if(ch == 0x07) {
                 state_ = State::Ground;
-                FinishOsc();
+                FinishOsc("\x07");
             } else if(ch == 0x1b) {
                 state_ = State::OscEscape;
             } else if(osc_.size() < kOscMax) {
@@ -180,7 +180,7 @@ private:
         if(state_ == State::OscEscape) {
             if(ch == L'\\') {
                 state_ = State::Ground;
-                FinishOsc();
+                FinishOsc("\x1b\\");
             } else {
                 state_ = State::Osc;
             }
@@ -214,7 +214,10 @@ private:
         if(!privateSeq_) ApplyCsi(ch);
         else if(privatePrefix_ == U'?' && ch == U'n') ReportPrivate();
         else if(privatePrefix_ == U'?') ApplyPrivateMode(ch);
-        else if(privatePrefix_ == U'>' && ch == U'c') Reply("\x1b[>1;10;0c");   // DA2: VT220 の形
+        // DA2: VT220 の形。版は xterm の 277 と名乗る。emacs は 242 以上で背景の色を問い合わせ(OSC 11)、
+        // 暗い背景に合う色を選ぶ(答えないと、TERM が xterm の端末は明るい背景とみなされ、暗い色になる)。
+        // 216 以上で modifyOtherKeys の受け取り、203 以上で OSC 52 でのコピーも使い始める
+        else if(privatePrefix_ == U'>' && ch == U'c') Reply("\x1b[>1;277;0c");
         else if(privatePrefix_ == U'>' && ch == U'q' && Param(0, 0) == 0)          // XTVERSION
             Reply("\x1bP>|AHRT " AHRT_VERSION_STRING "\x1b\\");
         else if(privatePrefix_ == U'!' && ch == U'p') screen_.SoftReset();        // DECSTR
@@ -223,8 +226,20 @@ private:
 
     // OSC の終わり(BEL か ST)。いま解釈するのは 0 / 2(ウィンドウのタイトル)と 52(クリップボードへの書き込み)だけ。
     // ほかは読み捨てる
-    void FinishOsc() {
+    // terminator: 受けた終わりの印(BEL か ST)。問い合わせには同じ印で答える
+    void FinishOsc(const char* terminator) {
         if(oscOverflow_) { osc_.clear(); return; }
+        // OSC 10 / 11 / 12 ; ?: 文字・背景・カーソルの色の問い合わせ。既定の色を xterm の形(rgb:rrrr/gggg/bbbb)で答える
+        if(osc_.size() == 4 && osc_[0] == U'1' && (osc_[1] == U'0' || osc_[1] == U'1' || osc_[1] == U'2') &&
+           osc_[2] == U';' && osc_[3] == U'?') {
+            const Color c = osc_[1] == U'0' ? kDefaultFg : osc_[1] == U'1' ? kDefaultBg : kSelectionBg;
+            char text[64];
+            snprintf(text, sizeof(text), "\x1b]1%c;rgb:%02x%02x/%02x%02x/%02x%02x", (char)osc_[1], RedOf(c), RedOf(c),
+                     GreenOf(c), GreenOf(c), BlueOf(c), BlueOf(c));
+            Reply(std::string(text) + terminator);
+            osc_.clear();
+            return;
+        }
         if(osc_.size() >= 2 && (osc_[0] == U'0' || osc_[0] == U'2') && osc_[1] == U';') {
             if(titleChanged) titleChanged(osc_.substr(2));
         } else if(clipboardWrite && osc_.size() >= 3 && osc_[0] == U'5' && osc_[1] == U'2' && osc_[2] == U';') {

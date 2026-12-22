@@ -3052,9 +3052,16 @@ int main() {
         std::string replies;
         t.parser.reply = [&](const std::string& s) { replies += s; };
         t.Feed("\x1b[3;7H\x1b[6n\x1b[5n\x1b[?6n\x1b[c\x1b[0c\x1b[>c\x1b[>0q");
-        CHECK(replies == "\x1b[3;7R\x1b[0n\x1b[?3;7R\x1b[?62;22c\x1b[?62;22c\x1b[>1;10;0c"
+        CHECK(replies == "\x1b[3;7R\x1b[0n\x1b[?3;7R\x1b[?62;22c\x1b[?62;22c\x1b[>1;277;0c"
                          "\x1bP>|AHRT " AHRT_VERSION_STRING "\x1b\\");
         replies.clear();
+        // 文字・背景・カーソルの色の問い合わせ(OSC 10 / 11 / 12)。同じ終わりの印で答える
+        t.Feed("\x1b]11;?\x1b\\\x1b]10;?\x07\x1b]12;?\x1b\\");
+        CHECK(replies == "\x1b]11;rgb:0a0a/0a0a/0e0e\x1b\\\x1b]10;rgb:eeee/eeee/eeee\x07"
+                         "\x1b]12;rgb:2626/4f4f/7878\x1b\\");
+        replies.clear();
+        t.Feed("\x1b]11;rgb:0/0/0\x07");                             // 色を変える要求には答えない
+        CHECK(replies.empty());
         t.Feed("\x1b[2;4r\x1b[?6h\x1b[2;3H\x1b[6n");                  // 原点モードでは範囲の上端から
         CHECK(replies == "\x1b[2;3R");
 

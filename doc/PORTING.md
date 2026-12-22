@@ -182,8 +182,9 @@ Windows で ConPTY と二重に答えないよう、返事をするかは `Pty` 
 - **HDR(EDR):** 窓のある画面の `maximumPotentialExtendedDynamicRangeColorComponentValue` が 1 を超えれば、描き先を FP16 の extended linear sRGB にして EDR を頼みます。EDR では 1.0 が SDR の白なので、`hdrWhite` は `hdr.whiteScale` そのまま、`hdrPeak` はいまの余裕(`maximumExtended…`。明るさで変わるので毎フレーム読む)です。`hdr.maxNits` は、SDR の白を 100 nit と見なして倍率に直します(macOS は SDR の白の nit を教えないため)。タイトルの `{hdr}` と札は nit ではなく「×倍率」で出します。
 - **HDR の確かめ方:** `--play 記録.cast --capture-at 秒,秒,…` で、再生がその位置を過ぎたフレームを保存し、最後のを保存したら終えます。HDR なら `.exr`(HDR のまま)、`-white.png`、`-peak.png`、`-nits.png`(白より明るい所が黄→赤→紫)、`.txt`(最大の明るさなど)を書きます。
 - **既定のフォント:** `AppSettings::DefaultFont` / `DefaultWideFont` を、シェルと同じく OS の層が決めます(macOS は Menlo と Hiragino Sans)。
+- **端末の版(DA2):** xterm の 277 と名乗ります。emacs は、版が 242 以上でないと背景の色を問い合わせず、`TERM` が xterm の端末を明るい背景とみなして暗い色を選ぶためです(OSC 11 に答えると、暗い背景に合う色になる)。版を見て、emacs は modifyOtherKeys と OSC 52 のコピーも使い始めます。
 - **長押し:** 文字キーの長押しでアクセント付き文字の候補を出さず、キーをくり返します(`ApplePressAndHoldEnabled` を AHRT の中だけ NO に)。
-- **中核に足したもの:** `wchar_t` が 32 ビットのときの `ToUtf16`、`Pty::AnswersQueries` と `VtParser::reply`(CSI 5 n / 6 n / ? 6 n / c / > c / > q)、タブ(HT・HTS・TBC・CHT・CBT)、REP、CNL / CPL、DECOM、DECAWM、DECSTR、DECALN。テストつき。
+- **中核に足したもの:** `wchar_t` が 32 ビットのときの `ToUtf16`、`Pty::AnswersQueries` と `VtParser::reply`(CSI 5 n / 6 n / ? 6 n / c / > c / > q、OSC 10 / 11 / 12 の ?)、タブ(HT・HTS・TBC・CHT・CBT)、REP、CNL / CPL、DECOM、DECAWM、DECSTR、DECALN。テストつき。
 - **キー:** Option は Meta(`TypeAltChar`)。Cmd はメニュー(コピー・貼り付け・文字の大きさ・設定ファイル・設定の読み直し)。Cmd+ホイールで文字の大きさ、Cmd+Shift+ホイールで画面の明るさ。
 - **まだ:** フレームのグラフ、Option を記号の入力に使う設定、テンキーのモード(`ESC =` / `ESC >`)。IME と実際のキー入力は、窓を開いて手で確かめる必要があります。
 
