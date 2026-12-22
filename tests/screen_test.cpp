@@ -1767,6 +1767,43 @@ int main() {
             w.Tick(d.screen, 4);
             CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
         }
+        // 上下に分けた窓(上 11 行、下 10 行)で、低いほうをページ送り。重なって残る行が空の行と短い行だけでも、キーの手がかりで
+        // 下の窓だけを滑らせる。ページの大きさは窓ごとに違う(上は 9 行、下は 8 行)
+        {
+            Term d;
+            VisualTerminal w;
+            auto bar = [&](int row, int n) {
+                d.Feed("\x1b[" + std::to_string(row + 1) + ";1H\x1b[7m" + std::string(70, '-') + " L" + std::to_string(n) + "\x1b[K\x1b[m");
+            };
+            auto upper = [&](int first) {
+                for(int r = 0; r < 11; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1Hupper window line " + std::to_string(first + r) + "\x1b[K");
+                bar(11, first);
+            };
+            auto lower = [&](int first) {
+                for(int r = 0; r < 10; ++r) {
+                    int k = first + r;
+                    d.Feed("\x1b[" + std::to_string(r + 13) + ";1H" + (k % 8 >= 2 ? std::string(k % 7 * 3 + 2, 'a' + k / 8) + " text" : k % 16 == 0 ? "{" : k % 16 == 9 ? "}" : "") + "\x1b[K");
+                }
+                bar(22, first);
+            };
+            upper(0);
+            lower(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            w.HintPage(+1);
+            upper(9);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -9 && w.stats.inferBottom <= 10);
+            for(int i = 0; i < 200; ++i) w.Tick(d.screen, 4);
+            for(int first : {8, 16, 8}) {
+                int delta = d.At(0, 14).ch == U'c' ? 8 : -8;   // 16 行目からなら、前のページへ
+                w.HintPage(delta > 0 ? -1 : +1);
+                lower(first);
+                w.Tick(d.screen, 4);
+                CHECK(w.stats.inferFromHint && w.stats.scrollDelta == delta && w.stats.inferTop == 12 && w.stats.inferBottom == 21);
+                for(int i = 0; i < 200; ++i) w.Tick(d.screen, 4);
+            }
+        }
         // 短い帯: emacs で空の行で Enter を押すと、下の `return 0;` と `}` の2行だけが1行下がる。`}` は短くて票に
         // ならないので1票だけだが、帯がそっくり動き、空いた側も書き直されているので、スクロールとみなす
         {

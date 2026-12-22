@@ -719,25 +719,31 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             //   * ずれ: キーの向きで、範囲の高さの半分以上のずれのうち、重なる行が最も矛盾しないもの
             //     (一致する行は加点、食い違う行は減点)。同点なら前回のページの大きさ、無ければ高さ − 2
             bool fromHint = false;
+            int barTop = -1, barBottom = -2;
             ScrollRegion hinted{0, 0, 0, true};
             if(bestVotes < eps && pageHint_ != 0 && pageHintAge_ < 120.0f && changedRows >= 8) {
+                // 窓が上下に分かれていれば、書き直された行のいちばん多い窓を選ぶ(いちばん高い窓とは限らない)。
                 // 区切り: モードラインのような帯(行番号などで毎回変わっても区切り)。範囲の中に偶然
                 // 前後で同じ行(``` など)があっても区切らない。そのうえで、範囲の上下の端にある、
                 // 変わらず空でもない行(メニューバーなど)を外す
-                int bestTop = -1, bestBottom = -2;
+                int bestTop = -1, bestBottom = -2, bestChanged = 0;
                 for(int y = 0; y < rows;) {
                     if(rowBar[y]) { ++y; continue; }
-                    int top = y;
-                    while(y < rows && !rowBar[y]) ++y;
-                    if(y - top > bestBottom - bestTop + 1) { bestTop = top; bestBottom = y - 1; }
+                    int top = y, count = 0;
+                    for(; y < rows && !rowBar[y]; ++y) count += changed(y);
+                    if(count > bestChanged) { bestTop = top; bestBottom = y - 1; bestChanged = count; }
                 }
+                // 前回のページの大きさは、同じ窓(同じ区切り)のものだけを使う
+                const int pageRows = lastPageTop_ == bestTop && lastPageBottom_ == bestBottom ? lastPageRows_ : 0;
+                barTop = bestTop;
+                barBottom = bestBottom;
                 // (空の行は外さない: ページの端が空の行のこともあり、外すと範囲がページより狭くなる)
                 auto unchangedInk = [&](int y) { return !changed(y) && !rowBlank[y]; };
                 while(bestTop <= bestBottom && unchangedInk(bestTop)) ++bestTop;
                 while(bestBottom >= bestTop && unchangedInk(bestBottom)) --bestBottom;
                 int height = bestBottom - bestTop + 1;
                 if(height >= 4) {
-                    int preferred = lastPageRows_ > 0 ? lastPageRows_ : height - 2;
+                    int preferred = pageRows > 0 ? pageRows : height - 2;
                     auto scoreOf = [&](int d) {   // 重なる行が、ずれ d とどれだけ矛盾しないか
                         float score = 0;
                         for(int j = bestTop; j <= bestBottom; ++j) {
@@ -769,9 +775,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     // どれも矛盾するが、ページの大きさを前に根拠つきで確かめてあるなら、それを使う
                     // (キーでページ送りしたことは確か。窓の下端の、途中までしか見えない行が前後で
                     // 違って見えることなどで、重なる行が食い違うことがある)
-                    if(bestScore < 0 && lastPageRows_ > 0 && lastPageRows_ < height) {
+                    if(bestScore < 0 && pageRows > 0 && pageRows < height) {
                         bestScore = 0;
-                        bestDelta = sign * lastPageRows_;
+                        bestDelta = sign * pageRows;
                     }
                     if(bestScore >= 0) {
                         hinted = {bestTop, bestBottom, bestDelta, true};
@@ -838,6 +844,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             if(fromHint) {
                 pageHint_ = 0;   // 手がかりは1回だけ使う
                 lastPageRows_ = std::abs(hinted.delta);
+                lastPageTop_ = barTop;
+                lastPageBottom_ = barBottom;
                 ScrollRegion r = hinted;
                 scrollRegions.push_back(r);
                 stats.scrollDelta = r.delta;
@@ -878,7 +886,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 if(sideUntouched(r.top, r.bottom, best)) {
                     stats.inferSplit = true;
                 } else {
-                    if(std::abs(best) >= (r.bottom - r.top + 1) / 2) lastPageRows_ = std::abs(best);   // ページ送りの大きさ
+                    if(std::abs(best) >= (r.bottom - r.top + 1) / 2) {   // ページ送りの大きさと、その窓
+                        lastPageRows_ = std::abs(best);
+                        lastPageTop_ = lastPageBottom_ = jmin;
+                        while(lastPageTop_ > 0 && !rowBar[lastPageTop_ - 1]) --lastPageTop_;
+                        while(lastPageBottom_ + 1 < rows && !rowBar[lastPageBottom_ + 1]) ++lastPageBottom_;
+                    }
                     scrollRegions.push_back(r);
                     stats.scrollDelta = best;
                     stats.inferredScroll = true;

@@ -478,6 +478,7 @@ private:
     float arrowHintAge_ = 0;
     int pageHint_ = 0;                  // 直前に送ったページ送りのキーの向き(0 = 無し)
     float pageHintAge_ = 0;             // その手がかりを受け取ってからの時間(tick)
+    int lastPageTop_ = -1, lastPageBottom_ = -1;   // それを確かめた窓(モードラインなどの帯で区切られた行の範囲)
     int lastPageRows_ = 0;              // 前回のページ送りで何行ずれたか(同点のときの目安)
     std::vector<uint64_t> prevRowHash_; // 前回の Tick の、行ごとの中身のハッシュ(スクロールの推定用)
     std::vector<uint64_t> prevRowText_; // 同じ、文字と幅だけのハッシュ
