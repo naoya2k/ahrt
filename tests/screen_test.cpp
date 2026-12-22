@@ -845,7 +845,9 @@ int main() {
     Test("IME の変換中の文字列: カーソルから並べ、右端を越える全角は次の行へ折り返す");
     {
         std::vector<int> index;
-        std::u32string s = Utf16ToCodepoints(L"あ\U0001F600い", &index);   // サロゲートペアを含む
+        // サロゲートペアを含む(wchar_t が 32 ビットの所でも同じになるよう、単位を1つずつ並べる)
+        const std::wstring utf16{L'あ', (wchar_t)0xD83D, (wchar_t)0xDE00, L'い'};
+        std::u32string s = Utf16ToCodepoints(utf16, &index);
         CHECK(s.size() == 3 && s[1] == 0x1F600);
         CHECK(index[0] == 0 && index[1] == 1 && index[2] == 1 && index[3] == 2 && index[4] == 3);
 
@@ -2978,7 +2980,7 @@ int main() {
         Term t;
         auto row = [&](int y, int n) { std::u32string s; for(int x = 0; x < n; ++x) s += t.At(x, y).ch; return s; };
         // tput sgr0 の ESC ( B ESC [ m: B を画面に出さない
-        t.Feed("a\x1b(B\x1b[mb\x1b#8c\x1b%Gd\x1b$(Be");
+        t.Feed("a\x1b(B\x1b[mb\x1b#3c\x1b%Gd\x1b$(Be");
         CHECK(row(0, 6) == U"abcde ");
         // ESC ( 0 で罫線に、ESC ( B で戻る
         t.Feed("\r\n\x1b(0lqkxmj\x1b(Blq");
@@ -2994,6 +2996,76 @@ int main() {
         // 途中で切れた中間の命令: 改行は効かせる
         t.Feed("\x1b(\nz");
         CHECK(t.screen.CursorY() == 1);
+    }
+
+    Test("タブ(HT・HTS・TBC・CHT・CBT)、REP、CNL / CPL");
+    {
+        Term t;
+        t.Feed("a\tb");
+        CHECK(t.At(8).ch == U'b' && t.screen.CursorX() == 9);
+        t.Feed("\r\x1b[3g\x1b[4G\x1bH\r\tc");                       // タブ位置を全部消して、4 桁目だけに
+        CHECK(t.At(3).ch == U'c');
+        t.Feed("\x1b[1;20H\x1b[Zd");                                  // 逆向き: 4 桁目へ
+        CHECK(t.At(3).ch == U'd');
+        t.Feed("\x1b[1;1H\x1b[3gx\x1b[2I");                          // タブ位置が無ければ右端
+        CHECK(t.screen.CursorX() == t.screen.Columns() - 1);
+        Term u;
+        u.Feed("-\x1b[4b|");
+        CHECK(u.At(4).ch == U'-' && u.At(5).ch == U'|');
+        u.Feed("\x1b(0q\x1b[2b\x1b(B");                               // 罫線に読み替えた文字をくり返す
+        CHECK(u.At(6).ch == U'─' && u.At(8).ch == U'─');
+        u.Feed("\x1b[3;5H\x1b[2Ee\x1b[Ff");
+        CHECK(u.At(0, 4).ch == U'e' && u.At(0, 3).ch == U'f');
+        // 端末の幅が変わっても、増えた桁は 8 桁ごと
+        Term w;
+        w.screen.Resize(120, 10);
+        w.Feed("\x1b[1;100H\tz");
+        CHECK(w.At(104).ch == U'z');
+    }
+
+    Test("原点モード(CSI ? 6 h)、自動折り返しを切る(CSI ? 7 l)、ソフトリセット(CSI ! p)、DECALN(ESC # 8)");
+    {
+        Term t;
+        t.Feed("\x1b[5;10r\x1b[?6h\x1b[1;1Ha");
+        CHECK(t.At(0, 4).ch == U'a');
+        t.Feed("\x1b[99;1Hb");                                        // 範囲の外へは出ない
+        CHECK(t.At(0, 9).ch == U'b');
+        t.Feed("\x1b[?6l\x1b[1;1Hc");
+        CHECK(t.At(0, 0).ch == U'c');
+        Term u;
+        const int cols = u.screen.Columns();
+        u.Feed("\x1b[?7l\x1b[1;" + std::to_string(cols - 1) + "Hxyz");
+        CHECK(u.At(cols - 1).ch == U'z' && u.At(cols - 2).ch == U'x' && u.screen.CursorY() == 0);
+        u.Feed("\x1b[!p\x1b[1;" + std::to_string(cols) + "Hpq");     // ソフトリセットで折り返しが戻る
+        CHECK(u.At(0, 1).ch == U'q');
+        Term v;
+        v.Feed("\x1b[3;5r\x1b#8");
+        CHECK(v.At(0, 0).ch == U'E' && v.At(v.screen.Columns() - 1, v.screen.Rows() - 1).ch == U'E');
+        CHECK(v.screen.CursorX() == 0 && v.screen.CursorY() == 0);
+    }
+
+    Test("問い合わせへの返事(CSI 5 n / 6 n / ? 6 n / c / > c / > q)。ConPTY と再生では送らない");
+    {
+        Term t;
+        std::string replies;
+        t.parser.reply = [&](const std::string& s) { replies += s; };
+        t.Feed("\x1b[3;7H\x1b[6n\x1b[5n\x1b[?6n\x1b[c\x1b[0c\x1b[>c\x1b[>0q");
+        CHECK(replies == "\x1b[3;7R\x1b[0n\x1b[?3;7R\x1b[?62;22c\x1b[?62;22c\x1b[>1;10;0c"
+                         "\x1bP>|AHRT " AHRT_VERSION_STRING "\x1b\\");
+        replies.clear();
+        t.Feed("\x1b[2;4r\x1b[?6h\x1b[2;3H\x1b[6n");                  // 原点モードでは範囲の上端から
+        CHECK(replies == "\x1b[2;3R");
+
+        struct AnsweringPty : RecordingPty { bool AnswersQueries() const override { return true; } };
+        App app;
+        RecordingPty conpty;
+        app.pty = &conpty;
+        FeedApp(app, "\x1b[6n");
+        CHECK(conpty.sent.empty());                                   // ConPTY は自分で答える
+        AnsweringPty unix;
+        app.pty = &unix;
+        FeedApp(app, "\x1b[6n");
+        CHECK(unix.sent == "\x1b[1;1R");
     }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;

@@ -106,9 +106,10 @@ private:
     char32_t min_ = 0;
 };
 
-// コードポイント → UTF-16。書き込んだ wchar_t の数(1か2)を返す
+// コードポイント → wchar_t の文字列(Windows では UTF-16)。書き込んだ wchar_t の数(1か2)を返す。
+// wchar_t が 32 ビット(macOS、Linux)なら、サロゲートに分けず 1 単位で書く
 inline int ToUtf16(char32_t cp, wchar_t out[2]) {
-    if(cp < 0x10000) {
+    if(sizeof(wchar_t) >= 4 || cp < 0x10000) {
         out[0] = (wchar_t)cp;
         return 1;
     }

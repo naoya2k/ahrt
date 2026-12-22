@@ -35,6 +35,10 @@ App::App() {
         if(!text.empty()) setClipboard(text);
     };
     parser.titleChanged = [this](const std::u32string& title) { SetAppTitle(SanitizeTitle(title)); };
+    // 端末への問い合わせの返事: 疑似端末が自分で答えないとき(forkpty)だけ送る。再生中は送らない
+    parser.reply = [this](const std::string& bytes) {
+        if(pty && pty->AnswersQueries() && !playing_) pty->Write(bytes);
+    };
 }
 
 void App::SetAppTitle(std::wstring title) {
