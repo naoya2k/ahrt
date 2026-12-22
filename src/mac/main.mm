@@ -357,6 +357,9 @@ static KeyModifiers ModifiersOf(NSEventModifierFlags f) {
     [menu addItemWithTitle:Tr(@"貼り付け", @"Paste") action:@selector(paste:) keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:Tr(@"端末のリセット", @"Reset Terminal") action:@selector(resetTerminal:) keyEquivalent:@""];
+    [menu addItem:NSMenuItem.separatorItem];
+    // 宛先は決めず、窓の delegate(AppDelegate)まで順にたどって届く
+    [menu addItemWithTitle:Tr(@"設定…", @"Settings…") action:@selector(showSettings:) keyEquivalent:@""];
     return menu;
 }
 
