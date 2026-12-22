@@ -54,8 +54,8 @@ struct AppSettings {
     // 起動するシェル(コマンドライン。PATH から探す)。変えたら次に起動したときから使う
     std::wstring shell = DefaultShell();
     // フォント。変えるとその場で描き直し、桁数・行数はそのままでウィンドウの大きさを変える
-    std::wstring fontName = CellMetrics{}.narrowFont;       // 半角(等幅)
-    std::wstring wideFontName = CellMetrics{}.wideFont;     // 全角(日本語)
+    std::wstring fontName = DefaultFont();                  // 半角(等幅)
+    std::wstring wideFontName = DefaultWideFont();          // 全角(日本語)
     int fontSize = CellMetrics{}.fontHeight;                // 文字の高さ(px。アセント + ディセント)
     int lineGap = CellMetrics{}.height - CellMetrics{}.fontHeight;   // 行間(px)。セルの高さ = 文字の高さ + 行間
     // 起動したときのウィンドウの大きさ(桁数・行数)
@@ -71,6 +71,9 @@ struct AppSettings {
 
     // 既定のシェル(OS の層が決める。Windows: Cygwin の bash があれば bash、無ければ PowerShell)
     static const wchar_t* DefaultShell();
+    // 既定のフォント(OS の層が決める。Windows: Consolas と MS Gothic。macOS: Menlo と Hiragino Sans)
+    static const wchar_t* DefaultFont();
+    static const wchar_t* DefaultWideFont();
 
     static constexpr float kAnyKeySpeed = 0.5f;
     static constexpr float kEnterSlowSpeed = 0.1f;
@@ -107,8 +110,8 @@ struct AppSettings {
         if(shell.find_first_not_of(L" \t") == std::wstring::npos) shell = DefaultShell();
         fontSize = std::clamp(fontSize, kFontSizeMin, kFontSizeMax);
         lineGap = std::clamp(lineGap, kLineGapMin, kLineGapMax);
-        if(fontName.empty()) fontName = CellMetrics{}.narrowFont;
-        if(wideFontName.empty()) wideFontName = CellMetrics{}.wideFont;
+        if(fontName.empty()) fontName = DefaultFont();
+        if(wideFontName.empty()) wideFontName = DefaultWideFont();
         columns = std::clamp(columns, kColumnsMin, kColumnsMax);
         rows = std::clamp(rows, kRowsMin, kRowsMax);
         if(language < kLanguageAuto || language > kLanguageEnglish) language = kLanguageAuto;

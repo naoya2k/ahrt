@@ -74,6 +74,8 @@ static void Test(const char* name) { std::printf("[%s]\n", name); }
 
 // 既定のシェルは OS の層(win32/settings_store.cpp)が決める。テストでは使わない
 const wchar_t* AppSettings::DefaultShell() { return L""; }
+const wchar_t* AppSettings::DefaultFont() { return L"Consolas"; }
+const wchar_t* AppSettings::DefaultWideFont() { return L"MS Gothic"; }
 
 // シェルへ送ったバイトを溜めるだけの疑似端末(App のテスト用)
 struct RecordingPty : Pty {

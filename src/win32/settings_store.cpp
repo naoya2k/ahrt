@@ -12,6 +12,10 @@ const wchar_t* AppSettings::DefaultShell() {
     return L"powershell.exe -NoLogo";
 }
 
+static const CellMetrics kDefaultCell;
+const wchar_t* AppSettings::DefaultFont() { return kDefaultCell.narrowFont.c_str(); }
+const wchar_t* AppSettings::DefaultWideFont() { return kDefaultCell.wideFont.c_str(); }
+
 // 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)。--settings で渡されたら、そのファイル
 static std::wstring FilePath(bool create) {
     if(!AppSettings::filePath.empty()) return AppSettings::filePath;
