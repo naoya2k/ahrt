@@ -254,6 +254,36 @@ On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR
 
 The executable is statically linked, so it needs no MinGW DLLs.
 
+### Building on macOS
+
+The macOS version is built from source (there is no release binary yet). It needs macOS 14 or later, a Mac with Metal,
+and the Xcode Command Line Tools (`xcode-select --install`, for `clang++` and `make`). The same Makefile detects macOS.
+
+```bash
+make                    # build bin/AHRT.app
+make test               # run the screen logic tests
+open bin/AHRT.app       # start it
+```
+
+- It starts your login shell (the one set for your account, such as `/bin/zsh`) as a login shell, so `PATH` is set up
+  even when started from the Finder. To use another one, pick it in the settings or pass it on the command line:
+  `bin/AHRT.app/Contents/MacOS/ahrt /opt/homebrew/bin/fish`.
+- The command-line options are the same as on Windows (`--defaults`, `--settings`, `--record`, `--play`, `--export`,
+  `--fps`, `--ss`, `--t`, `--capture-dir`); run `bin/AHRT.app/Contents/MacOS/ahrt` with them.
+  `--export` draws without a window and writes a `make-mp4.sh` instead of `make-mp4.cmd`.
+- Settings are saved in `~/Library/Application Support/ahrt/settings.ini` (same format as on Windows).
+  **Cmd+,** opens the settings window (also in the right-click menu), and **Cmd+R** reloads the file.
+- Keys: **Option** is Meta (for emacs) by default. In the settings you can make only the left or the right Option Meta,
+  or neither, so that Option types symbols as usual on macOS (Option+¥ for a backslash, and so on). The ¥ key on
+  Japanese keyboards sends a backslash (also a setting). **Cmd+C / Cmd+V** copy and paste, **Cmd+wheel** (or **Cmd++ / Cmd+-**) changes the
+  font size and **Cmd+Shift+wheel** the screen brightness. Holding a letter key repeats it instead of showing the accent menu.
+- On a display that can show brighter than white (EDR, such as a MacBook Pro or a Pro Display XDR), AHRT outputs HDR
+  automatically. The badge and the title show the headroom as a multiple of SDR white (such as "HDR ×2.0").
+- **Cmd+Shift+S** (or **Ctrl+Shift+F12**) saves the window to `~/Pictures/AHRT`. In HDR it writes `.exr` (the raw HDR values)
+  instead of `.jxr`, plus the `-white`, `-peak` and `-nits` PNGs and the `.txt`. Recordings go to `~/Movies/AHRT`
+  (Terminal menu → Start Recording).
+- Not on macOS yet: the frame graph.
+
 ## Under the hood
 
 ```text

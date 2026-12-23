@@ -114,6 +114,24 @@ Windows の HDR をオンにしたディスプレイ(Win+Alt+B で切り替え)�
 - PowerShell も動きます。ConPTY はどのシェルの出力も同じ形のシーケンスに直して送ってくるので、bash と同じ解釈で描けます(Windows PowerShell 5.1 で、色付けされた入力行、色の出力、折り返し、日本語、行の編集を確かめた)。ConPTY が送ってくる `CSI ? 9001 h`(キー入力を Win32 の形で送ってほしいという要求)と `CSI ? 1004 h`(フォーカスの通知)は無視し、キーはふつうの VT の形で送ります。
 - Cygwin bashなど、他のプロセスから起動しても動作します。
 
+### macOS でのビルド
+
+macOS 版は、ソースからビルドします(まだ配布はしていません)。macOS 14 以降、Metal が動く Mac、Xcode Command Line Tools(`xcode-select --install`。`clang++` と `make`)が必要です。同じ Makefile が macOS を見分けます。
+
+```bash
+make                    # bin/AHRT.app をビルドする
+make test               # 画面の論理テストをビルドして実行する
+open bin/AHRT.app       # 起動する
+```
+
+- 起動するのは、アカウントに設定したシェル(`/bin/zsh` など)を、ログインシェルとして起動したものです(Finder から起動しても `PATH` が入るように)。別のシェルにするには、設定画面で選ぶか、引数で指定します(`bin/AHRT.app/Contents/MacOS/ahrt /opt/homebrew/bin/fish`)。
+- 起動時の引数は Windows と同じです(`--defaults`、`--settings`、`--record`、`--play`、`--export`、`--fps`、`--ss`、`--t`、`--capture-dir`)。`bin/AHRT.app/Contents/MacOS/ahrt` に付けて起動します。`--export` は窓を出さずに描き、`make-mp4.cmd` の代わりに `make-mp4.sh` を書きます。
+- 設定は `~/Library/Application Support/ahrt/settings.ini` に保存します(形は Windows と同じ)。**Cmd+,** で設定画面(右クリックのメニューにもある)、**Cmd+R** で設定ファイルを読み直します。
+- キー: **Option** は、既定で Meta です(emacs 用)。設定で、左だけ・右だけを Meta にしたり、どちらも Meta にせず、macOS のとおり記号の入力(Option+¥ でバックスラッシュなど)に使ったりできます。日本語キーボードの ¥ キーは、バックスラッシュを送ります(これも設定で変えられます)。**Cmd+C / Cmd+V** でコピー・貼り付け、**Cmd+ホイール**(か **Cmd++ / Cmd+-**)で文字の大きさ、**Cmd+Shift+ホイール**で画面の明るさを変えます。文字キーを長押しすると、アクセント付き文字の候補を出さずに、キーをくり返します。
+- 白より明るく出せる画面(EDR。MacBook Pro、Pro Display XDR など)では、自動で HDR で出力します。札とタイトルには、出せる明るさを SDR の白の何倍か(「HDR ×2.0」など)で出します。
+- **Cmd+Shift+S**(か **Ctrl+Shift+F12**)で、窓の絵を `~/Pictures/AHRT` に保存します。HDR のときは `.jxr` の代わりに `.exr`(HDR の値をそのまま)を書き、ほかに `-white`・`-peak`・`-nits` の PNG と `.txt` を書きます。記録は `~/Movies/AHRT` に保存します(「端末」メニューの「記録を始める」)。
+- macOS 版にまだ無いもの: フレームのグラフ。
+
 ## できていること
 
 ### アニメーション
@@ -388,13 +406,14 @@ NOTICE         著作権表示
 Makefile       ビルド
 src/           ソース(C++)。OS に依らない中核
 src/win32/     Windows の層(窓、描画、ConPTY、設定の保存と設定画面)とリソース
+src/mac/       macOS の層(窓、描画、forkpty、設定の保存と設定画面)
 tests/         ウィンドウ無しの検証
 doc/           設計メモ・計画
 third_party/   exe に静的に入るランタイムの著作権表示
 bin/           ビルドで作られるもの(make が作る。git には入れない)
 ```
 
-ソースは2つの層に分けています。`src/` の中核は `windows.h` を読まず、OS の機能は `Display`(描く)と `Pty`(シェルとの入出力)の2つのインターフェースを通してだけ使います。`src/win32/` は Windows の層で、窓・キー・マウス・IME・クリップボードの出来事を `App` の関数の呼び出しに読み替え、`Display` と `Pty` を Direct2D と ConPTY で実装します。ほかの OS に移すときは、`src/win32/` に当たる層を書けば済むようにしています。`make test` は、中核が `windows.h` を読んでいないことも確かめます(`make check-core`)。
+ソースは2つの層に分けています。`src/` の中核は `windows.h` を読まず、OS の機能は `Display`(描く)と `Pty`(シェルとの入出力)の2つのインターフェースを通してだけ使います。`src/win32/` は Windows の層で、窓・キー・マウス・IME・クリップボードの出来事を `App` の関数の呼び出しに読み替え、`Display` と `Pty` を Direct2D と ConPTY で実装します。`src/mac/` は macOS の層で、同じことを AppKit・Metal・forkpty で行います([doc/PORTING.md](doc/PORTING.md))。`make test` は、中核が `windows.h` を読んでいないことも確かめます(`make check-core`)。
 
 `screen.h`、`vt_parser.h`、`conpty.h` はヘッダだけで完結しています(`.cpp` はありません)。
 
@@ -433,6 +452,20 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 | `capture.h` / `capture.cpp` | 窓の絵の保存(Ctrl+Shift+F12): JPEG XR、Ultra HDR JPEG、確かめ用の PNG と数字 |
 | `ahrt.rc` / `ahrt.manifest` / `ahrt.ico` | アイコン、マニフェスト(設定画面のコントロールを今の見た目にする)、バージョン情報の埋め込み |
 
+**`src/mac/`(macOS の層)**
+
+| ファイル | 役割 |
+|---|---|
+| `main.mm` | 窓、キー・マウス・IME(`NSTextInputClient`)を `App` へ渡す、クリップボード、メニュー、`CADisplayLink` でのフレームの進め方、HDR の判定 |
+| `renderer.h` / `renderer.mm` | `MetalRenderer`(`Display` の実装): CoreText で文字の形を作り、Metal で描いて後処理をかける(シェーダーは Windows の HLSL を MSL に書き直したもの) |
+| `unix_pty.h` | `UnixPty`(`Pty` の実装): forkpty でシェルを起動し、入出力をつなぐ |
+| `settings_store.mm` | 設定の保存・読み込み(`~/Library/Application Support/ahrt/settings.ini`)と、既定のシェルとフォント |
+| `settings_dialog.h` / `settings_dialog.mm` | 設定画面 |
+| `capture.h` / `capture.mm` | 窓の絵の保存(Cmd+Shift+S): OpenEXR、確かめ用の PNG と数字 |
+| `lang.h` | 画面に出す言葉を、日本語か英語かで選ぶ |
+| `Info.plist` | アプリの情報(版は `version.h` から入れる) |
+| `ahrt.icns` | アプリのアイコン(Windows の `ahrt.ico` の絵を、macOS の角の丸い四角に切り抜いたもの) |
+
 **`tests/`**
 
 | ファイル | 役割 |
@@ -453,7 +486,7 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 | ファイル | 役割 |
 |---|---|
 | `INVENTIONS.md` | 発明メモ。特許になりうる工夫(出願はしていない)を、日付・問題・解き方・先行技術の候補とともに記録する |
-| `PORTING.md` | ほかの OS(まず macOS)へ移すときのメモ。層の分け方、進める順番、ConPTY が肩代わりしていたこと |
+| `PORTING.md` | macOS 版の作りと、まだ残っていること。層の分け方、macOS 版で決めたこと |
 | `images/` | README のスクリーンショットと動画(GIF) |
 
 **その他:** `Makefile` はビルド(`make`)、起動(`make run`)、テスト(`make test`。中核が `windows.h` を読んでいないことの確認 `make check-core` も行う)、再生ツール(`make replay`)。作ったものはすべて `bin/` に置きます。どれも静的リンクなので、MinGW の DLL が無くても動きます。
