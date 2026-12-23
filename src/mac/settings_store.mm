@@ -182,6 +182,8 @@ void AppSettings::Load() {
     typedRainbow = number("typedRainbow", typedRainbow) != 0;
     modifyOtherKeys = number("modifyOtherKeys", modifyOtherKeys) != 0;
     clipboardWrite = number("clipboardWrite", clipboardWrite) != 0;
+    optionMeta = (OptionMeta)number("optionMeta", (int)optionMeta);
+    yenAsBackslash = number("yenAsBackslash", yenAsBackslash) != 0;
     linearLight = number("linearLight", linearLight) != 0;
     boldStyle = (BoldStyle)number("boldStyle", (int)boldStyle);
     text("shell", shell);
@@ -230,6 +232,8 @@ void AppSettings::Save() const {
     write("typedRainbow", typedRainbow ? 1 : 0);
     write("modifyOtherKeys", modifyOtherKeys ? 1 : 0);
     write("clipboardWrite", clipboardWrite ? 1 : 0);
+    write("optionMeta", (int)optionMeta);
+    write("yenAsBackslash", yenAsBackslash ? 1 : 0);
     write("linearLight", linearLight ? 1 : 0);
     write("boldStyle", (int)boldStyle);
     text("shell", shell);

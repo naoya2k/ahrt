@@ -90,6 +90,7 @@ static void Capture();
     NSTrackingArea* _tracking;
     NSMutableSet<NSNumber*>* _keysDown;
     CGFloat _wheel;       // まだ 1 段に満たないホイールの回転(行)
+    unsigned short _lastKeyCode;   // 直前に押したキー(insertText で、¥ キーから来た ¥ かを見分ける)
     NSTimer* _syncTimer;
     NSTextField* _tip;
     NSTimer* _tipTimer;
@@ -228,12 +229,30 @@ static void Capture();
     return NSMakePoint(p.x * s, p.y * s);
 }
 
+// 押している Option キーを Meta として使うか(設定の optionMeta。左右は、機種による修飾キーの印で見分ける)
+static bool OptionIsMeta(NSEventModifierFlags f) {
+    if(!(f & NSEventModifierFlagOption)) return false;
+    const bool left = (f & 0x20) != 0, right = (f & 0x40) != 0;   // NX_DEVICELALTKEYMASK / NX_DEVICERALTKEYMASK
+    switch(g.app.settings.optionMeta) {
+    case OptionMeta::Both: return true;
+    case OptionMeta::Left: return left;
+    case OptionMeta::Right: return right;
+    default: return false;
+    }
+}
+
+// Meta として使わない Option は、修飾に数えない(記号の入力に使う)
 static KeyModifiers ModifiersOf(NSEventModifierFlags f) {
     KeyModifiers mods;
     mods.shift = (f & NSEventModifierFlagShift) != 0;
     mods.control = (f & NSEventModifierFlagControl) != 0;
-    mods.alt = (f & NSEventModifierFlagOption) != 0;
+    mods.alt = OptionIsMeta(f);
     return mods;
+}
+
+// 日本語キーボードの ¥ キーで打った ¥ を、設定によりバックスラッシュにする
+static char32_t YenKey(char32_t ch, unsigned short keyCode) {
+    return ch == 0xA5 && keyCode == kVK_JIS_Yen && g.app.settings.yenAsBackslash ? U'\\' : ch;
 }
 
 - (BOOL)minimapAt:(NSPoint)p dragging:(bool)dragging {
@@ -445,6 +464,7 @@ static char32_t FirstCodepoint(NSString* s) {
 
 - (void)keyDown:(NSEvent*)event {
     [_keysDown addObject:@(event.keyCode)];
+    _lastKeyCode = event.keyCode;
     NSEventModifierFlags f = event.modifierFlags;
     // 変換中は、キーをすべて IME へ(Enter や矢印は IME が使う。シェルへ送らない)
     // Ctrl+Shift+F12: 窓の絵を保存する(Windows と同じキー。メニューの Cmd+Shift+S でも)
@@ -465,7 +485,7 @@ static char32_t FirstCodepoint(NSString* s) {
         return;
     }
     NSString* plain = event.charactersIgnoringModifiers;   // Shift だけをかけた文字
-    char32_t ch = FirstCodepoint(plain);
+    char32_t ch = YenKey(FirstCodepoint(plain), event.keyCode);
     if(mods.control && ch) {
         // Ctrl+英字・@[\]^_ など: 制御文字。Ctrl+Option は ESC + 制御文字。それ以外(Ctrl+% など)は KeyWithoutChar
         char32_t control = 0x80;
@@ -516,7 +536,7 @@ static char32_t FirstCodepoint(NSString* s) {
         g.app.UpdateComposition(&cps, nullptr);
         g.app.EndComposition();
     } else {
-        for(char32_t c : cps) g.app.TypeChar(c, false);
+        for(char32_t c : cps) g.app.TypeChar(YenKey(c, _lastKeyCode), false);
     }
     [self wake];
 }

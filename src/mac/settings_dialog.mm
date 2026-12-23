@@ -57,7 +57,7 @@ int Snap(const TrackRow& r, int v) {
 // チェックボックス(タグで、どの設定かを表す)
 enum Check : NSInteger {
     kAnyKeySlow = 1, kEnterSlow, kHScroll, kTypedRainbow, kSparks, kFlare, kAppear, kLinearLight, kModifyOtherKeys,
-    kClipboardWrite,
+    kClipboardWrite, kYenAsBackslash,
 };
 bool AppSettings::*CheckField(NSInteger tag) {
     switch(tag) {
@@ -70,6 +70,7 @@ bool AppSettings::*CheckField(NSInteger tag) {
     case kAppear: return &AppSettings::appearEnabled;
     case kLinearLight: return &AppSettings::linearLight;
     case kModifyOtherKeys: return &AppSettings::modifyOtherKeys;
+    case kYenAsBackslash: return &AppSettings::yenAsBackslash;
     default: return &AppSettings::clipboardWrite;
     }
 }
@@ -118,7 +119,7 @@ bool ConfirmResetTerminal() {
     NSSlider* _sliders[kRowCount];
     NSTextField* _values[kRowCount];
     NSMutableArray<NSButton*>* _checks;
-    NSPopUpButton *_font, *_wideFont, *_bold, *_slowKey, *_language;
+    NSPopUpButton *_font, *_wideFont, *_bold, *_slowKey, *_language, *_optionMeta;
     NSComboBox* _shell;
     NSTextField *_titleSet, *_titleUnset, *_columns, *_rows;
     NSStepper *_columnsStep, *_rowsStep;
@@ -258,6 +259,17 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
                  action:@selector(boldChanged:)];
     [term addRowWithViews:@[[self label:Tr(@"太字の表し方", @"Bold text")], _bold, none]];
     [self addSection:Tr(@"キーとクリップボード", @"Keys and clipboard") to:term];
+    _optionMeta = [self popup:@[Tr(@"左右とも Meta", @"Both are Meta"), Tr(@"左だけ Meta", @"Left is Meta"),
+                                Tr(@"右だけ Meta", @"Right is Meta"), Tr(@"Meta にしない(記号を打つ)", @"Neither (type symbols)")]
+                       action:@selector(optionMetaChanged:)];
+    [term addRowWithViews:@[[self label:Tr(@"Option キー", @"Option key")], _optionMeta, none]];
+    [self addNote:Tr(@"Meta の Option は ESC を前につけて送る(emacs の M-x など)。Meta にしない Option は、macOS のとおり記号を打つ(Option+¥ でバックスラッシュなど)",
+                     @"A Meta Option sends ESC first (M-x in emacs). Other Option keys type symbols as in macOS (Option+¥ for a backslash, etc.)")
+               to:term];
+    [self addWide:[self check:Tr(@"¥ キーでバックスラッシュを送る", @"Send a backslash for the ¥ key") tag:kYenAsBackslash]
+               to:term];
+    [self addNote:Tr(@"日本語キーボードの ¥ キー。シェルやプログラムではバックスラッシュが要る",
+                     @"The ¥ key on Japanese keyboards. Shells and code need a backslash") to:term];
     [self addWide:[self check:Tr(@"modifyOtherKeys の形で送る", @"Send modifyOtherKeys") tag:kModifyOtherKeys] to:term];
     [self addNote:Tr(@"C-M-% や C-; のように、従来の形で表せないキーのため(emacs 用。bash では、そのまま文字が入ってしまう)",
                      @"For keys with no traditional encoding, such as C-M-% and C-; (for emacs; bash would get stray text)")
@@ -405,7 +417,23 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
         self.window.delegate = self;
         [self.window center];
     }
+    // タブの中身は、いちばん大きいタブに合わせた大きさにする(項目を足しても、下のボタンと重ならないように)
+    NSSize most = NSZeroSize;
+    for(NSGridView* grid in @[term, light, effects]) {
+        NSSize size = grid.fittingSize;
+        most.width = std::max(most.width, size.width);
+        most.height = std::max(most.height, size.height);
+    }
+    const CGFloat chrome = 64;   // タブの見出しと、中身のまわりの余白
+    [_tabs.widthAnchor constraintGreaterThanOrEqualToConstant:most.width + 32 + 16].active = YES;
+    [_tabs.heightAnchor constraintGreaterThanOrEqualToConstant:most.height + chrome].active = YES;
     self.window.contentView = content;
+    [content layoutSubtreeIfNeeded];
+    NSRect frame = self.window.frame;
+    NSRect fitted = [self.window frameRectForContentRect:NSMakeRect(0, 0, content.fittingSize.width,
+                                                                    content.fittingSize.height)];
+    fitted.origin = NSMakePoint(frame.origin.x, NSMaxY(frame) - fitted.size.height);   // 左上をそのままに
+    [self.window setFrame:fitted display:YES];
     [self sync];
 }
 
@@ -430,6 +458,7 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
     for(NSButton* b in _checks) b.state = (s.*CheckField(b.tag)) ? NSControlStateValueOn : NSControlStateValueOff;
     [_slowKey selectItemAtIndex:(NSInteger)s.slowKey];
     [_bold selectItemAtIndex:(NSInteger)s.boldStyle];
+    [_optionMeta selectItemAtIndex:(NSInteger)s.optionMeta];
     [_language selectItemAtIndex:s.language];
     _shell.stringValue = ToNS(s.shell);
     _titleSet.stringValue = ToNS(s.titleFormat);
@@ -489,6 +518,10 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
 }
 - (void)boldChanged:(NSPopUpButton*)p {
     _settings->boldStyle = (BoldStyle)p.indexOfSelectedItem;
+    [self changed];
+}
+- (void)optionMetaChanged:(NSPopUpButton*)p {
+    _settings->optionMeta = (OptionMeta)p.indexOfSelectedItem;
     [self changed];
 }
 - (void)slowKeyChanged:(NSPopUpButton*)p {
