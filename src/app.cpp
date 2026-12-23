@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // app.cpp — アプリの中核(app.h)。OS に依らない入力・出力・フレームの進め方
 #include "app.h"
+#include "keywords.h"
 #include <cstdlib>
 
 FILE* App::AnimLog() {
@@ -34,6 +35,10 @@ App::App() {
         if(!text.empty()) setClipboard(text);
     };
     parser.titleChanged = [this](const std::u32string& title) { SetAppTitle(SanitizeTitle(title)); };
+    // 端末への問い合わせの返事: 疑似端末が自分で答えないとき(forkpty)だけ送る。再生中は送らない
+    parser.reply = [this](const std::string& bytes) {
+        if(pty && pty->AnswersQueries() && !playing_) pty->Write(bytes);
+    };
 }
 
 void App::SetAppTitle(std::wstring title) {
@@ -480,10 +485,10 @@ void App::ApplySettings() {
     const Tuning tune = ResolveTuning(settings.tuning, settings.linearLight);
     visual.config.tune = tune;
     visual.config.sparkFlash = tune.sparkFlash * seen(settings.sparkFlash);
-    visual.config.sparkBrightness = tune.sparkBrightness * seen(settings.sparkBrightness);
+    visual.config.sparkBrightness = settings.sparksEnabled ? tune.sparkBrightness * seen(settings.sparkBrightness) : 0.0f;
     AnimationConfig& c = visual.config;
     c.typed.popTicks = tune.typedPop;
-    c.typed.popScale = tune.typedPopScale;
+    c.typed.popScale = settings.appearEnabled ? tune.typedPopScale : 0.0f;
     c.typed.glowTicks = tune.typedGlow;
     c.typed.glowHueSpeed = tune.typedHueSpeed;
     c.burst.flashTicks = tune.burstFlash;
@@ -512,6 +517,14 @@ void App::ApplySettings() {
     c.ligature.split.sparks = (int)std::lround(tune.ligatureSplitSparks);
     c.ligature.split.separate = tune.ligatureSplitSeparate;
     c.ligature.split.settleTicks = tune.ligatureSplitSettle;
+    // 打った文字を虹色にしない設定では、合字も自分の色のまま光る(虹色になるのはキーワードだけ)
+    if(!settings.typedRainbow) c.ligature.rainbow = c.ligature.split.rainbow = 0.0f;
+    // 文字出現効果を切っていれば、合字もふくらまず、光らず、離れない(形はすぐに変わる。火花は花火の設定に従う)
+    if(!settings.appearEnabled) {
+        c.ligature.popTicks = c.ligature.glowTicks = c.ligature.split.glowTicks = 0.0f;
+        c.ligature.holdTicks = c.ligature.snapTicks = 0.0f;
+        c.ligature.separate = c.ligature.split.separate = 0.0f;
+    }
     // 合字: 使うなら、文字の並びの形の求め方を Visual層へ渡す。使う・使わないや太字の表し方(太字の顔が変わる)を
     // 変えたら、覚えている形を忘れる(次の更新で決め直す。光らない)
     const bool ligatures = settings.ligatures;
@@ -532,14 +545,16 @@ void App::ApplySettings() {
     c.follow = tune.follow;
     c.cursorSettleTicks = tune.cursorSettle;
     c.cursorHideGraceTicks = tune.cursorHideGrace;
-    visual.config.appearStrength = settings.appearStrength / 100.0f;
+    visual.config.appearStrength = settings.appearEnabled ? settings.appearStrength / 100.0f : 0.0f;
     visual.config.inferHScroll = settings.horizontalScroll;
+    visual.config.typedRainbow = settings.typedRainbow;
+    visual.config.extraKeywords = ParseKeywords(settings.keywords);
     DisplayLook look;
     look.toneBrightness = settings.toneBrightness / 100.0f;
     look.linearLight = settings.linearLight;
     look.boldStyle = settings.boldStyle;
     look.tune = tune;
-    look.flareIntensity = 0.6f * seen(settings.flareStrength);
+    look.flareIntensity = settings.flareEnabled ? 0.6f * seen(settings.flareStrength) : 0.0f;
     look.cursorIntensity = seen(settings.cursorBrightness);
     // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)
     look.exposureStrength = 2.6f * settings.exposureStrength / 100.0f;

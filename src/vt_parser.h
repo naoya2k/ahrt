@@ -2,6 +2,7 @@
 // vt_parser.h — エスケープシーケンスを解釈して TerminalScreen を操作する
 #pragma once
 #include "screen.h"
+#include "version.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -47,6 +48,9 @@ public:
     // OSC 0 / 2(アプリがウィンドウのタイトルを付ける)を受けたとき、そのタイトルを渡す。RIS(ESC c)では空を渡す。
     // OSC 1(アイコン名)は読み捨てる。タイトルを読み出す要求(CSI 21 t)には答えない
     std::function<void(const std::u32string& title)> titleChanged;
+    // 端末への問い合わせ(カーソルの位置 CSI 6 n、状態 CSI 5 n、端末の種類 CSI c / CSI > c、版 CSI > q)の返事を渡す。
+    // シェルへ送るかは、受け取る側(App)が決める(ConPTY は自分で答えるので送らない。記録の再生中も送らない)
+    std::function<void(const std::string& bytes)> reply;
     // OSC の中身の上限(文字)。超えたら捨てる(base64 で約 1.5MB = 中身で約 1MB)
     static constexpr size_t kOscMax = 1536 * 1024;
     static constexpr int kParamMax = 65535;       // CSI の値の上限(xterm と同じ)
@@ -107,6 +111,9 @@ private:
             } else if(ch == L'8') {
                 screen_.RestoreCursor();    // DECRC
                 state_ = State::Ground;
+            } else if(ch == L'H') {
+                screen_.SetTabStop();       // HTS
+                state_ = State::Ground;
             } else if(ch == L'c') {
                 screen_.Reset();            // RIS
                 if(titleChanged) titleChanged(U"");
@@ -129,7 +136,8 @@ private:
             if(ch >= 0x30 && ch <= 0x7e) {
                 if(escIntermediate_ == U'(') screen_.DesignateCharset(0, ch);        // G0 の文字集合
                 else if(escIntermediate_ == U')') screen_.DesignateCharset(1, ch);   // G1 の文字集合
-                // ESC # 8(画面を E で埋める)、ESC % G(UTF-8)などは読み捨てる
+                else if(escIntermediate_ == U'#' && ch == U'8') screen_.FillAlignment();   // DECALN
+                // ESC % G(UTF-8)などは読み捨てる
                 state_ = State::Ground;
                 return;
             }
@@ -158,7 +166,7 @@ private:
         if(state_ == State::Osc) {
             if(ch == 0x07) {
                 state_ = State::Ground;
-                FinishOsc();
+                FinishOsc("\x07");
             } else if(ch == 0x1b) {
                 state_ = State::OscEscape;
             } else if(osc_.size() < kOscMax) {
@@ -172,7 +180,7 @@ private:
         if(state_ == State::OscEscape) {
             if(ch == L'\\') {
                 state_ = State::Ground;
-                FinishOsc();
+                FinishOsc("\x1b\\");
             } else {
                 state_ = State::Osc;
             }
@@ -204,14 +212,34 @@ private:
 
         PushNumber();
         if(!privateSeq_) ApplyCsi(ch);
+        else if(privatePrefix_ == U'?' && ch == U'n') ReportPrivate();
         else if(privatePrefix_ == U'?') ApplyPrivateMode(ch);
+        // DA2: VT220 の形。版は xterm の 277 と名乗る。emacs は 242 以上で背景の色を問い合わせ(OSC 11)、
+        // 暗い背景に合う色を選ぶ(答えないと、TERM が xterm の端末は明るい背景とみなされ、暗い色になる)。
+        // 216 以上で modifyOtherKeys の受け取り、203 以上で OSC 52 でのコピーも使い始める
+        else if(privatePrefix_ == U'>' && ch == U'c') Reply("\x1b[>1;277;0c");
+        else if(privatePrefix_ == U'>' && ch == U'q' && Param(0, 0) == 0)          // XTVERSION
+            Reply("\x1bP>|AHRT " AHRT_VERSION_STRING "\x1b\\");
+        else if(privatePrefix_ == U'!' && ch == U'p') screen_.SoftReset();        // DECSTR
         state_ = State::Ground;
     }
 
     // OSC の終わり(BEL か ST)。いま解釈するのは 0 / 2(ウィンドウのタイトル)と 52(クリップボードへの書き込み)だけ。
     // ほかは読み捨てる
-    void FinishOsc() {
+    // terminator: 受けた終わりの印(BEL か ST)。問い合わせには同じ印で答える
+    void FinishOsc(const char* terminator) {
         if(oscOverflow_) { osc_.clear(); return; }
+        // OSC 10 / 11 / 12 ; ?: 文字・背景・カーソルの色の問い合わせ。既定の色を xterm の形(rgb:rrrr/gggg/bbbb)で答える
+        if(osc_.size() == 4 && osc_[0] == U'1' && (osc_[1] == U'0' || osc_[1] == U'1' || osc_[1] == U'2') &&
+           osc_[2] == U';' && osc_[3] == U'?') {
+            const Color c = osc_[1] == U'0' ? kDefaultFg : osc_[1] == U'1' ? kDefaultBg : kSelectionBg;
+            char text[64];
+            snprintf(text, sizeof(text), "\x1b]1%c;rgb:%02x%02x/%02x%02x/%02x%02x", (char)osc_[1], RedOf(c), RedOf(c),
+                     GreenOf(c), GreenOf(c), BlueOf(c), BlueOf(c));
+            Reply(std::string(text) + terminator);
+            osc_.clear();
+            return;
+        }
         if(osc_.size() >= 2 && (osc_[0] == U'0' || osc_[0] == U'2') && osc_[1] == U';') {
             if(titleChanged) titleChanged(osc_.substr(2));
         } else if(clipboardWrite && osc_.size() >= 3 && osc_[0] == U'5' && osc_[1] == U'2' && osc_[2] == U';') {
@@ -248,6 +276,8 @@ private:
         bool on = command == U'h';
         for(int mode : params_) {
             if(mode == 1) screen_.SetAppCursorKeys(on);
+            else if(mode == 6) screen_.SetOriginMode(on);
+            else if(mode == 7) screen_.SetAutoWrap(on);
             else if(mode == 9 || mode == 1000 || mode == 1002 || mode == 1003) screen_.SetMouseTracking(mode, on);
             else if(mode == 1006) screen_.SetMouseSgr(on);
             else if(mode == 1007) screen_.SetAlternateScroll(on);
@@ -281,6 +311,29 @@ private:
         else if(command == L'T') screen_.ScrollDown(Param(0, 1));
         else if(command == L'G') screen_.SetColumn(Param(0, 1));
         else if(command == L'd') screen_.SetRow(Param(0, 1));
+        else if(command == L'E') { screen_.CursorDown(Param(0, 1)); screen_.Put(U'\r'); }   // CNL
+        else if(command == L'F') { screen_.CursorUp(Param(0, 1)); screen_.Put(U'\r'); }     // CPL
+        else if(command == L'I') screen_.TabForward(Param(0, 1));                           // CHT
+        else if(command == L'Z') screen_.TabBackward(Param(0, 1));                          // CBT
+        else if(command == L'g') screen_.ClearTabStop(params_.empty() ? 0 : params_[0]);    // TBC
+        else if(command == L'b') screen_.RepeatLast(Param(0, 1));                           // REP
+        else if(command == L'n' && Param(0, 0) == 5) Reply("\x1b[0n");                     // DSR: 状態は良い
+        else if(command == L'n' && Param(0, 0) == 6) Reply(CursorReport(""));                // CPR
+        else if(command == L'c' && Param(0, 0) == 0) Reply("\x1b[?62;22c");                 // DA1: VT220、色あり
+    }
+
+    // CSI ? 6 n(DECXCPR): カーソルの位置を ? つきで答える
+    void ReportPrivate() {
+        if(Param(0, 0) == 6) Reply(CursorReport("?"));
+    }
+
+    std::string CursorReport(const char* prefix) const {
+        return "\x1b[" + std::string(prefix) + std::to_string(screen_.ReportedRow()) + ";" +
+               std::to_string(screen_.CursorX() + 1) + "R";
+    }
+
+    void Reply(const std::string& bytes) {
+        if(reply) reply(bytes);
     }
 
     TerminalScreen& screen_;

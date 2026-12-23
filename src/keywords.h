@@ -7,7 +7,9 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace keywords_detail {
 // 並べ替え済みでなくてよい(最初の呼び出しで並べ替える)
@@ -63,4 +65,25 @@ inline bool IsKeyword(std::string_view word) {
         return a;
     }();
     return std::binary_search(sorted.begin(), sorted.end(), word);
+}
+
+// 利用者が足したキーワード(settings.ini の keywords)を、空白かコンマで区切って読む。
+// 使えるのは空白とコンマ以外の ASCII の文字(`apt-get` や `TODO:` のような記号入りもよい)。
+// それ以外の文字(日本語など)が入った語と、1文字だけの語は飛ばす
+inline std::vector<std::string> ParseKeywords(std::wstring_view text) {
+    std::vector<std::string> words;
+    std::string word;
+    bool usable = true;
+    auto flush = [&] {
+        if(usable && word.size() >= 2 && std::find(words.begin(), words.end(), word) == words.end()) words.push_back(word);
+        word.clear();
+        usable = true;
+    };
+    for(wchar_t c : text) {
+        if(c == L' ' || c == L'\t' || c == L',') flush();
+        else if(c > L' ' && c < 0x7F) word += (char)c;
+        else usable = false;
+    }
+    flush();
+    return words;
 }

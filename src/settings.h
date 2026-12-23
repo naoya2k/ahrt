@@ -7,12 +7,24 @@
 // アニメーションをゆっくりにするキー(押している間だけ遅くなる)
 enum class SlowKey { RightCtrl = 0, LeftCtrl = 1, None = 2 };
 
+// Option キーのどちらを Meta にするか(macOS)
+enum class OptionMeta { Both = 0, Left = 1, Right = 2, None = 3 };
+
 // 値はすべて整数の百分率(設定画面のつまみの位置そのまま)
 struct AppSettings {
     int toneBrightness = 100;     // 画面の明るさ(後処理のトーンカーブの前にかける倍率。20〜300%。Ctrl+Shift+ホイールでも変わる)
     int sparkBrightness = 100;    // 花火の火花全体の明るさ(0〜400%)
     int sparkFlash = 100;         // 花火が出た瞬間の白い玉の明るさ(0〜400%。最初の版の 1/16)
     int appearStrength = 100;     // 文字が出たときの色の変化と光の強さ(0〜100%。0 で色は変わらない)
+    // 効果ごとの入・切(設定画面のチェックボックス)。切っても強さの値は残るので、入れ直せば元の強さに戻る
+    bool sparksEnabled = true;    // 花火(カーソルの軌跡の火花は含まない)
+    bool flareEnabled = true;     // レンズフレア
+    bool appearEnabled = true;    // 文字が出たときの拡大・色・光(花火と移動は含まない)
+    // 打った文字を虹色に光らせる(AnimationConfig::typedRainbow)。外すと、虹色になるのはキーワードを打ち終えたときだけ
+    bool typedRainbow = true;
+    // 追加のキーワード(空白かコンマで区切る。keywords.h の ParseKeywords)。打ち終えた瞬間に虹色に光る。
+    // 手で書く値なので、設定画面には出さず、保存もしない(ファイルに書いてあるものはそのまま残る)
+    std::wstring keywords;
     int flareStrength = 100;      // レンズフレアの強さ(0〜400%。100% が最初の版の強さ)
     int cursorBrightness = 100;   // カーソルの明るさ(50〜400%。100% を超えるとブルームで光る)
     int exposureStrength = 100;   // 目の慣れ(明るい効果が出ている間、全体を暗くする強さ。0〜400%、0 で無効)
@@ -34,6 +46,12 @@ struct AppSettings {
     // アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux などのコピー、ssh の先からも)。
     // 読み出し(アプリがクリップボードの中身を取る)は、この設定にかかわらず許さない
     bool clipboardWrite = true;
+    // macOS の層だけが使う(Windows では Alt がいつも Meta で、保存もしない):
+    // Option キーを Meta(ESC を前につけて送る。emacs の M-x など)にするか。どちらの Option でもしないなら、
+    // Option は macOS のとおり記号の入力(Option+¥ でバックスラッシュ、Option+e でアクセントなど)に使う
+    OptionMeta optionMeta = OptionMeta::Both;
+    // 日本語キーボードの ¥ キーで打った ¥(U+00A5)を、バックスラッシュとして送る(シェルではバックスラッシュが要る)
+    bool yenAsBackslash = true;
     // ウィンドウのタイトルの形。{title} = アプリが付けたタイトル(OSC 0 / 2)、{size} = 桁数×行数、{app} = AHRT、
     // {hdr} = HDR で出しているときだけ「  ·  HDR 1000 nit」。アプリがタイトルを付けているときは titleFormat、
     // まだ付けていない(空の)ときは titleFormatEmpty を使う。組み立てた結果が空なら AHRT
@@ -48,8 +66,8 @@ struct AppSettings {
     // 起動するシェル(コマンドライン。PATH から探す)。変えたら次に起動したときから使う
     std::wstring shell = DefaultShell();
     // フォント。変えるとその場で描き直し、桁数・行数はそのままでウィンドウの大きさを変える
-    std::wstring fontName = CellMetrics{}.narrowFont;       // 半角(等幅)
-    std::wstring wideFontName = CellMetrics{}.wideFont;     // 全角(日本語)
+    std::wstring fontName = DefaultFont();                  // 半角(等幅)
+    std::wstring wideFontName = DefaultWideFont();          // 全角(日本語)
     int fontSize = CellMetrics{}.fontHeight;                // 文字の高さ(px。アセント + ディセント)
     int lineGap = CellMetrics{}.height - CellMetrics{}.fontHeight;   // 行間(px)。セルの高さ = 文字の高さ + 行間
     // 起動したときのウィンドウの大きさ(桁数・行数)
@@ -65,6 +83,9 @@ struct AppSettings {
 
     // 既定のシェル(OS の層が決める。Windows: Cygwin の bash があれば bash、無ければ PowerShell)
     static const wchar_t* DefaultShell();
+    // 既定のフォント(OS の層が決める。Windows: Consolas と MS Gothic。macOS: Menlo と Hiragino Sans)
+    static const wchar_t* DefaultFont();
+    static const wchar_t* DefaultWideFont();
 
     static constexpr float kAnyKeySpeed = 0.5f;
     static constexpr float kEnterSlowSpeed = 0.1f;
@@ -101,11 +122,12 @@ struct AppSettings {
         if(shell.find_first_not_of(L" \t") == std::wstring::npos) shell = DefaultShell();
         fontSize = std::clamp(fontSize, kFontSizeMin, kFontSizeMax);
         lineGap = std::clamp(lineGap, kLineGapMin, kLineGapMax);
-        if(fontName.empty()) fontName = CellMetrics{}.narrowFont;
-        if(wideFontName.empty()) wideFontName = CellMetrics{}.wideFont;
+        if(fontName.empty()) fontName = DefaultFont();
+        if(wideFontName.empty()) wideFontName = DefaultWideFont();
         columns = std::clamp(columns, kColumnsMin, kColumnsMax);
         rows = std::clamp(rows, kRowsMin, kRowsMax);
         if(language < kLanguageAuto || language > kLanguageEnglish) language = kLanguageAuto;
+        if((int)optionMeta < 0 || (int)optionMeta > 3) optionMeta = OptionMeta::Both;
     }
 
     // 保存と読み込み。保存先と形式は OS の層が決める(Windows: %APPDATA%\ahrt\settings.ini。win32/settings_store.cpp)

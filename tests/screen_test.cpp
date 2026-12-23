@@ -9,6 +9,7 @@
 #include "../src/app.h"
 #include "../src/recorder.h"
 #include "../src/cast.h"
+#include "../src/keywords.h"
 #include <cstdio>
 #include <set>
 
@@ -73,6 +74,8 @@ static void Test(const char* name) { std::printf("[%s]\n", name); }
 
 // 既定のシェルは OS の層(win32/settings_store.cpp)が決める。テストでは使わない
 const wchar_t* AppSettings::DefaultShell() { return L""; }
+const wchar_t* AppSettings::DefaultFont() { return L"Consolas"; }
+const wchar_t* AppSettings::DefaultWideFont() { return L"MS Gothic"; }
 
 // シェルへ送ったバイトを溜めるだけの疑似端末(App のテスト用)
 struct RecordingPty : Pty {
@@ -608,6 +611,114 @@ int main() {
         CHECK(v.stats.recolored == 0 && v.stats.written == 3 && bornNow(0, 0, AnimKind::Burst));
     }
 
+    Test("打った文字の虹色を切る(typedRainbow)と、追加のキーワード(extraKeywords)");
+    {
+        CHECK((ParseKeywords(L" TODO, sudo\tapt-get ,,sudo x 日本 FIXME") ==
+               std::vector<std::string>{"TODO", "sudo", "apt-get", "FIXME"}));   // 重なり・1文字・ASCII 以外は飛ばす
+        CHECK(ParseKeywords(L"").empty());
+
+        AnimationConfig c;
+        GlyphLook base, out;
+        base.color = Rgb(200, 200, 200);
+        const float t = c.typed.popTicks + 10;
+        AnimState plain, key;
+        key.keyword = true;
+        CHECK(AnimateGlyph(AnimKind::Typed, t, plain, c, base, out) && out.color != base.color);
+        const float rainbowLight = out.intensity;
+        c.typedRainbow = false;
+        CHECK(AnimateGlyph(AnimKind::Typed, t, plain, c, base, out) && out.color == base.color);
+        CHECK(out.intensity > 1.0f && out.intensity < rainbowLight);   // 自分の色のまま、控えめに光る
+        CHECK(AnimateGlyph(AnimKind::Typed, 0, plain, c, base, out) && out.scale > 1.5f);   // 拡大は変わらない
+        CHECK(AnimateGlyph(AnimKind::Typed, t, key, c, base, out) && out.color != base.color);   // キーワードの文字は虹色
+
+        // s を1文字ずつ打ち、最後の更新で虹色に光らせた文字の数を返す(最後の1文字は Typed のまま虹色になる)
+        auto type = [](Term& d, VisualTerminal& w, const std::string& s) {
+            for(char ch : s) {
+                d.Feed(std::string(1, ch));
+                w.Tick(d.screen, 4);
+            }
+            return w.stats.keywords;
+        };
+        Term d;
+        VisualTerminal w;
+        w.config.typedRainbow = false;
+        w.config.extraKeywords = {"sudo", "apt-get", "get"};
+        d.Feed("$ ");
+        w.Tick(d.screen, 4);
+        CHECK(type(d, w, "sud") == 0);
+        CHECK(!w.Find(d.At(4, 0).id)->Anim(AnimKind::Typed).keyword);
+        CHECK(type(d, w, "o") == 3);   // 色が付かなくても、打ち終えた瞬間に s u d が光る
+        CHECK(w.Find(d.At(2, 0).id)->Anim(AnimKind::Recolor).active);
+        CHECK(w.Find(d.At(5, 0).id)->Anim(AnimKind::Typed).keyword && w.stats.fireworks == 1);
+        CHECK(type(d, w, " ") == 0);          // 続けて空白を打っても、もう一度は光らない
+        CHECK(type(d, w, "apt-get") == 6);    // 記号入り。get も当てはまるが、長いほう
+        CHECK(type(d, w, " xsudo") == 0);     // もっと長い単語の途中
+        CHECK(type(d, w, " su") == 0);
+        d.Feed("do ");                        // 補完が残りと空白をまとめて足した
+        w.Tick(d.screen, 4);
+        CHECK(w.stats.keywords == 2 && w.Find(d.At(0, 0).id) != nullptr);
+        d.Feed("\r\nls\r\nsudo\r\n$ sudo");   // 複数行の出力では光らない
+        w.Tick(d.screen, 4);
+        CHECK(w.stats.keywords == 0);
+        // 一覧に無ければ光らない
+        w.config.extraKeywords.clear();
+        CHECK(type(d, w, " sudo") == 0);
+
+        // エディタが色を付けたキーワード: typedRainbow が false でも、最後に打った文字まで虹色
+        Term e;
+        VisualTerminal u;
+        u.config.typedRainbow = false;
+        type(e, u, "in");
+        e.Feed("\r\x1b[34mint\x1b[0m");
+        u.Tick(e.screen, 4);
+        CHECK(u.stats.keywords == 2 && u.Find(e.At(2, 0).id)->Anim(AnimKind::Typed).keyword);
+    }
+
+    Test("効果ごとの入・切: 花火、レンズフレア、文字出現効果。切っても強さの値は残る");
+    {
+        struct LookDisplay : NullDisplay {
+            DisplayLook look;
+            void SetLook(const DisplayLook& l) override { look = l; }
+        } display;
+        App app;
+        app.display = &display;
+        auto type = [&](const char* s) {   // 1文字打って、出した花火の数を返す
+            FeedApp(app, s);
+            app.visual.Tick(app.screen, 4);
+            return app.visual.stats.fireworks;
+        };
+        app.ApplySettings();
+        CHECK(display.look.flareIntensity > 0 && app.visual.config.appearStrength == 1.0f && app.visual.config.typed.popScale > 0);
+        CHECK(type("a") == 1);
+        app.settings.sparksEnabled = app.settings.flareEnabled = app.settings.appearEnabled = false;
+        app.ApplySettings();
+        CHECK(display.look.flareIntensity == 0 && app.visual.config.appearStrength == 0 && app.visual.config.typed.popScale == 0);
+        CHECK(type("b") == 0);
+        const VisualGlyph* g = app.visual.Find(app.screen.CellAt(1, 0).id);
+        GlyphLook base, out;
+        AnimateGlyph(AnimKind::Typed, 0, AnimState{}, app.visual.config, base, out);
+        CHECK(g && out.scale == 1.0f);   // 拡大しない
+        CHECK(app.settings.sparkBrightness == 100 && app.settings.flareStrength == 100 && app.settings.appearStrength == 100);
+        // 合字も同じ設定に従う: 文字出現効果を切れば、離れず、ふくらまず、光らない(効果が始まらない)
+        AnimState lig;
+        lig.spread = 4.0f;
+        CHECK(!AnimateGlyph(AnimKind::Ligature, 0, lig, app.visual.config, base, out));
+        CHECK(app.visual.config.ligature.MergeTicks() == 0);
+        lig.split = true;
+        CHECK(!AnimateGlyph(AnimKind::Ligature, 0, lig, app.visual.config, base, out));
+        // 打った文字を虹色にしなければ、合字も自分の色のまま光る
+        app.settings.appearEnabled = true;
+        app.settings.typedRainbow = false;
+        app.ApplySettings();
+        CHECK(app.visual.config.ligature.rainbow == 0 && app.visual.config.ligature.glowTicks > 0);
+        app.settings.typedRainbow = true;
+        app.ApplySettings();
+        CHECK(app.visual.config.ligature.rainbow > 0 && app.visual.config.ligature.MergeTicks() > 0);
+        app.settings.sparksEnabled = app.settings.flareEnabled = app.settings.appearEnabled = true;
+        app.ApplySettings();
+        CHECK(display.look.flareIntensity > 0 && type("c") == 1);
+    }
+
     Test("調整の値: 既定の値は今までの値と同じ。[tuning] と描き方の節の重ね方、ms の直し方、範囲、一覧の書き漏れ");
     {
         auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
@@ -1013,7 +1124,9 @@ int main() {
     Test("IME の変換中の文字列: カーソルから並べ、右端を越える全角は次の行へ折り返す");
     {
         std::vector<int> index;
-        std::u32string s = Utf16ToCodepoints(L"あ\U0001F600い", &index);   // サロゲートペアを含む
+        // サロゲートペアを含む(wchar_t が 32 ビットの所でも同じになるよう、単位を1つずつ並べる)
+        const std::wstring utf16{L'あ', (wchar_t)0xD83D, (wchar_t)0xDE00, L'い'};
+        std::u32string s = Utf16ToCodepoints(utf16, &index);
         CHECK(s.size() == 3 && s[1] == 0x1F600);
         CHECK(index[0] == 0 && index[1] == 1 && index[2] == 1 && index[3] == 2 && index[4] == 3);
 
@@ -1934,6 +2047,77 @@ int main() {
             rows(1);
             w.Tick(d.screen, 4);
             CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -1);
+        }
+        // 上下に分けた窓(上 11 行、下 10 行)で、低いほうをページ送り。重なって残る行が空の行と短い行だけでも、キーの手がかりで
+        // 下の窓だけを滑らせる。ページの大きさは窓ごとに違う(上は 9 行、下は 8 行)
+        {
+            Term d;
+            VisualTerminal w;
+            auto bar = [&](int row, int n) {
+                d.Feed("\x1b[" + std::to_string(row + 1) + ";1H\x1b[7m" + std::string(70, '-') + " L" + std::to_string(n) + "\x1b[K\x1b[m");
+            };
+            auto upper = [&](int first) {
+                for(int r = 0; r < 11; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";1Hupper window line " + std::to_string(first + r) + "\x1b[K");
+                bar(11, first);
+            };
+            auto lower = [&](int first) {
+                for(int r = 0; r < 10; ++r) {
+                    int k = first + r;
+                    d.Feed("\x1b[" + std::to_string(r + 13) + ";1H" + (k % 8 >= 2 ? std::string(k % 7 * 3 + 2, 'a' + k / 8) + " text" : k % 16 == 0 ? "{" : k % 16 == 9 ? "}" : "") + "\x1b[K");
+                }
+                bar(22, first);
+            };
+            upper(0);
+            lower(0);
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            w.HintPage(+1);
+            upper(9);
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == -9 && w.stats.inferBottom <= 10);
+            for(int i = 0; i < 200; ++i) w.Tick(d.screen, 4);
+            for(int first : {8, 16, 8}) {
+                int delta = d.At(0, 14).ch == U'c' ? 8 : -8;   // 16 行目からなら、前のページへ
+                w.HintPage(delta > 0 ? -1 : +1);
+                lower(first);
+                w.Tick(d.screen, 4);
+                CHECK(w.stats.inferFromHint && w.stats.scrollDelta == delta && w.stats.inferTop == 12 && w.stats.inferBottom == 21);
+                for(int i = 0; i < 200; ++i) w.Tick(d.screen, 4);
+            }
+        }
+        // 短い帯: emacs で空の行で Enter を押すと、下の `return 0;` と `}` の2行だけが1行下がる。`}` は短くて票に
+        // ならないので1票だけだが、帯がそっくり動き、空いた側も書き直されているので、スクロールとみなす
+        {
+            Term d;
+            VisualTerminal w;
+            const char* src[] = {"#include <stdio.h>", "", "int main(int argc, char **argv) {", "»   switch () {",
+                                 "»   »   ", "»   default:", "»   »   break;", "»   }", "»   ", "»   return 0;", "}"};
+            for(int r = 0; r < 11; ++r) d.Feed("\x1b[" + std::to_string(r + 1) + ";1H" + src[r]);
+            d.Feed("\x1b[23;1H\x1b[7m-UU-:---  F1  hoge.c      All   L9     (C/*l ws Abbrev)\x1b[m\x1b[24;1HWrote /tmp/hoge.c");
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            // ConPTY が送ってきたとおり: 9行目を消し、10行目を »   だけにして、その下に return 0; と } を書き直す
+            d.Feed("\x1b[9;1H\x1b[K\x1b[10;5H\x1b[K\r\n»   return 0;\r\n}\x1b[23;2H\x1b[7m**\x1b[m\r\n\x1b[K\x1b[10;5H");
+            w.Tick(d.screen, 4);
+            CHECK(w.stats.inferredScroll && w.stats.scrollDelta == 1);
+            const VisualGlyph* ret = w.Find(d.At(4, 10).id);   // 11行目の return の r は、1行上から滑ってくる
+            CHECK(ret && ret->Anim(AnimKind::Move).active);
+        }
+        // 同じ行が並ぶ所(ローグの部屋)で @ が1行下がっただけなら、部屋の行がずれたとはみなさない
+        {
+            Term d;
+            VisualTerminal w;
+            auto room = [&](int at) {   // 17〜21行目が部屋の床。at 行目に @
+                for(int r = 16; r < 21; ++r)
+                    d.Feed("\x1b[" + std::to_string(r + 1) + ";60H" + (r == at ? "|@........|" : "|.........|"));
+                d.Feed("\x1b[16;60H-----------\x1b[22;60H-----------");
+            };
+            room(17);
+            d.Feed("\x1b[24;1HLevel: 6  Gold: 696  Hp: 18(26)");
+            for(int i = 0; i < 1000; ++i) w.Tick(d.screen, 4);
+            room(18);
+            d.Feed("\x1b[24;1HLevel: 6  Gold: 699  Hp: 19(26)");
+            w.Tick(d.screen, 4);
+            CHECK(!w.stats.inferredScroll);
         }
         // 中身がまったく別のものに変わったとき(重なる行が無い)は、スクロールとみなさない
         t.Feed("\x1b[2J");
@@ -3075,7 +3259,7 @@ int main() {
         Term t;
         auto row = [&](int y, int n) { std::u32string s; for(int x = 0; x < n; ++x) s += t.At(x, y).ch; return s; };
         // tput sgr0 の ESC ( B ESC [ m: B を画面に出さない
-        t.Feed("a\x1b(B\x1b[mb\x1b#8c\x1b%Gd\x1b$(Be");
+        t.Feed("a\x1b(B\x1b[mb\x1b#3c\x1b%Gd\x1b$(Be");
         CHECK(row(0, 6) == U"abcde ");
         // ESC ( 0 で罫線に、ESC ( B で戻る
         t.Feed("\r\n\x1b(0lqkxmj\x1b(Blq");
@@ -3091,6 +3275,83 @@ int main() {
         // 途中で切れた中間の命令: 改行は効かせる
         t.Feed("\x1b(\nz");
         CHECK(t.screen.CursorY() == 1);
+    }
+
+    Test("タブ(HT・HTS・TBC・CHT・CBT)、REP、CNL / CPL");
+    {
+        Term t;
+        t.Feed("a\tb");
+        CHECK(t.At(8).ch == U'b' && t.screen.CursorX() == 9);
+        t.Feed("\r\x1b[3g\x1b[4G\x1bH\r\tc");                       // タブ位置を全部消して、4 桁目だけに
+        CHECK(t.At(3).ch == U'c');
+        t.Feed("\x1b[1;20H\x1b[Zd");                                  // 逆向き: 4 桁目へ
+        CHECK(t.At(3).ch == U'd');
+        t.Feed("\x1b[1;1H\x1b[3gx\x1b[2I");                          // タブ位置が無ければ右端
+        CHECK(t.screen.CursorX() == t.screen.Columns() - 1);
+        Term u;
+        u.Feed("-\x1b[4b|");
+        CHECK(u.At(4).ch == U'-' && u.At(5).ch == U'|');
+        u.Feed("\x1b(0q\x1b[2b\x1b(B");                               // 罫線に読み替えた文字をくり返す
+        CHECK(u.At(6).ch == U'─' && u.At(8).ch == U'─');
+        u.Feed("\x1b[3;5H\x1b[2Ee\x1b[Ff");
+        CHECK(u.At(0, 4).ch == U'e' && u.At(0, 3).ch == U'f');
+        // 端末の幅が変わっても、増えた桁は 8 桁ごと
+        Term w;
+        w.screen.Resize(120, 10);
+        w.Feed("\x1b[1;100H\tz");
+        CHECK(w.At(104).ch == U'z');
+    }
+
+    Test("原点モード(CSI ? 6 h)、自動折り返しを切る(CSI ? 7 l)、ソフトリセット(CSI ! p)、DECALN(ESC # 8)");
+    {
+        Term t;
+        t.Feed("\x1b[5;10r\x1b[?6h\x1b[1;1Ha");
+        CHECK(t.At(0, 4).ch == U'a');
+        t.Feed("\x1b[99;1Hb");                                        // 範囲の外へは出ない
+        CHECK(t.At(0, 9).ch == U'b');
+        t.Feed("\x1b[?6l\x1b[1;1Hc");
+        CHECK(t.At(0, 0).ch == U'c');
+        Term u;
+        const int cols = u.screen.Columns();
+        u.Feed("\x1b[?7l\x1b[1;" + std::to_string(cols - 1) + "Hxyz");
+        CHECK(u.At(cols - 1).ch == U'z' && u.At(cols - 2).ch == U'x' && u.screen.CursorY() == 0);
+        u.Feed("\x1b[!p\x1b[1;" + std::to_string(cols) + "Hpq");     // ソフトリセットで折り返しが戻る
+        CHECK(u.At(0, 1).ch == U'q');
+        Term v;
+        v.Feed("\x1b[3;5r\x1b#8");
+        CHECK(v.At(0, 0).ch == U'E' && v.At(v.screen.Columns() - 1, v.screen.Rows() - 1).ch == U'E');
+        CHECK(v.screen.CursorX() == 0 && v.screen.CursorY() == 0);
+    }
+
+    Test("問い合わせへの返事(CSI 5 n / 6 n / ? 6 n / c / > c / > q)。ConPTY と再生では送らない");
+    {
+        Term t;
+        std::string replies;
+        t.parser.reply = [&](const std::string& s) { replies += s; };
+        t.Feed("\x1b[3;7H\x1b[6n\x1b[5n\x1b[?6n\x1b[c\x1b[0c\x1b[>c\x1b[>0q");
+        CHECK(replies == "\x1b[3;7R\x1b[0n\x1b[?3;7R\x1b[?62;22c\x1b[?62;22c\x1b[>1;277;0c"
+                         "\x1bP>|AHRT " AHRT_VERSION_STRING "\x1b\\");
+        replies.clear();
+        // 文字・背景・カーソルの色の問い合わせ(OSC 10 / 11 / 12)。同じ終わりの印で答える
+        t.Feed("\x1b]11;?\x1b\\\x1b]10;?\x07\x1b]12;?\x1b\\");
+        CHECK(replies == "\x1b]11;rgb:0a0a/0a0a/0e0e\x1b\\\x1b]10;rgb:eeee/eeee/eeee\x07"
+                         "\x1b]12;rgb:2626/4f4f/7878\x1b\\");
+        replies.clear();
+        t.Feed("\x1b]11;rgb:0/0/0\x07");                             // 色を変える要求には答えない
+        CHECK(replies.empty());
+        t.Feed("\x1b[2;4r\x1b[?6h\x1b[2;3H\x1b[6n");                  // 原点モードでは範囲の上端から
+        CHECK(replies == "\x1b[2;3R");
+
+        struct AnsweringPty : RecordingPty { bool AnswersQueries() const override { return true; } };
+        App app;
+        RecordingPty conpty;
+        app.pty = &conpty;
+        FeedApp(app, "\x1b[6n");
+        CHECK(conpty.sent.empty());                                   // ConPTY は自分で答える
+        AnsweringPty unix;
+        app.pty = &unix;
+        FeedApp(app, "\x1b[6n");
+        CHECK(unix.sent == "\x1b[1;1R");
     }
     std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;

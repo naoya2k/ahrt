@@ -12,6 +12,15 @@ const wchar_t* AppSettings::DefaultShell() {
     return L"powershell.exe -NoLogo";
 }
 
+// 関数の中の static にする: main.cpp の g(AppSettings を持つ)の初期化からも呼ばれ、
+// 別のファイルの変数どうしは、どちらが先に初期化されるか決まっていないため
+static const CellMetrics& DefaultCell() {
+    static const CellMetrics cell;
+    return cell;
+}
+const wchar_t* AppSettings::DefaultFont() { return DefaultCell().narrowFont.c_str(); }
+const wchar_t* AppSettings::DefaultWideFont() { return DefaultCell().wideFont.c_str(); }
+
 // 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)。--settings で渡されたら、そのファイル
 static std::wstring FilePath(bool create) {
     if(!AppSettings::filePath.empty()) return AppSettings::filePath;
@@ -76,6 +85,10 @@ void AppSettings::Load() {
     anyKeySlow = read(L"anyKeySlow", anyKeySlow) != 0;
     enterSlow = read(L"enterSlow", enterSlow) != 0;
     horizontalScroll = read(L"horizontalScroll", horizontalScroll) != 0;
+    sparksEnabled = read(L"sparksEnabled", sparksEnabled) != 0;
+    flareEnabled = read(L"flareEnabled", flareEnabled) != 0;
+    appearEnabled = read(L"appearEnabled", appearEnabled) != 0;
+    typedRainbow = read(L"typedRainbow", typedRainbow) != 0;
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
     ligatures = read(L"ligatures", ligatures) != 0;
     clipboardWrite = read(L"clipboardWrite", clipboardWrite) != 0;
@@ -84,6 +97,11 @@ void AppSettings::Load() {
     wchar_t text[1024];
     GetPrivateProfileStringW(L"settings", L"shell", shell.c_str(), text, (DWORD)std::size(text), path.c_str());
     shell = text;
+    {   // 追加のキーワード。長く書けるように、大きな入れ物で読む(Save では書かない)
+        std::vector<wchar_t> list(32768);
+        GetPrivateProfileStringW(L"settings", L"keywords", L"", list.data(), (DWORD)list.size(), path.c_str());
+        keywords = list.data();
+    }
     fontSize = read(L"fontSize", fontSize);
     lineGap = read(L"lineGap", lineGap);
     GetPrivateProfileStringW(L"settings", L"fontName", fontName.c_str(), text, (DWORD)std::size(text), path.c_str());
@@ -127,6 +145,10 @@ void AppSettings::Save() const {
     write(L"anyKeySlow", anyKeySlow ? 1 : 0);
     write(L"enterSlow", enterSlow ? 1 : 0);
     write(L"horizontalScroll", horizontalScroll ? 1 : 0);
+    write(L"sparksEnabled", sparksEnabled ? 1 : 0);
+    write(L"flareEnabled", flareEnabled ? 1 : 0);
+    write(L"appearEnabled", appearEnabled ? 1 : 0);
+    write(L"typedRainbow", typedRainbow ? 1 : 0);
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);
     write(L"ligatures", ligatures ? 1 : 0);
     write(L"clipboardWrite", clipboardWrite ? 1 : 0);

@@ -52,7 +52,7 @@ struct Animation {
 };
 
 // 1文字の出現(キー入力): 大きく出て等倍へ戻り、そのあと虹色から元の色へ戻る
-static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
+static bool AnimateTyped(float t, const AnimState& s, const AnimationConfig& c,
                          const GlyphLook& base, GlyphLook& out) {
     const TypedConfig& p = c.typed;
     out = base;
@@ -64,8 +64,12 @@ static bool AnimateTyped(float t, const AnimState&, const AnimationConfig& c,
     if(t > p.popTicks && t < p.glowTicks) {
         float brightness = p.popTicks > 0 ? std::clamp(t / p.popTicks, 0.0f, 1.0f) : 1.0f;
         float glow = 1.0f - (t - p.popTicks) / (p.glowTicks - p.popTicks);
-        out.color = Lerp(out.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
-        out.intensity = 1.0f + 3.0f * glow;   // HDR: 虹色の間は明るく光る(最大4倍)
+        if(c.typedRainbow || s.keyword) {
+            out.color = Lerp(out.color, Rainbow(t * p.glowHueSpeed, brightness), glow);
+            out.intensity = 1.0f + 3.0f * glow;   // HDR: 虹色の間は明るく光る(最大4倍)
+        } else {
+            out.intensity = 1.0f + 1.5f * glow;   // 自分の色のまま光る。白い文字は虹色より明るく見えるので控えめに
+        }
     }
     return true;
 }
@@ -704,6 +708,26 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     if(!changed(j) && !rowBlank[j]) ++stale;
                 return stale * 2 <= jmax - jmin + 1;
             };
+            // 短い帯がそっくり動いたか: ずれた先と一致した(空でない)行のうち、古い画面に一度しか出てこない行が
+            // 2 行以上あり、空いた側の |d| 行が画面の中にあって、すべて書き直されていること(bandFits と合わせて使う)。
+            // 一度しか出てこない行に限るのは、ローグの部屋の `|.........|` のような、同じ行が並ぶ所で、@ が 1 行
+            // 動いただけなのを、部屋の行がずれたと取り違えないため
+            auto smallBandFits = [&](int d) {
+                int jmin = INT_MAX, jmax = -1, uniqueRows = 0;
+                for(int j = 0; j < rows; ++j) {
+                    int i = j - d;
+                    if(i < 0 || i >= rows || rowBlank[j] || !changed(j) || prevRowText_[i] != rowText[j]) continue;
+                    jmin = std::min(jmin, j);
+                    jmax = std::max(jmax, j);
+                    auto f = oldRowsOf.find(rowText[j]);
+                    if(f != oldRowsOf.end() && f->second.size() == 1) ++uniqueRows;
+                }
+                if(uniqueRows < 2) return false;
+                int from = d > 0 ? jmin - d : jmax + 1, to = d > 0 ? jmin - 1 : jmax - d;
+                if(from < 0 || to >= rows) return false;
+                for(int j = from; j <= to; ++j) if(!changed(j)) return false;
+                return true;
+            };
             int best = 0, bestMatched = 0;
             float bestVotes = 0;
             bool ambiguous = false;
@@ -713,8 +737,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 float ratio = matchRatio(v.first, matched);
                 // 2票未満なら、大きな書き直し(8行以上)で、1票以上あり、その行が十分に長い
                 // (空白以外が8文字以上)ときだけ(ページ送りでは、重なって残る行が1行のこともある)
+                // または、1票でも、短い帯がそっくり動いたとき(emacs で Enter を押して、下の `return 0;` と `}` の
+                // 2行だけが1行下がった、など。`}` は短くて票にならない)。帯が 2 行以上で、その行が全部ずれた先と
+                // 一致し、空いた側の行がすべて書き直されていること
                 bool valid = ratio >= 0.5f && bandFits(v.first) &&
-                             (v.second >= 2 - eps || (v.second >= 1 - eps && changedRows >= 8 && longestVoter[v.first] >= 8));
+                             (v.second >= 2 - eps || (v.second >= 1 - eps && changedRows >= 8 && longestVoter[v.first] >= 8) ||
+                              (v.second >= 1 - eps && smallBandFits(v.first)));
                 if(!valid) continue;
                 // 票の多いほう、同じなら一致した行が多いほう、同じなら直前の ↑↓ の向き(↓ は中身が上へ)のほう。
                 // それでも並ぶ候補が2つ以上あれば、どちらとも決められない(同じ2行がくり返す画面など)ので推定しない
@@ -745,25 +773,31 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             //   * ずれ: キーの向きで、範囲の高さの半分以上のずれのうち、重なる行が最も矛盾しないもの
             //     (一致する行は加点、食い違う行は減点)。同点なら前回のページの大きさ、無ければ高さ − 2
             bool fromHint = false;
+            int barTop = -1, barBottom = -2;
             ScrollRegion hinted{0, 0, 0, true};
             if(bestVotes < eps && pageHint_ != 0 && pageHintAge_ < 120.0f && changedRows >= 8) {
+                // 窓が上下に分かれていれば、書き直された行のいちばん多い窓を選ぶ(いちばん高い窓とは限らない)。
                 // 区切り: モードラインのような帯(行番号などで毎回変わっても区切り)。範囲の中に偶然
                 // 前後で同じ行(``` など)があっても区切らない。そのうえで、範囲の上下の端にある、
                 // 変わらず空でもない行(メニューバーなど)を外す
-                int bestTop = -1, bestBottom = -2;
+                int bestTop = -1, bestBottom = -2, bestChanged = 0;
                 for(int y = 0; y < rows;) {
                     if(rowBar[y]) { ++y; continue; }
-                    int top = y;
-                    while(y < rows && !rowBar[y]) ++y;
-                    if(y - top > bestBottom - bestTop + 1) { bestTop = top; bestBottom = y - 1; }
+                    int top = y, count = 0;
+                    for(; y < rows && !rowBar[y]; ++y) count += changed(y);
+                    if(count > bestChanged) { bestTop = top; bestBottom = y - 1; bestChanged = count; }
                 }
+                // 前回のページの大きさは、同じ窓(同じ区切り)のものだけを使う
+                const int pageRows = lastPageTop_ == bestTop && lastPageBottom_ == bestBottom ? lastPageRows_ : 0;
+                barTop = bestTop;
+                barBottom = bestBottom;
                 // (空の行は外さない: ページの端が空の行のこともあり、外すと範囲がページより狭くなる)
                 auto unchangedInk = [&](int y) { return !changed(y) && !rowBlank[y]; };
                 while(bestTop <= bestBottom && unchangedInk(bestTop)) ++bestTop;
                 while(bestBottom >= bestTop && unchangedInk(bestBottom)) --bestBottom;
                 int height = bestBottom - bestTop + 1;
                 if(height >= 4) {
-                    int preferred = lastPageRows_ > 0 ? lastPageRows_ : height - 2;
+                    int preferred = pageRows > 0 ? pageRows : height - 2;
                     auto scoreOf = [&](int d) {   // 重なる行が、ずれ d とどれだけ矛盾しないか
                         float score = 0;
                         for(int j = bestTop; j <= bestBottom; ++j) {
@@ -795,9 +829,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                     // どれも矛盾するが、ページの大きさを前に根拠つきで確かめてあるなら、それを使う
                     // (キーでページ送りしたことは確か。窓の下端の、途中までしか見えない行が前後で
                     // 違って見えることなどで、重なる行が食い違うことがある)
-                    if(bestScore < 0 && lastPageRows_ > 0 && lastPageRows_ < height) {
+                    if(bestScore < 0 && pageRows > 0 && pageRows < height) {
                         bestScore = 0;
-                        bestDelta = sign * lastPageRows_;
+                        bestDelta = sign * pageRows;
                     }
                     if(bestScore >= 0) {
                         hinted = {bestTop, bestBottom, bestDelta, true};
@@ -864,6 +898,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             if(fromHint) {
                 pageHint_ = 0;   // 手がかりは1回だけ使う
                 lastPageRows_ = std::abs(hinted.delta);
+                lastPageTop_ = barTop;
+                lastPageBottom_ = barBottom;
                 ScrollRegion r = hinted;
                 scrollRegions.push_back(r);
                 stats.scrollDelta = r.delta;
@@ -904,7 +940,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 if(sideUntouched(r.top, r.bottom, best)) {
                     stats.inferSplit = true;
                 } else {
-                    if(std::abs(best) >= (r.bottom - r.top + 1) / 2) lastPageRows_ = std::abs(best);   // ページ送りの大きさ
+                    if(std::abs(best) >= (r.bottom - r.top + 1) / 2) {   // ページ送りの大きさと、その窓
+                        lastPageRows_ = std::abs(best);
+                        lastPageTop_ = lastPageBottom_ = jmin;
+                        while(lastPageTop_ > 0 && !rowBar[lastPageTop_ - 1]) --lastPageTop_;
+                        while(lastPageBottom_ + 1 < rows && !rowBar[lastPageBottom_ + 1]) ++lastPageBottom_;
+                    }
                     scrollRegions.push_back(r);
                     stats.scrollDelta = best;
                     stats.inferredScroll = true;
@@ -1309,6 +1350,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 「in」まで打って「t」を打ち、「int」がキーワードの色になったときは、i と n が虹色に光り、
     // t はキー入力として出現する
     std::vector<GlyphId> rainbow;
+    std::unordered_set<GlyphId> keywordWritten;   // キーワードの文字のうち、いま打ったもの
     if(!recolored.empty() && screen.ViewOffset() == 0) {
         const int kRecolorOutsideMax = 2;
         int cy = screen.CursorY(), cx = screen.CursorX();
@@ -1338,7 +1380,43 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 for(int x = s; x <= e; ++x) {
                     GlyphId id = screen.CellAt(x, cy).id;
                     if(recolorSet.count(id)) rainbow.push_back(id);
+                    else keywordWritten.insert(id);
                 }
+            }
+        }
+    }
+    // 利用者が足したキーワード(config.extraKeywords)は、シェルのように色を付けない所でも光らせたいので、色の付け直しを
+    // 待たない。カーソルのすぐ左(または、その左に1文字はさんだ所。補完が後ろに空白を足したとき)で終わり、最後の文字が
+    // この更新で書かれたときに光らせる。続けて空白を打っても、最後の文字は前からあるので、もう一度は光らない。
+    // 前の文字が英数字や _ なら、もっと長い単語の途中なので光らせない。複数行の出力でも光らせない
+    if(!config.extraKeywords.empty() && !written.empty() && writtenRows <= 1 && screen.ViewOffset() == 0) {
+        const int cy = screen.CursorY(), cx = screen.CursorX();
+        auto cellChar = [&](int x) -> char32_t {
+            if(x < 0 || x >= screen.Columns()) return 0;
+            const TerminalCell& c = screen.CellAt(x, cy);
+            return c.id != 0 && c.width == 1 && c.ch < 128 ? c.ch : 0;
+        };
+        auto isWord = [](char32_t c) { return c != 0 && (std::isalnum((int)c) || c == U'_'); };
+        std::unordered_set<GlyphId> writtenSet(written.begin(), written.end());
+        int bestStart = -1, bestEnd = -1;   // 当てはまるものが2つ以上あれば、長いほう
+        for(const std::string& word : config.extraKeywords) {
+            const int n = (int)word.size();
+            for(int e = cx - 1; e >= cx - 2; --e) {
+                const int s = e - n + 1;
+                if(n == 0 || s < 0 || !cellChar(e) || !writtenSet.count(screen.CellAt(e, cy).id)) continue;
+                if(e == cx - 2 && isWord(cellChar(cx - 1))) continue;
+                if(isWord((unsigned char)word[0]) && isWord(cellChar(s - 1))) continue;
+                bool same = true;
+                for(int k = 0; k < n && same; ++k) same = cellChar(s + k) == (char32_t)(unsigned char)word[k];
+                if(same && n > bestEnd - bestStart + (bestStart < 0 ? 0 : 1)) { bestStart = s; bestEnd = e; }
+            }
+        }
+        if(bestStart >= 0) {
+            std::unordered_set<GlyphId> already(rainbow.begin(), rainbow.end());
+            for(int x = bestStart; x <= bestEnd; ++x) {
+                GlyphId id = screen.CellAt(x, cy).id;
+                if(writtenSet.count(id)) keywordWritten.insert(id);
+                else if(!already.count(id) && glyphs_.count(id)) rainbow.push_back(id);
             }
         }
     }
@@ -1415,6 +1493,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         VisualGlyph& g = glyphs_[id];
         auto d = delays.find(id);
         StartAnim(g, appear, config, 0, 0, d == delays.end() ? 0.0f : d->second);
+        g.Anim(appear).keyword = keywordWritten.count(id) != 0;
         g.born = appear;
         g.bornTick = tickCount_;
         // 光る絵文字は、出現の効果が始まるのと同時に光り始める(時間差で始まる文字は、その分遅らせる)

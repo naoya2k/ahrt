@@ -19,4 +19,7 @@ public:
     // 出力の文字の幅の数え方(端末の画面も同じ数え方にしないと、列がずれる)。
     // 既定は Unicode の規則(forkpty など)。Windows の ConPTY は ConPty の規則
     virtual WidthRule Widths() const { return WidthRule::Unicode; }
+    // 端末への問い合わせ(カーソルの位置 CSI 6 n、端末の種類 CSI c など)に、端末が自分で答えるか。
+    // Windows の ConPTY は自分で答えるので false(二重に答えないように)。forkpty では true
+    virtual bool AnswersQueries() const { return false; }
 };

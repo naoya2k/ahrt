@@ -35,7 +35,7 @@ public:
         : cols_(std::max(1, columns)), rows_(std::max(1, rows)),
           cells_(cols_ * rows_), wrapped_(rows_, 0),
           otherCells_(cols_ * rows_), otherWrapped_(rows_, 0),
-          scrollBottom_(rows_ - 1) {}
+          scrollBottom_(rows_ - 1) { ResizeTabStops(); }
 
     int Columns() const { return cols_; }
     int Rows() const { return rows_; }
@@ -73,6 +73,7 @@ public:
         scrollTop_ = 0;
         scrollBottom_ = rows_ - 1;
         wrapPending_ = false;
+        ResizeTabStops();
     }
 
     // DECSC / DECRC (ESC 7 / ESC 8, CSI s / CSI u): カーソル位置と色を保存・復元する
@@ -156,6 +157,10 @@ public:
             Bell();
             return;
         }
+        if(ch == U'\t') {   // HT: 次のタブ位置へ(無ければ右端)。折り返さない
+            TabForward(1);
+            return;
+        }
         if(ch == 0x0e || ch == 0x0f) {   // SO / SI: G1 / G0 の文字集合に切り替える
             shiftOut_ = ch == 0x0e;
             return;
@@ -166,6 +171,16 @@ public:
 
         int width = CharWidth(ch, widthRule_);
         if(width == 0) return;   // 結合文字などは未対応(読み捨て)。ConPTY の規則では幅 0 の文字は無い
+        lastChar_ = ch;          // REP(CSI b)でくり返す文字
+
+        if(!autoWrap_) {   // 自動折り返しを切っている(CSI ? 7 l): 右端で止まり、右端の文字を書き換え続ける
+            wrapPending_ = false;
+            if(width > cols_) return;
+            if(cursorX_ + width > cols_) cursorX_ = cols_ - width;
+            WriteCell(cursorX_, cursorY_, ch, width);
+            cursorX_ = std::min(cols_ - 1, cursorX_ + width);
+            return;
+        }
 
         if(wrapPending_) {
             wrapped_[cursorY_] = 1;   // この行は次の行へ折り返して続く(コピー時に1行へ戻す)
@@ -211,7 +226,8 @@ public:
     }
 
     void SetCursor(int row, int col) {
-        cursorY_ = std::clamp(row - 1, 0, rows_ - 1);
+        if(originMode_) cursorY_ = std::clamp(scrollTop_ + row - 1, scrollTop_, scrollBottom_);
+        else cursorY_ = std::clamp(row - 1, 0, rows_ - 1);
         cursorX_ = std::clamp(col - 1, 0, cols_ - 1);
         wrapPending_ = false;
     }
@@ -267,7 +283,83 @@ public:
         mouseSgr_ = false;
         alternateScroll_ = true;
         appCursorKeys_ = false;
+        autoWrap_ = true;
+        originMode_ = false;
+        tabStops_.clear();
+        ResizeTabStops();
         ResetColors();
+    }
+
+    // ソフトリセット(DECSTR、CSI ! p): 画面の中身とスクロールバッファは残し、モード・色・余白・保存したカーソルを戻す
+    void SoftReset() {
+        cursorVisible_ = true;
+        originMode_ = false;
+        autoWrap_ = true;
+        appCursorKeys_ = false;
+        scrollTop_ = 0;
+        scrollBottom_ = rows_ - 1;
+        g0Graphics_ = g1Graphics_ = shiftOut_ = false;
+        wrapPending_ = false;
+        ResetColors();
+        saved_ = SavedCursor{};
+    }
+
+    // ---- タブ(HT、HTS = ESC H、TBC = CSI g、CHT = CSI I、CBT = CSI Z)。既定は 8 桁ごと ----
+    void TabForward(int n) {
+        wrapPending_ = false;
+        for(int i = 0; i < std::max(1, n) && cursorX_ < cols_ - 1; ++i) {
+            do ++cursorX_; while(cursorX_ < cols_ - 1 && !tabStops_[cursorX_]);
+        }
+    }
+    void TabBackward(int n) {
+        wrapPending_ = false;
+        for(int i = 0; i < std::max(1, n) && cursorX_ > 0; ++i) {
+            do --cursorX_; while(cursorX_ > 0 && !tabStops_[cursorX_]);
+        }
+    }
+    void SetTabStop() { if(cursorX_ < (int)tabStops_.size()) tabStops_[cursorX_] = 1; }
+    // mode 0: カーソルの桁のタブ位置を消す。3: 全部消す
+    void ClearTabStop(int mode) {
+        if(mode == 0 && cursorX_ < (int)tabStops_.size()) tabStops_[cursorX_] = 0;
+        else if(mode == 3) std::fill(tabStops_.begin(), tabStops_.end(), 0);
+    }
+
+    // REP(CSI n b): 直前に書いた文字を n 回くり返す
+    void RepeatLast(int n) {
+        if(lastChar_ == 0) return;
+        char32_t ch = lastChar_;
+        bool g0 = g0Graphics_, g1 = g1Graphics_;
+        g0Graphics_ = g1Graphics_ = false;   // 罫線に読み替えた後の文字なので、もう一度は読み替えない
+        for(int i = 0; i < std::min(n, cols_ * rows_); ++i) Put(ch);
+        g0Graphics_ = g0;
+        g1Graphics_ = g1;
+    }
+
+    // DECAWM(CSI ? 7 h/l): 右端で次の行へ折り返すか
+    void SetAutoWrap(bool on) { autoWrap_ = on; if(!on) wrapPending_ = false; }
+    bool AutoWrap() const { return autoWrap_; }
+    // DECOM(CSI ? 6 h/l): カーソルの位置を、スクロールの範囲の上端から数える。入り切りでカーソルは原点へ
+    void SetOriginMode(bool on) {
+        originMode_ = on;
+        cursorX_ = 0;
+        cursorY_ = on ? scrollTop_ : 0;
+        wrapPending_ = false;
+    }
+    bool OriginMode() const { return originMode_; }
+    // カーソルの位置の報告(CSI 6 n)で答える行(1 から。原点モードではスクロールの範囲の上端から)
+    int ReportedRow() const { return (originMode_ ? cursorY_ - scrollTop_ : cursorY_) + 1; }
+
+    // DECALN(ESC # 8): 画面を E で埋める(余白を戻し、カーソルは左上へ)
+    void FillAlignment() {
+        scrollTop_ = 0;
+        scrollBottom_ = rows_ - 1;
+        originMode_ = false;
+        for(int y = 0; y < rows_; ++y) {
+            for(int x = 0; x < cols_; ++x) WriteCell(x, y, U'E', 1);
+            wrapped_[y] = 0;
+        }
+        cursorX_ = cursorY_ = 0;
+        wrapPending_ = false;
     }
 
     void EraseLine(int mode) {
@@ -296,7 +388,7 @@ public:
         scrollTop_ = newTop;
         scrollBottom_ = newBottom;
         cursorX_ = 0;
-        cursorY_ = 0;
+        cursorY_ = originMode_ ? scrollTop_ : 0;
     }
 
     void InsertLines(int count) {
@@ -369,7 +461,8 @@ public:
     }
 
     void SetRow(int row) {
-        cursorY_ = std::clamp(row - 1, 0, rows_ - 1);
+        if(originMode_) cursorY_ = std::clamp(scrollTop_ + row - 1, scrollTop_, scrollBottom_);
+        else cursorY_ = std::clamp(row - 1, 0, rows_ - 1);
         wrapPending_ = false;
     }
 
@@ -558,6 +651,13 @@ public:
 
 private:
     TerminalCell& Cell(int x, int y) { return cells_[y * cols_ + x]; }
+
+    // タブ位置を桁数に合わせる(増えた桁は 8 桁ごと)
+    void ResizeTabStops() {
+        size_t old = tabStops_.size();
+        tabStops_.resize((size_t)cols_, 0);
+        for(size_t x = old; x < tabStops_.size(); ++x) tabStops_[x] = (x % 8 == 0 && x > 0) ? 1 : 0;
+    }
 
     // 行頭へ戻って1行下げる(自動折り返し用)
     void NewLine() {
@@ -864,6 +964,10 @@ private:
     int scrollTop_ = 0;
     int scrollBottom_;
     bool wrapPending_ = false;
+    bool autoWrap_ = true;              // DECAWM
+    bool originMode_ = false;           // DECOM
+    std::vector<uint8_t> tabStops_;     // 桁ごとのタブ位置(1 = タブ位置)
+    char32_t lastChar_ = 0;             // 直前に書いた文字(REP)
     bool cursorVisible_ = true;
     bool bracketedPaste_ = false;
     bool syncOutput_ = false;

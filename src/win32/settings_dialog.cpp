@@ -34,6 +34,10 @@ enum : int {
     kIdTitleFormatEmpty = 321,
     kIdLigatures = 322,
     kIdHScroll = 323,
+    kIdSparks = 325,
+    kIdFlare = 326,
+    kIdAppear = 327,
+    kIdTypedRainbow = 324,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -56,17 +60,17 @@ struct TrackRow {
     const wchar_t* unit;   // 数値の単位(L"%" か L"px")
 };
 constexpr int kBright = AppSettings::kBrightnessStep, kSpeed = AppSettings::kSpeedStep;
-const TrackRow kTrackRows[] = {
+constexpr TrackRow kTrackRows[] = {
     {L"文字の大きさ", L"Font size", &AppSettings::fontSize, AppSettings::kFontSizeMin, AppSettings::kFontSizeMax, 1, 2, L"px"},
     {L"行間", L"Line spacing", &AppSettings::lineGap, AppSettings::kLineGapMin, AppSettings::kLineGapMax, 1, 1, L"px"},
     {L"画面の明るさ", L"Screen brightness", &AppSettings::toneBrightness, AppSettings::kToneMin, AppSettings::kToneMax, AppSettings::kToneStep, 20, L"%"},
-    {L"花火の明るさ", L"Spark brightness", &AppSettings::sparkBrightness, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, 10, 50, L"%"},
-    {L"花火の白い玉の明るさ", L"Spark flash brightness", &AppSettings::sparkFlash, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
-    {L"レンズフレアの強さ", L"Lens flare strength", &AppSettings::flareStrength, AppSettings::kFlareMin, AppSettings::kFlareMax, kBright, kBright, L"%"},
     {L"カーソルの明るさ", L"Cursor brightness", &AppSettings::cursorBrightness, AppSettings::kCursorMin, AppSettings::kCursorMax, kBright, kBright, L"%"},
-    {L"目の慣れ(明るい時に暗く)", L"Adapt: darken when bright", &AppSettings::exposureStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
-    {L"目の慣れ(暗い時に明るく)", L"Adapt: brighten when dark", &AppSettings::brightenStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
-    {L"文字が出たときの色の変化", L"Color change on new text", &AppSettings::appearStrength, AppSettings::kAppearMin, AppSettings::kAppearMax, AppSettings::kAppearStep, AppSettings::kAppearStep, L"%"},
+    {L"花火の明るさ", L"Spark brightness", &AppSettings::sparkBrightness, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, 10, 50, L"%"},
+    {L"花火の白い玉の明るさ", L"Flash brightness", &AppSettings::sparkFlash, AppSettings::kSparkFlashMin, AppSettings::kSparkFlashMax, kBright, kBright, L"%"},
+    {L"フレアの強さ", L"Flare strength", &AppSettings::flareStrength, AppSettings::kFlareMin, AppSettings::kFlareMax, kBright, kBright, L"%"},
+    {L"色と明るさの変化", L"Color and light", &AppSettings::appearStrength, AppSettings::kAppearMin, AppSettings::kAppearMax, AppSettings::kAppearStep, AppSettings::kAppearStep, L"%"},
+    {L"明るい時に暗く", L"Darken when bright", &AppSettings::exposureStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
+    {L"暗い時に明るく", L"Brighten when dark", &AppSettings::brightenStrength, AppSettings::kExposureMin, AppSettings::kExposureMax, kBright, kBright, L"%"},
     {L"アニメーションの速さ", L"Animation speed", &AppSettings::animationSpeed, AppSettings::kSpeedMin, AppSettings::kSpeedMax, kSpeed, kSpeed, L"%"},
     {L"キーを押している間の速さ", L"Speed while key is held", &AppSettings::slowSpeed, AppSettings::kSlowMin, AppSettings::kSlowMax, kSpeed, kSpeed, L"%"},
 };
@@ -78,8 +82,13 @@ int Snap(const TrackRow& r, int v) {
 }
 constexpr int kRowCount = (int)(sizeof(kTrackRows) / sizeof(kTrackRows[0]));
 constexpr int kFontRows = 2;       // 先頭のこの数の行はフォントの行(この後ろに少し間を空ける)
+// 「光と花火」の枠の行。花火・フレア・文字出現効果は、入・切のチェックボックスを左に置く
+constexpr int kSparkRow = 4, kSparkFlashRow = 5, kFlareRow = 6, kAppearRow = 7, kAdaptRow = 8;
 constexpr int kAnimationRow = 10;  // この行から後ろは「アニメーション」の枠に入れる(それより前は「見た目」の枠)
 constexpr int kSlowSpeedRow = 11;  // この行の前に「ゆっくりにするキー」を置く
+static_assert(kTrackRows[kSparkRow].value == &AppSettings::sparkBrightness && kTrackRows[kFlareRow].value == &AppSettings::flareStrength &&
+              kTrackRows[kAppearRow].value == &AppSettings::appearStrength && kTrackRows[kAdaptRow].value == &AppSettings::exposureStrength &&
+              kTrackRows[kAnimationRow].value == &AppSettings::animationSpeed);
 static_assert(kAnimationRow < kSlowSpeedRow && kSlowSpeedRow < kRowCount);
 
 const wchar_t* const kSlowKeyNames[] = {L"右 Ctrl", L"左 Ctrl", L"なし(ゆっくりにしない)"};
@@ -111,7 +120,9 @@ DialogState g_dialog;
 constexpr int kMargin = 22;        // 窓の縁から中身まで(枠の内側に収まるように)
 constexpr int kGroupInset = 9;     // 窓の縁から枠まで
 constexpr int kLabelWidth = 190;
-constexpr int kTrackWidth = 240;
+constexpr int kTrackWidth = 300;
+constexpr int kEffectWidth = 124;  // 効果の行: 左の、効果の名前(入・切のチェックボックス)の幅
+constexpr int kEffectLabelWidth = 146;
 constexpr int kValueWidth = 56;
 constexpr int kRowHeight = 33;
 constexpr int kClientWidth = kMargin + kLabelWidth + kTrackWidth + 8 + kValueWidth + kMargin;
@@ -163,6 +174,20 @@ void UpdateSaveState() {
                                           : Tr(L"設定", L"Settings"));
 }
 
+// 切ってある効果の、強さのつまみなどを押せなくする
+void SyncEnabled() {
+    const AppSettings& s = *g_dialog.settings;
+    auto enableRow = [](int row, bool on) {
+        EnableWindow(GetDlgItem(g_dialog.hwnd, kIdFirstTrack + row), on);
+        EnableWindow(GetDlgItem(g_dialog.hwnd, kIdFirstValue + row), on);
+    };
+    enableRow(kSparkRow, s.sparksEnabled);
+    enableRow(kSparkFlashRow, s.sparksEnabled);
+    enableRow(kFlareRow, s.flareEnabled);
+    enableRow(kAppearRow, s.appearEnabled);
+    EnableWindow(GetDlgItem(g_dialog.hwnd, kIdTypedRainbow), s.appearEnabled);
+}
+
 // 画面の値を、いまの設定に合わせる
 void SyncControls() {
     g_dialog.syncing = true;
@@ -180,6 +205,11 @@ void SyncControls() {
     CheckDlgButton(g_dialog.hwnd, kIdAnyKeySlow, g_dialog.settings->anyKeySlow ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdEnterSlow, g_dialog.settings->enterSlow ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdHScroll, g_dialog.settings->horizontalScroll ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdSparks, g_dialog.settings->sparksEnabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdFlare, g_dialog.settings->flareEnabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdAppear, g_dialog.settings->appearEnabled ? BST_CHECKED : BST_UNCHECKED);
+    SyncEnabled();
+    CheckDlgButton(g_dialog.hwnd, kIdTypedRainbow, g_dialog.settings->typedRainbow ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdLanguage, CB_SETCURSEL, (WPARAM)g_dialog.settings->language, 0);
     CheckDlgButton(g_dialog.hwnd, kIdLinearLight, g_dialog.settings->linearLight ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdModifyOtherKeys, g_dialog.settings->modifyOtherKeys ? BST_CHECKED : BST_UNCHECKED);
@@ -229,11 +259,14 @@ int CreateControls() {
     g_dialog.pages[0].clear();
     g_dialog.pages[1].clear();
     int y = kMargin;
-    auto addTrackRow = [&](int i) {
+    // effect なら、左に効果の名前を置くために、ラベルとつまみを右へ寄せる(つまみの右端はほかの行とそろう)
+    auto addTrackRow = [&](int i, bool effect = false) {
         const TrackRow& r = kTrackRows[i];
-        Child(L"STATIC", Tr(r.label, r.labelEn), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+        const int labelX = kMargin + (effect ? kEffectWidth : 0);
+        const int trackX = effect ? labelX + kEffectLabelWidth : kMargin + kLabelWidth;
+        Child(L"STATIC", Tr(r.label, r.labelEn), SS_LEFT, labelX, y + 6, trackX - labelX, 20, -1);
         HWND track = Child(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_BOTTOM,
-                           kMargin + kLabelWidth, y, kTrackWidth, 30, kIdFirstTrack + i);
+                           trackX, y, kMargin + kLabelWidth + kTrackWidth - trackX, 30, kIdFirstTrack + i);
         SetWindowSubclass(track, TrackProc, 1, 0);
         SendMessageW(track, TBM_SETRANGE, TRUE, MAKELPARAM(r.min, r.max));
         SendMessageW(track, TBM_SETLINESIZE, 0, r.step);         // 矢印キーで1刻み
@@ -375,11 +408,28 @@ int CreateControls() {
     y = paneTop - 8;
     g_dialog.collecting = &g_dialog.pages[1];
     beginGroup();
-    for(int i = kFontRows; i < kAnimationRow; ++i) addTrackRow(i);
+    for(int i = kFontRows; i < kSparkRow; ++i) addTrackRow(i);   // 画面とカーソルの明るさ
     Child(L"BUTTON", Tr(L"光をリニア(光の量)で計算する(外すと 0.2.0 までの描き方)",
                         L"Compute light linearly (untick for the 0.2.0 look)"), WS_TABSTOP | BS_AUTOCHECKBOX,
           kMargin, y + 2, checkW, 24, kIdLinearLight);
-    y += 28;
+    y += 34;
+    // 効果ごとに、左に入・切、右に強さ
+    auto addEffectCheck = [&](const wchar_t* label, int id) {
+        Child(L"BUTTON", label, WS_TABSTOP | BS_AUTOCHECKBOX, kMargin, y + 3, kEffectWidth - 6, 24, id);
+    };
+    addEffectCheck(Tr(L"花火", L"Sparks"), kIdSparks);
+    addTrackRow(kSparkRow, true);
+    addTrackRow(kSparkFlashRow, true);
+    addEffectCheck(Tr(L"レンズフレア", L"Lens flare"), kIdFlare);
+    addTrackRow(kFlareRow, true);
+    addEffectCheck(Tr(L"文字出現効果", L"New text effect"), kIdAppear);
+    Child(L"BUTTON", Tr(L"打った文字を虹色にする(外すとキーワードだけ)", L"Rainbow on typed text (untick: keywords only)"),
+          WS_TABSTOP | BS_AUTOCHECKBOX, kMargin + kEffectWidth, y + 3, checkW - kEffectWidth, 24, kIdTypedRainbow);
+    y += 30;
+    addTrackRow(kAppearRow, true);
+    Child(L"STATIC", Tr(L"目の慣れ", L"Eye adaptation"), SS_LEFT, kMargin, y + 6, kEffectWidth - 6, 20, -1);
+    addTrackRow(kAdaptRow, true);
+    addTrackRow(kAdaptRow + 1, true);
     endGroup(Tr(L"光と花火", L"Light and sparks"));
     beginGroup();
     for(int i = kAnimationRow; i < kRowCount; ++i) {
@@ -609,6 +659,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         case kIdAnyKeySlow:
         case kIdEnterSlow:
         case kIdHScroll:
+        case kIdTypedRainbow:
+        case kIdSparks:
+        case kIdFlare:
+        case kIdAppear:
         case kIdLinearLight:
         case kIdModifyOtherKeys:
         case kIdLigatures:
@@ -618,16 +672,23 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
                 else if(LOWORD(wParam) == kIdEnterSlow) g_dialog.settings->enterSlow = on;
                 else if(LOWORD(wParam) == kIdHScroll) g_dialog.settings->horizontalScroll = on;
+                else if(LOWORD(wParam) == kIdTypedRainbow) g_dialog.settings->typedRainbow = on;
+                else if(LOWORD(wParam) == kIdSparks) g_dialog.settings->sparksEnabled = on;
+                else if(LOWORD(wParam) == kIdFlare) g_dialog.settings->flareEnabled = on;
+                else if(LOWORD(wParam) == kIdAppear) g_dialog.settings->appearEnabled = on;
                 else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
                 else if(LOWORD(wParam) == kIdLigatures) g_dialog.settings->ligatures = on;
                 else if(LOWORD(wParam) == kIdClipboardWrite) g_dialog.settings->clipboardWrite = on;
                 else g_dialog.settings->linearLight = on;
+                SyncEnabled();
                 Changed();
             }
             return 0;
         case kIdDefaults: {
             int language = g_dialog.settings->language;
+            std::wstring keywords = g_dialog.settings->keywords;   // 手で書いた値で、画面に出していないので残す
             *g_dialog.settings = AppSettings{};
+            g_dialog.settings->keywords = keywords;
             g_language = g_dialog.settings->language;
             SyncControls();
             Changed();

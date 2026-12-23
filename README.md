@@ -2,17 +2,18 @@
 
 English | [日本語](README.ja.md)
 
-**AHRT** (pronounced *"art"*) is an **A**nimated **H**DR **T**erminal for Windows.
+**AHRT** (pronounced *"art"*) is an **A**nimated **H**DR **T**erminal for Windows and macOS.
 Every character you type, every line a program prints, every scroll and every edit is animated —
 rendered in high dynamic range, with bloom, lens flares and particle fireworks.
 **No HDR display needed:** the light is computed in HDR inside AHRT and tone-mapped to any ordinary monitor.
 On an HDR display it simply shines further.
+The macOS version is [built from source](#building-on-macos) for now.
 
 <p align="center">
-  <img src="doc/images/hero.gif" alt="AHRT: typing a command, fireworks on each keystroke, output rippling in from the left" width="640">
+  <img src="doc/images/hero4.webp" alt="AHRT: fireworks on each keystroke, ls output lighting up as it appears, and vim pages sliding smoothly" width="512">
 </p>
 
-It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY, and full-screen apps
+It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY (your login shell on macOS), and full-screen apps
 like emacs and less work as usual. The animations never change what the terminal shows —
 they only change *how* it gets there.
 
@@ -46,6 +47,15 @@ AHRT reconstructs **what actually happened** from those diffs, and animates that
 Each keystroke pops in at double size, glows in rainbow colors and throws a small firework of sparks.
 Sparks are drawn additively in HDR, so where they overlap they burn brighter and bloom.
 
+Prefer it calmer? Untick **Rainbow on typed text** in Settings (`typedRainbow=0`): typed characters then glow softly
+in their own color, and only finished keywords turn rainbow. Built-in keywords light up when your editor's syntax highlighting colors them.
+Add your own in the `[settings]` section of settings.ini, separated by spaces or commas; those light up the moment you finish typing them,
+even in a plain shell (case-sensitive, ASCII, two characters or more):
+
+```ini
+keywords=TODO, sudo, apt-get
+```
+
 <p align="center"><img src="doc/images/typing.png" alt="A keystroke firework with bloom" width="640"></p>
 
 One keystroke, frame by frame — the flash, the sparks spreading and fading, the rainbow settling back to white:
@@ -67,7 +77,7 @@ hold their own shapes at 1.5× size a little apart for a moment, then snap toget
 shape appears, big rainbow sparks shoot up and down from the seam, and the whole ligature swells and flashes
 through the rainbow as one shape (the whole ligature the same color at each moment). A ligature falling apart does the reverse, more quietly: sparks first,
 then the pieces jump apart and settle back, with a small swell and a short glow in the text's own color. Joining and splitting each have their own `[tuning]` values
-(`ligature.rainbow=0` glows in the text's color instead of a rainbow).
+(`ligature.rainbow=0`, or unticking **Rainbow on typed text**, glows in the text's color instead of a rainbow).
 
 ### Editing and scrolling
 
@@ -167,7 +177,7 @@ are dropped instead of moving the shell's cursor out from under it.
 ### Slow motion
 
 Hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
-Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
+Sparks, lens flare and the new-text effect can each be switched on or off. Speed, brightness, spark brightness, how strongly new text changes color, flare strength, exposure, fonts and the startup size are all in the settings window
 (system menu → Settings, or Alt+Space); it opens with its top edge level with the terminal's and shows the AHRT version at the bottom of the *Terminal* tab.
 Changes apply immediately and are written to disk only when you press Save. The system menu and the right-click menu also have *Reset terminal…*.
 The settings window, menus and messages are in English, or in Japanese when Windows' display language is Japanese;
@@ -176,7 +186,7 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 ### Terminal basics
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
-- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.10.1`), so `.bashrc` and other scripts can tell they run inside AHRT
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.11.0`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, application cursor keys
 - Mouse reporting for apps that ask for it: clicks, drags, hover and the wheel (`?1000` / `?1002` / `?1003`, SGR `?1006`).
   A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing
@@ -259,6 +269,40 @@ On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR
 **Exporting frames for video:** `ahrt.exe --play <file> --export <folder>` writes the playback one frame at a time as PNG files (`frame00000.png` on) into the folder, then tells you and closes. The clock advances exactly 1/60 s per frame, so every frame is evenly spaced however long drawing takes (`--fps <n>` changes the rate). On an HDR window the frames map SDR white to white. `--ss <time>` starts partway into the recording and `--t <length>` exports only that long (seconds or `1:30`; `-ss` / `-t` work too, and both also apply to plain `--play`). The folder also gets a `make-mp4.cmd` that turns the frames into `out.mp4` with ffmpeg. To keep thin terminal lines sharp it doubles the size without interpolation (the usual MP4 format, yuv420p, stores color at half resolution in each direction), raises the quality, and fixes the color conversion to BT.709. While exporting, the title starts with "⏺ Exporting" and the progress.
 
 The executable is statically linked, so it needs no MinGW DLLs.
+
+### Building on macOS
+
+The macOS version is built from source (there is no release binary yet). It needs macOS 14 or later, a Mac with Metal,
+and the Xcode Command Line Tools (`xcode-select --install`, for `clang++` and `make`). The same Makefile detects macOS.
+
+```bash
+make                    # build bin/AHRT.app
+make test               # run the screen logic tests
+open bin/AHRT.app       # start it
+make install PREFIX="$HOME/Applications/ahrt"   # put AHRT.app and an `ahrt` launcher (in bin/) there
+```
+
+`tools/homebrew/ahrt.rb` is a Homebrew formula that builds it from source the same way (no code signing needed,
+since it is built on your Mac). It is meant for a tap; there is no tap yet.
+
+- It starts your login shell (the one set for your account, such as `/bin/zsh`) as a login shell, so `PATH` is set up
+  even when started from the Finder. To use another one, pick it in the settings or pass it on the command line:
+  `bin/AHRT.app/Contents/MacOS/ahrt /opt/homebrew/bin/fish`.
+- The command-line options are the same as on Windows (`--defaults`, `--settings`, `--record`, `--play`, `--export`,
+  `--fps`, `--ss`, `--t`, `--capture-dir`); run `bin/AHRT.app/Contents/MacOS/ahrt` with them.
+  `--export` draws without a window and writes a `make-mp4.sh` instead of `make-mp4.cmd`.
+- Settings are saved in `~/Library/Application Support/ahrt/settings.ini` (same format as on Windows).
+  **Cmd+,** opens the settings window (also in the right-click menu), and **Cmd+R** reloads the file.
+- Keys: **Option** is Meta (for emacs) by default. In the settings you can make only the left or the right Option Meta,
+  or neither, so that Option types symbols as usual on macOS (Option+¥ for a backslash, and so on). The ¥ key on
+  Japanese keyboards sends a backslash (also a setting). **Cmd+C / Cmd+V** copy and paste, **Cmd+wheel** (or **Cmd++ / Cmd+-**) changes the
+  font size and **Cmd+Shift+wheel** the screen brightness. Holding a letter key repeats it instead of showing the accent menu.
+- On a display that can show brighter than white (EDR, such as a MacBook Pro or a Pro Display XDR), AHRT outputs HDR
+  automatically. The badge and the title show the headroom as a multiple of SDR white (such as "HDR ×2.0").
+- **Cmd+Shift+S** (or **Ctrl+Shift+F12**) saves the window to `~/Pictures/AHRT`. In HDR it writes `.exr` (the raw HDR values)
+  instead of `.jxr`, plus the `-white`, `-peak` and `-nits` PNGs and the `.txt`. Recordings go to `~/Movies/AHRT`
+  (Terminal menu → Start Recording).
+- Not on macOS yet: the frame graph.
 
 ## Under the hood
 

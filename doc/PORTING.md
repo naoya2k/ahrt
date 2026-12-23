@@ -1,0 +1,75 @@
+# ほかの OS へ移すときのメモ(macOS)
+
+macOS 版の作りと、まだ残っていることのメモです。macOS 版の層は `src/mac/` にあり、`main` に入っています。
+全体の設計は [README.ja.md](../README.ja.md) の「設計」から先、効果の数値は [TUNING.md](TUNING.md) を読んでください。
+ビルドの仕方は README の「ビルドと実行」にあります。
+
+## 進め方
+
+- Windows 版と macOS 版は、同じ `main` で進めます。中核を共有するためです。
+- 中核に手を入れたら、Windows と macOS の両方でビルドとテストを通します。中核の直しと、OS の層の変更は、コミットを分けます。
+- 中核に `#ifdef __APPLE__` を増やすより、`Pty`・`Display`・`App` の関数の口を足すほうを選びます。
+
+## 層の分け方
+
+```text
+OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ──▶ Pty(シェルへ送る)
+                                               └─▶ Display(描く)
+```
+
+| 役割 | 中核の口 | Windows | macOS |
+|---|---|---|---|
+| シェルとの接続 | `pty.h` の `Pty` | `win32/conpty.h`(ConPTY) | `mac/unix_pty.h`(forkpty) |
+| 描画と光 | `display.h` の `Display` | `win32/renderer.*`(Direct2D / DirectWrite / Direct3D 11) | `mac/renderer.*`(CoreText + Metal) |
+| 窓・キー・マウス・クリップボード | `app.h` の `App` の関数と `std::function` | `win32/main.cpp` | `mac/main.mm`(AppKit) |
+| IME | `App::StartComposition` / `UpdateComposition` / `EndComposition` | IMM32 | `NSTextInputClient` |
+| 設定の保存 | `AppSettings::Load` / `Save` / `DefaultShell` / `DefaultFont` / `DefaultWideFont` | `win32/settings_store.cpp` | `mac/settings_store.mm`(同じ形の ini) |
+| 設定画面 | なし(OS の層だけで完結) | `win32/settings_dialog.cpp` | `mac/settings_dialog.mm` |
+| 窓の絵の保存 | なし | `win32/capture.*` | `mac/capture.*` |
+
+`App` につなぐものは、`win32/main.cpp` と `mac/main.mm` で `app.display = ...` としている所の前後にあります。
+後処理のシェーダーは、`win32/renderer.cpp` の HLSL を、`mac/renderer.mm` で MSL に書き直したものです。式と順番は同じなので、片方を変えたら、もう片方も合わせてください。
+
+## macOS 版で決めたこと
+
+- **問い合わせへの返事:** ConPTY は端末への問い合わせに自分で答えますが、forkpty では端末が答えます。返事を送るかは `Pty::AnswersQueries` で決め(ConPTY では送らない。記録の再生中も送らない)、`VtParser::reply` が CSI 5 n / 6 n / ? 6 n / c / > c / > q と OSC 10 / 11 / 12 の ? に答えます。
+- **端末の版(DA2):** xterm の 277 と名乗ります。emacs は、版が 242 以上でないと背景の色を問い合わせず、`TERM` が xterm の端末を明るい背景とみなして暗い色を選ぶためです(OSC 11 に答えると、暗い背景に合う色になる)。版を見て、emacs は modifyOtherKeys と OSC 52 のコピーも使い始めます。
+- **文字の幅:** forkpty では `WidthRule::Unicode` のままです。ConPTY 用の規則は使いません。
+- **子の環境:** `TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM=ahrt`、`TERM_PROGRAM_VERSION` を渡します。Finder から起動すると `PATH` や `LANG` がほとんど入っていないので、シェルの名前だけならログインシェルとして起動し、`LANG` が無ければ UTF-8 のものを入れます。
+- **出力のスレッド:** 出力は別のスレッドで読み、`App::OnOutput` はメインスレッドで呼びます。
+- **フレーム:** `CADisplayLink` で、`App::WantsFrame()` が true の間だけ描きます。描くものが無ければ合図を止め、同期出力を待っている間は `SyncWaitMs()` の時間で起きます。
+- **座標:** 中核の座標は px です。Retina では、`CellMetrics` に画面の拡大率を掛けた px を入れます。
+- **HDR(EDR):** 窓のある画面の `maximumPotentialExtendedDynamicRangeColorComponentValue` が 1 を超えれば、描き先を FP16 の extended linear sRGB にして EDR を頼みます。EDR では 1.0 が SDR の白なので、`hdrWhite` は `hdr.whiteScale` そのまま、`hdrPeak` はいまの余裕(`maximumExtended…`。画面の明るさで変わるので毎フレーム読む)です。`hdr.maxNits` は、SDR の白を 100 nit と見なして倍率に直します(macOS は SDR の白の nit を教えないため)。タイトルの `{hdr}` と札は、nit ではなく「×倍率」で出します。
+- **窓の絵の保存:** HDR では `.jxr` の代わりに `.exr` を書きます(プレビューで HDR のまま開ける)。Ultra HDR JPEG はまだ書きません。
+- **既定のフォント:** `AppSettings::DefaultFont` / `DefaultWideFont` を OS の層が決めます(macOS は Menlo と Hiragino Sans)。関数の中の static から返します(別のファイルの変数の初期化から呼ばれても、順番に左右されないように)。
+- **キー:** Option は、設定の `optionMeta` で Meta(`TypeAltChar`)にします(左右とも・左だけ・右だけ・しない。左右は修飾キーの機種ごとの印で見分ける)。Meta にしない Option は修飾に数えず、macOS のとおり記号の入力に使います。日本語キーボードの ¥ キーで打った ¥ は、`yenAsBackslash` でバックスラッシュにします。この 2 つは `AppSettings` にありますが、使って保存するのは macOS の層だけです。Cmd はメニューに使い、シェルへは送りません。文字キーの長押しでアクセント付き文字の候補を出さず、キーをくり返します(`ApplePressAndHoldEnabled` を AHRT の中だけ NO に)。
+- **設定画面:** タブは 3 枚(端末、光とアニメーション、効果)です。Windows はまだ 2 枚です。
+
+## まだ残っていること
+
+- **フレームのグラフ**(Windows の Ctrl+Shift+F11)。
+- **テンキーのモード**(`ESC =` / `ESC >`)。読み捨てています。
+- **同期出力の後の 20ms の待ち(`App::kSyncTail`)。** ConPTY の描画の周期に合わせたもので、macOS では要らないはずです。測って決めます。
+- **足りない命令の洗い出し。** vttest などで確かめます。
+- **HDR の Ultra HDR JPEG と、書き出し(`--export`)の HDR。** `--export` は窓を出さずに描くので、いまは SDR だけです。
+- **Homebrew の tap。** formula は `tools/homebrew/ahrt.rb` にあり、`make install PREFIX=…` でアプリと起動用のスクリプトを置きます(`make install` は macOS のときだけある)。使えるようにするには、Mac 版を含む版のタグ(`v0.11.0` には入っていない)を打ち、formula の `url` と `sha256` を書いて、tap のリポジトリ `naoya2k/homebrew-ahrt` の `Formula/ahrt.rb` に置きます。それまでは `brew install --HEAD` で `main` からビルドできます。
+- **合字(リガチャ)。** 作業中のブランチにあり、公開していません。`Display` と描画に手が入るので、macOS の描画でも、2 文字以上を 1 つの形として描けるようにしておくと、後で合わせやすくなります。
+
+## 確かめ方
+
+- `make test`: 中核の論理。中核が `windows.h` を読んでいないことも確かめます(`check-core`)。AppKit なども中核に入れないでください。
+- **記録と再生:** `--play 記録.cast` で、同じ出力を何度でも流せます。asciinema の記録も再生できます。
+- **コマの書き出し:** `--play` と `--export` で PNG を 1 コマずつ書き出せます。仮想の時計で進めるので、何度やっても同じ絵になり、Windows 版と並べて比べられます。1 フレームで進むアニメーションの時間は 50ms までなので、`--fps` を小さくしすぎると、効果の途中の絵になります(30 以上にしてください)。
+- **HDR:** `--play 記録.cast --capture-at 秒,秒,…` で、再生がその位置を過ぎたフレームを保存し、最後のを保存したら終えます。HDR なら `.exr`、`-white.png`、`-peak.png`、`-nits.png`(白より明るい所が黄→赤→紫)、`.txt`(最大の明るさなど)を書きます。
+- **見た目:** 動きの良し悪しは、自動では確かめられません。実際に動かして見ます。
+
+記録には、画面に出たものが全部入ります。公開する前に、見せたくないものが無いか確かめてください。
+
+## 守ること
+
+- **真実と表示を分ける。** 効果は表示だけを変え、`TerminalScreen` には触れません。
+- 新しいソースの先頭には `// SPDX-License-Identifier: Apache-2.0` を付けます。
+- コミットの作者には、GitHub の noreply のアドレスを使います。clone した直後は、その Mac の設定が使われるので、最初のコミットの前に `git config user.email` を確かめてください。
+- コミットメッセージには、AI の署名(`Co-Authored-By` など)を付けません。
+- コミットと push は、頼まれたときだけ行います。
+- 新しい工夫をしたら、[INVENTIONS.md](INVENTIONS.md) に載せる候補として挙げます。すでに載っている節は書き換えず、「追記」として足します。

@@ -128,6 +128,10 @@ struct AnimationConfig {
     // 出現の量の分類からは外す(色だけ変わった文字は、新しく出た文字ではない)。
     // 効果をつけるのは、カーソルの左で打ち終えたキーワード(keywords.h)に色が付いたときだけ
     RecolorConfig recolor;
+    // 打った文字を虹色に光らせるか。false なら、打った文字は自分の色のまま光り、虹色になるのはキーワードだけ
+    bool typedRainbow = true;
+    // 利用者が足したキーワード(ASCII)。色が付け直されなくても、打ち終えた瞬間に虹色に光らせる
+    std::vector<std::string> extraKeywords;
     // 再表示: 前からあった文字が、また見えるようになった
     RevealConfig reveal;
     // 合字の形の変化(shapeRun が設定されているときだけ起きる)
@@ -202,6 +206,7 @@ struct AnimState {
     float spread = 0;
     // Ligature: つながるとき、くっつく前に描く形(つながる前の形。0 = その文字だけのときの形)
     uint16_t prevForm = 0;
+    bool keyword = false;           // Typed: キーワードを打ち終えた文字(typedRainbow が false でも虹色にする)
 };
 
 // 効果関数が返す見た目
@@ -563,6 +568,7 @@ private:
     float arrowHintAge_ = 0;
     int pageHint_ = 0;                  // 直前に送ったページ送りのキーの向き(0 = 無し)
     float pageHintAge_ = 0;             // その手がかりを受け取ってからの時間(tick)
+    int lastPageTop_ = -1, lastPageBottom_ = -1;   // それを確かめた窓(モードラインなどの帯で区切られた行の範囲)
     int lastPageRows_ = 0;              // 前回のページ送りで何行ずれたか(同点のときの目安)
     std::vector<uint64_t> prevRowHash_; // 前回の Tick の、行ごとの中身のハッシュ(スクロールの推定用)
     std::vector<uint64_t> prevRowText_; // 同じ、文字と幅だけのハッシュ
