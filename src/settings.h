@@ -7,6 +7,9 @@
 // アニメーションをゆっくりにするキー(押している間だけ遅くなる)
 enum class SlowKey { RightCtrl = 0, LeftCtrl = 1, None = 2 };
 
+// Option キーのどちらを Meta にするか(macOS)
+enum class OptionMeta { Both = 0, Left = 1, Right = 2, None = 3 };
+
 // 値はすべて整数の百分率(設定画面のつまみの位置そのまま)
 struct AppSettings {
     int toneBrightness = 100;     // 画面の明るさ(後処理のトーンカーブの前にかける倍率。20〜300%。Ctrl+Shift+ホイールでも変わる)
@@ -40,6 +43,12 @@ struct AppSettings {
     // アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux などのコピー、ssh の先からも)。
     // 読み出し(アプリがクリップボードの中身を取る)は、この設定にかかわらず許さない
     bool clipboardWrite = true;
+    // macOS の層だけが使う(Windows では Alt がいつも Meta で、保存もしない):
+    // Option キーを Meta(ESC を前につけて送る。emacs の M-x など)にするか。どちらの Option でもしないなら、
+    // Option は macOS のとおり記号の入力(Option+¥ でバックスラッシュ、Option+e でアクセントなど)に使う
+    OptionMeta optionMeta = OptionMeta::Both;
+    // 日本語キーボードの ¥ キーで打った ¥(U+00A5)を、バックスラッシュとして送る(シェルではバックスラッシュが要る)
+    bool yenAsBackslash = true;
     // ウィンドウのタイトルの形。{title} = アプリが付けたタイトル(OSC 0 / 2)、{size} = 桁数×行数、{app} = AHRT、
     // {hdr} = HDR で出しているときだけ「  ·  HDR 1000 nit」。アプリがタイトルを付けているときは titleFormat、
     // まだ付けていない(空の)ときは titleFormatEmpty を使う。組み立てた結果が空なら AHRT
@@ -115,6 +124,7 @@ struct AppSettings {
         columns = std::clamp(columns, kColumnsMin, kColumnsMax);
         rows = std::clamp(rows, kRowsMin, kRowsMax);
         if(language < kLanguageAuto || language > kLanguageEnglish) language = kLanguageAuto;
+        if((int)optionMeta < 0 || (int)optionMeta > 3) optionMeta = OptionMeta::Both;
     }
 
     // 保存と読み込み。保存先と形式は OS の層が決める(Windows: %APPDATA%\ahrt\settings.ini。win32/settings_store.cpp)
