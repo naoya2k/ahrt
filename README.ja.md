@@ -3,10 +3,10 @@
 [English](README.md) | 日本語
 
 - **A**nimated **H**DR **T**erminal
-- 文字がアニメーションし、HDRでレンダリングして、ブルームやパーティクルエフェクトが出ることにフォーカスしたWindows用の端末エミュレータです。
+- 文字がアニメーションし、HDRでレンダリングして、ブルームやパーティクルエフェクトが出ることにフォーカスした、Windows と macOS 用の端末エミュレータです(macOS 版は、いまは[ソースからビルド](#macos-でのビルド)します)。
 - **HDR ディスプレイがなくても使えます。** 光の計算は AHRT の中で HDR で行い、ふつうのディスプレイに合わせて出力します。HDR ディスプレイなら、さらに明るく光ります。
 
-- ConPTYでCygwin bashを起動し、VT/xtermパーサのエスケープシーケンスを解釈して、Direct2DとDirectWriteで文字を描画し、Direct3Dでポストエフェクトを行います。
+- ConPTYでCygwin bashを起動し、VT/xtermパーサのエスケープシーケンスを解釈して、Direct2DとDirectWriteで文字を描画し、Direct3Dでポストエフェクトを行います(macOS では forkpty、CoreText、Metal を使います)。
 
 <p align="center">
   <img src="doc/images/hero4.webp" alt="AHRT: 1文字打つごとに花火が出て、ls の出力が光って現れ、vim のページ送りが滑らかに流れる" width="512">
@@ -122,7 +122,7 @@ macOS 版は、ソースからビルドします(まだ配布はしていませ�
 make                    # bin/AHRT.app をビルドする
 make test               # 画面の論理テストをビルドして実行する
 open bin/AHRT.app       # 起動する
-make install PREFIX=~/Applications/ahrt   # AHRT.app と、起動用の ahrt(bin/ に)を置く
+make install PREFIX="$HOME/Applications/ahrt"   # AHRT.app と、起動用の ahrt(bin/ に)を置く
 ```
 
 `tools/homebrew/ahrt.rb` は、同じようにソースからビルドして入れる Homebrew の formula です(その Mac でビルドするので、署名や公証は要りません)。tap に置いて使うもので、tap はまだありません。

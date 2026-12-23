@@ -2,17 +2,18 @@
 
 English | [日本語](README.ja.md)
 
-**AHRT** (pronounced *"art"*) is an **A**nimated **H**DR **T**erminal for Windows.
+**AHRT** (pronounced *"art"*) is an **A**nimated **H**DR **T**erminal for Windows and macOS.
 Every character you type, every line a program prints, every scroll and every edit is animated —
 rendered in high dynamic range, with bloom, lens flares and particle fireworks.
 **No HDR display needed:** the light is computed in HDR inside AHRT and tone-mapped to any ordinary monitor.
 On an HDR display it simply shines further.
+The macOS version is [built from source](#building-on-macos) for now.
 
 <p align="center">
   <img src="doc/images/hero4.webp" alt="AHRT: fireworks on each keystroke, ls output lighting up as it appears, and vim pages sliding smoothly" width="512">
 </p>
 
-It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY, and full-screen apps
+It is a real terminal, not a toy: it runs bash, PowerShell, cmd or WSL through ConPTY (your login shell on macOS), and full-screen apps
 like emacs and less work as usual. The animations never change what the terminal shows —
 they only change *how* it gets there.
 
@@ -263,7 +264,7 @@ and the Xcode Command Line Tools (`xcode-select --install`, for `clang++` and `m
 make                    # build bin/AHRT.app
 make test               # run the screen logic tests
 open bin/AHRT.app       # start it
-make install PREFIX=~/Applications/ahrt   # put AHRT.app and an `ahrt` launcher (in bin/) there
+make install PREFIX="$HOME/Applications/ahrt"   # put AHRT.app and an `ahrt` launcher (in bin/) there
 ```
 
 `tools/homebrew/ahrt.rb` is a Homebrew formula that builds it from source the same way (no code signing needed,
