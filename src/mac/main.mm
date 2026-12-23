@@ -990,6 +990,10 @@ int main(int argc, const char* argv[]) {
         for(; i < argc; ++i) {
             std::string a = argv[i];
             auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+            if(a == "--version") {   // 版を出して終える(Homebrew の formula の確かめにも使う)
+                printf("AHRT %s\n", AHRT_VERSION_STRING);
+                return 0;
+            }
             if(a == "--defaults") AppSettings::useFile = false;
             else if(a == "--settings") { std::string p = AbsolutePath(next()); AppSettings::filePath = std::wstring(p.begin(), p.end()); }
             else if(a == "--record") g.recordPath = AbsolutePath(next());

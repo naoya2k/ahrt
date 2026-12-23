@@ -10,6 +10,9 @@
 #   make zip      bin/dist/ を、Release に添付する zip(bin/ahrt-<版>-win-x64.zip)にする
 #   make clean    作ったもの(bin/)を消す
 #
+# macOS では、make で bin/AHRT.app を作る。make install PREFIX=<dir> で <dir>/AHRT.app と <dir>/bin/ahrt
+# (アプリを起動するスクリプト)を置く(Homebrew の formula が使う。Windows には install は無い)
+#
 # ソースは src/(OS に依らない中核)と src/win32/(Windows の層)、テストは tests/、作ったものはすべて bin/ に置く。
 # .cpp は1つずつ .o にしてからリンクする(bin/obj/)。変わったファイルと、それが読むヘッダが変わったファイルだけを
 # コンパイルし直す(どのヘッダを読むかは、コンパイルのときに -MMD で .d に書き出したものを使う)。
@@ -155,3 +158,15 @@ zip: dist
 
 clean:
 	rm -rf $(BIN)
+
+# macOS だけ: アプリと、端末から起動するためのスクリプトを PREFIX に置く(既定は /usr/local)
+ifeq ($(UNAME),Darwin)
+PREFIX   ?= /usr/local
+.PHONY: install
+install: $(APP)
+	mkdir -p "$(PREFIX)/bin"
+	rm -rf "$(PREFIX)/AHRT.app"
+	cp -R $(BUNDLE) "$(PREFIX)/AHRT.app"
+	printf '#!/bin/sh\nexec "%s/AHRT.app/Contents/MacOS/ahrt" "$$@"\n' "$(PREFIX)" > "$(PREFIX)/bin/ahrt"
+	chmod 755 "$(PREFIX)/bin/ahrt"
+endif
