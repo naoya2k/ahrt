@@ -263,7 +263,11 @@ and the Xcode Command Line Tools (`xcode-select --install`, for `clang++` and `m
 make                    # build bin/AHRT.app
 make test               # run the screen logic tests
 open bin/AHRT.app       # start it
+make install PREFIX=~/Applications/ahrt   # put AHRT.app and an `ahrt` launcher (in bin/) there
 ```
+
+`tools/homebrew/ahrt.rb` is a Homebrew formula that builds it from source the same way (no code signing needed,
+since it is built on your Mac). It is meant for a tap; there is no tap yet.
 
 - It starts your login shell (the one set for your account, such as `/bin/zsh`) as a login shell, so `PATH` is set up
   even when started from the Finder. To use another one, pick it in the settings or pass it on the command line:

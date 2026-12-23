@@ -122,7 +122,10 @@ macOS 版は、ソースからビルドします(まだ配布はしていませ�
 make                    # bin/AHRT.app をビルドする
 make test               # 画面の論理テストをビルドして実行する
 open bin/AHRT.app       # 起動する
+make install PREFIX=~/Applications/ahrt   # AHRT.app と、起動用の ahrt(bin/ に)を置く
 ```
+
+`tools/homebrew/ahrt.rb` は、同じようにソースからビルドして入れる Homebrew の formula です(その Mac でビルドするので、署名や公証は要りません)。tap に置いて使うもので、tap はまだありません。
 
 - 起動するのは、アカウントに設定したシェル(`/bin/zsh` など)を、ログインシェルとして起動したものです(Finder から起動しても `PATH` が入るように)。別のシェルにするには、設定画面で選ぶか、引数で指定します(`bin/AHRT.app/Contents/MacOS/ahrt /opt/homebrew/bin/fish`)。
 - 起動時の引数は Windows と同じです(`--defaults`、`--settings`、`--record`、`--play`、`--export`、`--fps`、`--ss`、`--t`、`--capture-dir`)。`bin/AHRT.app/Contents/MacOS/ahrt` に付けて起動します。`--export` は窓を出さずに描き、`make-mp4.cmd` の代わりに `make-mp4.sh` を書きます。
@@ -480,6 +483,7 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 |---|---|
 | `jxr2uhdr.cpp` | HDR の .jxr を Ultra HDR JPEG に直す・切り抜く(`make jxr2uhdr` でビルド。配布の zip に入る) |
 | `hdr-demo.sh` | ふつうの文字・白い太字・色のついた太字を並べて出す(HDR の見え方の確かめ・スクリーンショット用) |
+| `homebrew/ahrt.rb` | macOS 版をソースからビルドして入れる Homebrew の formula(tap のリポジトリへ写して使う) |
 
 **`doc/`**
 

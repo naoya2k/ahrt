@@ -52,6 +52,7 @@ OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ─
 - **同期出力の後の 20ms の待ち(`App::kSyncTail`)。** ConPTY の描画の周期に合わせたもので、macOS では要らないはずです。測って決めます。
 - **足りない命令の洗い出し。** vttest などで確かめます。
 - **HDR の Ultra HDR JPEG と、書き出し(`--export`)の HDR。** `--export` は窓を出さずに描くので、いまは SDR だけです。
+- **Homebrew の tap。** formula は `tools/homebrew/ahrt.rb` にあり、`make install PREFIX=…` でアプリと起動用のスクリプトを置きます(`make install` は macOS のときだけある)。使えるようにするには、Mac 版を含む版のタグ(`v0.11.0` には入っていない)を打ち、formula の `url` と `sha256` を書いて、tap のリポジトリ `naoya2k/homebrew-ahrt` の `Formula/ahrt.rb` に置きます。それまでは `brew install --HEAD` で `main` からビルドできます。
 - **合字(リガチャ)。** 作業中のブランチにあり、公開していません。`Display` と描画に手が入るので、macOS の描画でも、2 文字以上を 1 つの形として描けるようにしておくと、後で合わせやすくなります。
 
 ## 確かめ方
