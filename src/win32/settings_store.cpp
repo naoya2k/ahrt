@@ -12,9 +12,14 @@ const wchar_t* AppSettings::DefaultShell() {
     return L"powershell.exe -NoLogo";
 }
 
-static const CellMetrics kDefaultCell;
-const wchar_t* AppSettings::DefaultFont() { return kDefaultCell.narrowFont.c_str(); }
-const wchar_t* AppSettings::DefaultWideFont() { return kDefaultCell.wideFont.c_str(); }
+// 関数の中の static にする: main.cpp の g(AppSettings を持つ)の初期化からも呼ばれ、
+// 別のファイルの変数どうしは、どちらが先に初期化されるか決まっていないため
+static const CellMetrics& DefaultCell() {
+    static const CellMetrics cell;
+    return cell;
+}
+const wchar_t* AppSettings::DefaultFont() { return DefaultCell().narrowFont.c_str(); }
+const wchar_t* AppSettings::DefaultWideFont() { return DefaultCell().wideFont.c_str(); }
 
 // 保存先: %APPDATA%\ahrt\settings.ini(フォルダが無ければ作る)。--settings で渡されたら、そのファイル
 static std::wstring FilePath(bool create) {
