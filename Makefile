@@ -84,11 +84,14 @@ $(OBJ)/test/%.o: %.cpp
 -include $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REPLAY_OBJ:.o=.d) $(HDRPROBE_OBJ:.o=.d) $(OBJ)/app/tools/jxr2uhdr.d
 
 ifeq ($(UNAME),Darwin)
-$(APP): $(APP_OBJ) $(MAC)/Info.plist | $(BIN)
+$(APP): $(APP_OBJ) $(MAC)/Info.plist $(MAC)/ahrt.icns | $(BIN)
 	@mkdir -p $(@D)
 	$(CXX) $(APP_OBJ) -framework Cocoa -framework Metal -framework QuartzCore -framework CoreText \
 	    -framework Carbon -framework ImageIO -framework UniformTypeIdentifiers -o $@
 	sed 's/@VERSION@/$(VERSION)/' $(MAC)/Info.plist > $(BUNDLE)/Contents/Info.plist
+	mkdir -p $(BUNDLE)/Contents/Resources
+	cp $(MAC)/ahrt.icns $(BUNDLE)/Contents/Resources/ahrt.icns
+	touch $(BUNDLE)
 else
 $(APP): $(APP_OBJ) $(RES) | $(BIN)
 	$(CXX) $(LDFLAGS) -municode -mwindows $(APP_OBJ) $(RES) \
