@@ -78,7 +78,3 @@ formula の `sha256` は、そのタグの tar.gz のものなので、タグを
 
 - **真実と表示を分ける。** 効果は表示だけを変え、`TerminalScreen` には触れません。
 - 新しいソースの先頭には `// SPDX-License-Identifier: Apache-2.0` を付けます。
-- コミットの作者には、GitHub の noreply のアドレスを使います。clone した直後は、その Mac の設定が使われるので、最初のコミットの前に `git config user.email` を確かめてください。
-- コミットメッセージには、AI の署名(`Co-Authored-By` など)を付けません。
-- コミットと push は、頼まれたときだけ行います。
-- 新しい工夫をしたら、[INVENTIONS.md](INVENTIONS.md) に載せる候補として挙げます。すでに載っている節は書き換えず、「追記」として足します。
