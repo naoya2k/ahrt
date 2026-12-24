@@ -96,8 +96,16 @@ void ListFonts(std::vector<NSString*>& mono, std::vector<NSString*>& japanese) {
 
 }  // namespace
 
-bool ConfirmResetTerminal() {
+// 端末の上に出す確認。ダイアログは半透明なので、ライトの見た目のままだと、後ろの暗い端末が透けて
+// 濁った灰色に暗い文字になり読みにくい。暗い端末に合わせて、ダークの見た目で出す
+static NSAlert* TerminalAlert() {
     NSAlert* alert = [NSAlert new];
+    alert.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    return alert;
+}
+
+bool ConfirmResetTerminal() {
+    NSAlert* alert = TerminalAlert();
     alert.messageText = Tr(@"端末をリセットしますか?", @"Reset the terminal?");
     alert.informativeText = Tr(@"画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
                                @"Clears the screen and scrollback, and resets colors and modes.");
@@ -107,7 +115,7 @@ bool ConfirmResetTerminal() {
 }
 
 bool ConfirmClose(NSString* programs) {
-    NSAlert* alert = [NSAlert new];
+    NSAlert* alert = TerminalAlert();
     alert.messageText = Tr(@"AHRT を閉じますか?", @"Close AHRT?");
     alert.informativeText = [NSString stringWithFormat:Tr(@"実行中のプログラムがあります。閉じると終了します。\n\n%@",
                                                           @"These programs are still running and will be ended:\n\n%@"),
