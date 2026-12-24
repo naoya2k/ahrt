@@ -21,6 +21,7 @@ the design notes ([DESIGN.md](DESIGN.md)) and the list of effect values ([TUNING
 | Action | Windows | macOS |
 |---|---|---|
 | Open the settings window | Alt+Space → Settings, or the right-click menu | Cmd+, or the right-click menu |
+| Open a new window | Ctrl+Shift+N, or the right-click menu | (not yet) |
 | Copy / paste | Select to copy, middle click to paste; Ctrl+Shift+C / V | Cmd+C / Cmd+V |
 | Font size | Ctrl+wheel | Cmd+wheel, Cmd++ / Cmd+- |
 | Screen brightness | Ctrl+Shift+wheel | Cmd+Shift+wheel |
@@ -47,6 +48,8 @@ ahrt.exe --settings try.ini           # read and write try.ini instead of the us
   Use it to try settings without touching your own.
 - `--capture-dir`, `--record`, `--play`, `--export`, `--fps`, `--ss` and `--t` are described
   [below](#saving-the-window-as-an-image).
+- New window (Ctrl+Shift+N on Windows) starts another AHRT as a separate process, so one window hanging does not affect
+  the other. It reads the saved settings and keeps `--defaults`, `--settings`, `--capture-dir` and the shell given at startup.
 
 ## Settings
 

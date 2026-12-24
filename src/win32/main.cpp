@@ -20,6 +20,7 @@ constexpr UINT kSysCommandCopy = 0x0020;       // 「コピー」
 constexpr UINT kSysCommandPaste = 0x0030;      // 「貼り付け」
 constexpr UINT kSysCommandReset = 0x0040;      // 「端末のリセット」
 constexpr UINT kSysCommandRecord = 0x0050;     // 「記録を始める」「記録を止める」
+constexpr UINT kSysCommandNewWindow = 0x0060;  // 「新しいウインドウ」
 
 struct Win32State {
     App app;
@@ -690,11 +691,36 @@ void StopRecording(HWND hwnd) {
     ShowValueTip(hwnd, (std::wstring(Tr(L"記録を保存しました: ", L"Recording saved: ")) + g.recordingPath).c_str());
 }
 
+// 新しいウインドウを開く。自分自身をもう1つ起動する(別のプロセスなので、片方が止まっても、もう片方は動き続ける)。
+// 起動時の引数のうち、設定ファイル・画像の保存先・シェルは引き継ぐ。記録と再生は、このウインドウだけのものなので引き継がない
+void OpenNewWindow(HWND hwnd) {
+    wchar_t exe[32768];
+    DWORD n = GetModuleFileNameW(nullptr, exe, (DWORD)std::size(exe));
+    bool ok = n > 0 && n < std::size(exe);
+    if(ok) {
+        std::wstring command = std::wstring(L"\"") + exe + L"\"";
+        if(!AppSettings::useFile) command += L" --defaults";
+        if(!AppSettings::filePath.empty()) command += L" --settings \"" + AppSettings::filePath + L"\"";
+        if(!g.captureDir.empty()) command += L" --capture-dir \"" + g.captureDir + L"\"";
+        if(!g.shellOverride.empty()) command += L" " + g.shellOverride;   // シェルとその引数。必ず最後
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        ok = CreateProcessW(exe, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process) != 0;
+        if(ok) {
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+    }
+    if(!ok) ShowValueTip(hwnd, Tr(L"新しいウインドウを開けませんでした", L"Could not open a new window"));
+}
+
 // メニューに「コピー」「貼り付け」「設定」を足す(システムメニューと、右クリックのメニュー)。言葉は開くときに入れる
 void AppendMenuItems(HMENU menu) {
     AppendMenuW(menu, MF_STRING, kSysCommandCopy, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandPaste, L"");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kSysCommandNewWindow, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandReset, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandRecord, L"");
     AppendMenuW(menu, MF_STRING, kSysCommandSettings, L"");
@@ -706,6 +732,8 @@ void UpdateMenuItems(HMENU menu) {
                 Tr(L"コピー(&C)\tCtrl+Shift+C", L"&Copy\tCtrl+Shift+C"));
     ModifyMenuW(menu, kSysCommandPaste, MF_BYCOMMAND | MF_STRING, kSysCommandPaste,
                 Tr(L"貼り付け(&P)\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
+    ModifyMenuW(menu, kSysCommandNewWindow, MF_BYCOMMAND | MF_STRING, kSysCommandNewWindow,
+                Tr(L"新しいウインドウ(&N)\tCtrl+Shift+N", L"&New window\tCtrl+Shift+N"));
     ModifyMenuW(menu, kSysCommandReset, MF_BYCOMMAND | MF_STRING, kSysCommandReset,
                 Tr(L"端末のリセット(&R)…", L"&Reset terminal…"));
     ModifyMenuW(menu, kSysCommandRecord, MF_BYCOMMAND | MF_STRING, kSysCommandRecord,
@@ -723,6 +751,7 @@ bool RunMenuCommand(HWND hwnd, UINT command) {
     case kSysCommandSettings: ShowSettings(hwnd); return true;
     case kSysCommandCopy: CopySelectionToClipboard(hwnd); return true;
     case kSysCommandPaste: PasteFromClipboard(hwnd); return true;
+    case kSysCommandNewWindow: OpenNewWindow(hwnd); return true;
     case kSysCommandReset:
         if(ConfirmResetTerminal(hwnd)) g.app.ResetTerminal();
         return true;
@@ -969,6 +998,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if(controlDown && shiftDown && (wParam == 0x03 || wParam == 0x16)) {
             if(wParam == 0x03) CopySelectionToClipboard(hwnd);
             else PasteFromClipboard(hwnd);
+            return 0;
+        }
+        if(controlDown && shiftDown && wParam == 0x0E) {   // Ctrl+Shift+N: 新しいウインドウ(押し続けても1つだけ)
+            if(!(lParam & (1 << 30))) OpenNewWindow(hwnd);
             return 0;
         }
         if(DropKeyWhileComposing("char", wParam)) return 0;
