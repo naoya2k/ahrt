@@ -1403,10 +1403,13 @@ void MetalRenderer::StepMinimapFade(bool want) {
     double now = NowSeconds();
     float dt = minimapLast_ >= 0 ? (float)(now - minimapLast_) : 0.0f;
     minimapLast_ = now;
+    // 帯は、ミニマップが出切った後も落ち着くまで動かす(ここも 0 にすると目標に届かず、いつまでも描き続ける)。
+    // 止まっていたところからドラッグで動き出すときに飛ばないよう、1 フレームぶんで抑える
+    const float bandDt = minimapFade_ <= 0.0f ? 0.0f : std::clamp(dt, 0.0f, 1.0f / 30.0f);
     if(minimapFade_ <= 0.0f || minimapFade_ >= 1.0f) dt = 0.0f;
     dt = std::min(dt, 0.1f);
     if(want && minimapFade_ <= 0.0f) minimapBandLevel_ = tune_.minimapBandFlash;
-    minimapDt_ = dt;
+    minimapDt_ = bandDt;
     minimapWant_ = want;
     if(want) minimapFade_ = tune_.minimapInSec <= 0.0f ? 1.0f : std::min(1.0f, minimapFade_ + dt / tune_.minimapInSec);
     else minimapFade_ = tune_.minimapOutSec <= 0.0f ? 0.0f : std::max(0.0f, minimapFade_ - dt / tune_.minimapOutSec);

@@ -1803,11 +1803,14 @@ void Renderer::StepMinimapFade(bool want) {
     Now(now);
     float dt = (float)((now.QuadPart - minimapLast_.QuadPart) / (double)frequency_.QuadPart);
     minimapLast_ = now;
+    // 帯は、ミニマップが出切った後も落ち着くまで動かす(ここも 0 にすると目標に届かず、いつまでも描き続ける)。
+    // 止まっていたところからドラッグで動き出すときに飛ばないよう、1 フレームぶんで抑える
+    const float bandDt = minimapFade_ <= 0.0f ? 0.0f : std::clamp(dt, 0.0f, 1.0f / 30.0f);
     if(minimapFade_ <= 0.0f || minimapFade_ >= 1.0f) dt = 0.0f;
     dt = std::min(dt, 0.1f);
     // 光の帯: 出始めの瞬間は明るく(点灯)、そこから、ふだん(ドラッグ中は明るめ)の明るさへ 0.35 秒ほどで追いかける
     if(want && minimapFade_ <= 0.0f) minimapBandLevel_ = tune.minimapBandFlash;
-    minimapDt_ = dt;
+    minimapDt_ = bandDt;
     minimapWant_ = want;
     if(want) minimapFade_ = tune.minimapInSec <= 0.0f ? 1.0f : std::min(1.0f, minimapFade_ + dt / tune.minimapInSec);
     else minimapFade_ = tune.minimapOutSec <= 0.0f ? 0.0f : std::max(0.0f, minimapFade_ - dt / tune.minimapOutSec);
