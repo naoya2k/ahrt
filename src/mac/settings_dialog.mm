@@ -247,7 +247,7 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
 - (void)build {
     _checks = [NSMutableArray new];
 
-    // 1 枚目「端末」: 表示(言語・フォント・文字の大きさ・太字)、キーとクリップボード、シェルとウィンドウ
+    // 1 枚目「端末」: 表示(言語・フォント・文字の大きさ・太字)、動作(シェル・クリップボード・キー)、ウインドウ(大きさ・タイトル)
     NSGridView* term = [self grid];
     std::vector<NSString*> mono, japanese;
     ListFonts(mono, japanese);
@@ -275,7 +275,24 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
     [self addNote:Tr(@"Fira Code などの -> や != を、つながった形で描く。合字の無いフォントでは何も変わらない",
                      @"Draw -> and != as joined shapes in fonts like Fira Code. No change for fonts without ligatures")
                to:term];
-    [self addSection:Tr(@"キーとクリップボード", @"Keys and clipboard") to:term];
+    [self addSection:Tr(@"動作", @"Behavior") to:term];
+    _shell = [NSComboBox new];
+    _shell.delegate = self;
+    _shell.completes = NO;
+    NSString* shells = [NSString stringWithContentsOfFile:@"/etc/shells" encoding:NSUTF8StringEncoding error:nil];
+    for(NSString* line in [shells componentsSeparatedByString:@"\n"])
+        if([line hasPrefix:@"/"]) [_shell addItemWithObjectValue:line];
+    for(NSString* extra in @[@"/opt/homebrew/bin/fish", @"/opt/homebrew/bin/bash", @"/opt/homebrew/bin/zsh"])
+        if([NSFileManager.defaultManager isExecutableFileAtPath:extra]) [_shell addItemWithObjectValue:extra];
+    [term addRowWithViews:@[[self label:Tr(@"起動するシェル", @"Shell")], _shell, none]];
+    [self addNote:Tr(@"次に起動したときから。一覧から選ぶか、コマンドを書く", @"From the next launch. Pick one or type a command")
+               to:term];
+    [self addWide:[self check:Tr(@"閉じるとき、実行中のプログラムがあれば確かめる", @"Ask before closing while programs are running")
+                          tag:kConfirmClose] to:term];
+    [self addWide:[self check:Tr(@"アプリがクリップボードに書くのを許す", @"Let apps write to the clipboard")
+                          tag:kClipboardWrite] to:term];
+    [self addNote:Tr(@"OSC 52。emacs・vim・tmux のコピー。読み出しは許さない",
+                     @"OSC 52: copy from emacs, vim, tmux. Reading is never allowed") to:term];
     _optionMeta = [self popup:@[Tr(@"左右とも Meta", @"Both are Meta"), Tr(@"左だけ Meta", @"Left is Meta"),
                                 Tr(@"右だけ Meta", @"Right is Meta"), Tr(@"Meta にしない(記号を打つ)", @"Neither (type symbols)")]
                        action:@selector(optionMetaChanged:)];
@@ -291,32 +308,7 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
     [self addNote:Tr(@"C-M-% や C-; のように、従来の形で表せないキーのため(emacs 用。bash では、そのまま文字が入ってしまう)",
                      @"For keys with no traditional encoding, such as C-M-% and C-; (for emacs; bash would get stray text)")
                to:term];
-    [self addWide:[self check:Tr(@"アプリがクリップボードに書くのを許す", @"Let apps write to the clipboard")
-                          tag:kClipboardWrite] to:term];
-    [self addNote:Tr(@"OSC 52。emacs・vim・tmux のコピー。読み出しは許さない",
-                     @"OSC 52: copy from emacs, vim, tmux. Reading is never allowed") to:term];
-    [self addSection:Tr(@"シェルとウインドウ", @"Shell and window") to:term];
-    _shell = [NSComboBox new];
-    _shell.delegate = self;
-    _shell.completes = NO;
-    NSString* shells = [NSString stringWithContentsOfFile:@"/etc/shells" encoding:NSUTF8StringEncoding error:nil];
-    for(NSString* line in [shells componentsSeparatedByString:@"\n"])
-        if([line hasPrefix:@"/"]) [_shell addItemWithObjectValue:line];
-    for(NSString* extra in @[@"/opt/homebrew/bin/fish", @"/opt/homebrew/bin/bash", @"/opt/homebrew/bin/zsh"])
-        if([NSFileManager.defaultManager isExecutableFileAtPath:extra]) [_shell addItemWithObjectValue:extra];
-    [term addRowWithViews:@[[self label:Tr(@"起動するシェル", @"Shell")], _shell, none]];
-    [self addNote:Tr(@"次に起動したときから。一覧から選ぶか、コマンドを書く", @"From the next launch. Pick one or type a command")
-               to:term];
-    [self addWide:[self check:Tr(@"閉じるとき、実行中のプログラムがあれば確かめる", @"Ask before closing while programs are running")
-                          tag:kConfirmClose] to:term];
-    _titleSet = [NSTextField textFieldWithString:@""];
-    _titleSet.delegate = self;
-    _titleUnset = [NSTextField textFieldWithString:@""];
-    _titleUnset.delegate = self;
-    [term addRowWithViews:@[[self label:Tr(@"タイトル", @"Title")], _titleSet, none]];
-    [term addRowWithViews:@[[self label:Tr(@"アプリが付けていないとき", @"When the app sets none")], _titleUnset, none]];
-    [self addNote:Tr(@"{title}: アプリが付けたタイトル  {size}: 桁数×行数  {app}: AHRT  {hdr}: HDR の状態",
-                     @"{title}: title set by the app  {size}: cols×rows  {app}: AHRT  {hdr}: HDR state") to:term];
+    [self addSection:Tr(@"ウインドウ", @"Window") to:term];
     {
         auto number = [&](NSTextField* __strong& field, NSStepper* __strong& step, int min, int max) {
             field = [NSTextField textFieldWithString:@""];
@@ -343,6 +335,14 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
         size.spacing = 4;
         [term addRowWithViews:@[[self label:Tr(@"起動したときの大きさ", @"Size at startup")], size, none]];
     }
+    _titleSet = [NSTextField textFieldWithString:@""];
+    _titleSet.delegate = self;
+    _titleUnset = [NSTextField textFieldWithString:@""];
+    _titleUnset.delegate = self;
+    [term addRowWithViews:@[[self label:Tr(@"タイトル", @"Title")], _titleSet, none]];
+    [term addRowWithViews:@[[self label:Tr(@"アプリが付けていないとき", @"When the app sets none")], _titleUnset, none]];
+    [self addNote:Tr(@"{title}: アプリが付けたタイトル  {size}: 桁数×行数  {app}: AHRT  {hdr}: HDR の状態",
+                     @"{title}: title set by the app  {size}: cols×rows  {app}: AHRT  {hdr}: HDR state") to:term];
     NSTextField* version = [self label:@"AHRT " AHRT_VERSION_STRING];
     version.textColor = NSColor.tertiaryLabelColor;
     NSGridRow* versionRow = [term addRowWithViews:@[version]];

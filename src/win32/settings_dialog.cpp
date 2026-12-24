@@ -108,7 +108,7 @@ struct DialogState {
     AppSettings* settings = nullptr;
     SettingsDialogHooks hooks;
     HFONT font = nullptr;
-    HFONT boldFont = nullptr;   // 選んでいるタブの見出し
+    HFONT boldFont = nullptr;   // 選んでいるタブと、枠の見出し
     AppSettings saved;     // ファイルに保存されている設定(これと違えば「保存」を押せる)
     bool syncing = false;  // 画面の値を設定に合わせている間(入力欄の変更の知らせを無視する)
     int page = 0;                          // タブの何枚目を出しているか(言語を変えて作り直しても保つ)
@@ -250,6 +250,34 @@ LRESULT CALLBACK TrackProc(HWND track, UINT message, WPARAM wParam, LPARAM lPara
     if(message == WM_NCDESTROY) RemoveWindowSubclass(track, TrackProc, id);
     return DefSubclassProc(track, message, wParam, lParam);
 }
+// 枠(グループボックス)を自分で描く。標準の枠の線は地の色とほとんど同じ薄さで、見づらいため。
+// 線は濃いめの灰色、見出しは太字。中は塗らない(中の部品はこの上に描かれる)
+LRESULT CALLBACK GroupProc(HWND group, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR) {
+    if(message == WM_ERASEBKGND) return 1;
+    if(message == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(group, &ps);
+        wchar_t title[64] = L"";
+        const int length = GetWindowTextW(group, title, (int)std::size(title));
+        HGDIOBJ oldFont = SelectObject(dc, g_dialog.boldFont);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, title, length, &size);
+        RECT r;
+        GetClientRect(group, &r);
+        r.top += size.cy / 2;   // 上の線は、見出しの字の高さの真ん中に
+        FrameRect(dc, &r, GetSysColorBrush(COLOR_3DSHADOW));
+        RECT heading{10, 0, 10 + 5 + size.cx + 5, size.cy};
+        FillRect(dc, &heading, GetSysColorBrush(COLOR_BTNFACE));   // 見出しの所は線を切る
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        TextOutW(dc, heading.left + 5, 0, title, length);
+        SelectObject(dc, oldFont);
+        EndPaint(group, &ps);
+        return 0;
+    }
+    if(message == WM_NCDESTROY) RemoveWindowSubclass(group, GroupProc, id);
+    return DefSubclassProc(group, message, wParam, lParam);
+}
 // タブの n 枚目の中身だけを出す
 void ShowPage(int n) {
     g_dialog.page = n;
@@ -309,7 +337,8 @@ int CreateControls() {
     };
     auto endGroup = [&](const wchar_t* title) {
         y += 6;
-        Child(L"BUTTON", title, BS_GROUPBOX, kGroupInset, groupTop, kClientWidth - kGroupInset * 2, y - groupTop, -1);
+        HWND group = Child(L"BUTTON", title, BS_GROUPBOX, kGroupInset, groupTop, kClientWidth - kGroupInset * 2, y - groupTop, -1);
+        SetWindowSubclass(group, GroupProc, 1, 0);
         y += 8;
     };
     // タブ: 「端末」(ふつうの端末にもある設定)と「光とアニメーション」(AHRT ならではの効果)の2枚。開くと「端末」が先に見える。
@@ -330,69 +359,59 @@ int CreateControls() {
         y += 4 + tabH + 12;
     }
     const int paneTop = y;
-    // 1 枚目「端末」: フォント、文字の大きさと行間、太字、キー入力、シェル、起動したときの大きさ
+    // 1 枚目「端末」: 表示、動作、ウインドウ。それぞれ枠で囲む
+    y = paneTop - 8;
     g_dialog.collecting = &g_dialog.pages[0];
+    auto addCheck = [&](const wchar_t* label, int id) {
+        Child(L"BUTTON", label, WS_TABSTOP | BS_AUTOCHECKBOX, kMargin, y + 2, checkW, 24, id);
+        y += 28;
+    };
+    auto addLabel = [&](const wchar_t* label) {
+        Child(L"STATIC", label, SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+    };
+    const int fieldX = kMargin + kLabelWidth + 6, fieldW = kTrackWidth + kValueWidth - 4;
+
+    beginGroup();
     addFontRow(Tr(L"半角フォント(等幅)", L"Font (monospace)"), kIdFont, mono);
     addFontRow(Tr(L"全角フォント(日本語)", L"Wide font (Japanese)"), kIdWideFont, japanese);
     for(int i = 0; i < kFontRows; ++i) addTrackRow(i);
     {
-        Child(L"STATIC", Tr(L"太字の表し方", L"Bold text"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
+        addLabel(Tr(L"太字の表し方", L"Bold text"));
         HWND combo = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                           kMargin + kLabelWidth + 6, y + 2, kTrackWidth + kValueWidth - 4, 200, kIdBoldStyle);
+                           fieldX, y + 2, fieldW, 200, kIdBoldStyle);
         for(int k = 0; k < 3; ++k)
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)Tr(kBoldStyleNames[k], kBoldStyleNamesEn[k]));
         y += kRowHeight;
     }
-    Child(L"BUTTON", Tr(L"合字(リガチャ)を使う(Cascadia Code などの -> や != を、つながった形で描く)",
-                        L"Use ligatures (draw -> and != as joined shapes in fonts like Cascadia Code)"),
-          WS_TABSTOP | BS_AUTOCHECKBOX, kMargin, y + 2, checkW, 24, kIdLigatures);
-    y += 28;
-    y += 8;
+    addCheck(Tr(L"合字(リガチャ)を使う(Cascadia Code などの -> や != を、つながった形で描く)",
+                L"Use ligatures (draw -> and != as joined shapes in fonts like Cascadia Code)"), kIdLigatures);
+    endGroup(Tr(L"表示", L"Display"));
+
+    beginGroup();
+    {
+        addLabel(Tr(L"起動するシェル(次回から)", L"Shell (from next launch)"));
+        HWND shell = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
+                           fieldX, y + 2, fieldW, 200, kIdShell);
+        for(const wchar_t* preset : kShellPresets) SendMessageW(shell, CB_ADDSTRING, 0, (LPARAM)preset);
+        y += kRowHeight;
+    }
+    addCheck(Tr(L"閉じるとき、実行中のプログラムがあれば確かめる",
+                L"Ask before closing while programs are running"), kIdConfirmClose);
+    addCheck(Tr(L"アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux のコピー)",
+                L"Let apps write to the clipboard (OSC 52: copy from emacs, vim, tmux)"), kIdClipboardWrite);
     Child(L"BUTTON", Tr(L"C-M-% や C-; のように従来の形で表せないキーを、modifyOtherKeys の形で送る\n"
                         L"(emacs 用。bash では、そのまま文字が入ってしまう)",
                         L"Send keys with no traditional encoding (C-M-%, C-;) in xterm's modifyOtherKeys form\n"
                         L"(for emacs; bash would get stray text)"),
           WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, kMargin, y + 2, checkW, 40, kIdModifyOtherKeys);
-    y += 46;
-    Child(L"BUTTON", Tr(L"アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux のコピー。読み出しは許さない)",
-                        L"Let apps write to the clipboard (OSC 52: copy from emacs, vim, tmux; reading is never allowed)"),
-          WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE, kMargin, y + 2, checkW, 40, kIdClipboardWrite);
-    y += 46;
-    Child(L"STATIC", Tr(L"起動するシェル(次に起動したときから。一覧から選ぶか、コマンドを書く)",
-                        L"Shell (from the next launch; pick one or type a command)"), SS_LEFT,
-          kMargin, y, checkW, 20, -1);
-    y += 22;
-    HWND shell = Child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
-                       kMargin, y, checkW, 200, kIdShell);
-    for(const wchar_t* preset : kShellPresets) SendMessageW(shell, CB_ADDSTRING, 0, (LPARAM)preset);
-    y += 30;
-    Child(L"BUTTON", Tr(L"閉じるとき、実行中のプログラムがあれば確かめる",
-                        L"Ask before closing while programs are running"),
-          WS_TABSTOP | BS_AUTOCHECKBOX, kMargin, y + 2, checkW, 24, kIdConfirmClose);
-    y += 28;
-    y += 8;
-    // ウィンドウのタイトルの形: アプリが付けているとき / まだ無いとき
-    Child(L"STATIC", Tr(L"ウインドウのタイトル", L"Window title"), SS_LEFT, kMargin, y, checkW, 20, -1);
-    y += 22;
-    Child(L"STATIC", Tr(L"( {title}: アプリが設定した文字列, {size}: 桁数×行数, {app}: AHRT, {hdr}: HDR 状態 )",
-                        L"( {title}: text set by the app, {size}: cols×rows, {app}: AHRT, {hdr}: HDR state )"),
-          SS_LEFT, kMargin, y, checkW, 20, -1);
-    y += 24;
-    {
-        const int setW = 104, unsetW = 150, gap = 16;
-        const int editW = (checkW - setW - unsetW - gap) / 2;
-        int x = kMargin;
-        Child(L"STATIC", Tr(L"設定されたとき", L"When set"), SS_LEFT, x, y + 5, setW, 20, -1);
-        Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, x + setW, y + 2, editW, 24, kIdTitleFormat);
-        x += setW + editW + gap;
-        Child(L"STATIC", Tr(L"設定されていないとき", L"When not set"), SS_LEFT, x, y + 5, unsetW, 20, -1);
-        Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, x + unsetW, y + 2, editW, 24, kIdTitleFormatEmpty);
-        y += kRowHeight + 4;
-    }
+    y += 44;
+    endGroup(Tr(L"動作", L"Behavior"));
+
+    beginGroup();
     // 起動したときの大きさ: [桁] 桁 × [行] 行 [いまの大きさ]
     {
-        Child(L"STATIC", Tr(L"起動したときの大きさ", L"Size at startup"), SS_LEFT, kMargin, y + 6, kLabelWidth, 20, -1);
-        int x = kMargin + kLabelWidth + 6;
+        addLabel(Tr(L"起動したときの大きさ", L"Size at startup"));
+        int x = fieldX;
         auto addNumber = [&](int editId, int spinId, int min, int max, const wchar_t* unit, int unitW) {
             HWND edit = Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_RIGHT, x, y + 3, 56, 24, editId);
             HWND spin = Child(UPDOWN_CLASSW, L"", UDS_ALIGNRIGHT | UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_NOTHOUSANDS,
@@ -405,10 +424,22 @@ int CreateControls() {
         };
         addNumber(kIdColumns, kIdColumnsSpin, AppSettings::kColumnsMin, AppSettings::kColumnsMax, Tr(L"桁 ×", L"cols ×"), 44);
         addNumber(kIdRows, kIdRowsSpin, AppSettings::kRowsMin, AppSettings::kRowsMax, Tr(L"行", L"rows"), 32);
-        Child(L"BUTTON", Tr(L"いまの大きさ", L"Current size"), WS_TABSTOP | BS_PUSHBUTTON, kClientWidth - kMargin - 100, y + 2, 100, 26,
+        Child(L"BUTTON", Tr(L"いまの大きさ", L"Current size"), WS_TABSTOP | BS_PUSHBUTTON, fieldX + fieldW - 100, y + 2, 100, 26,
               kIdCurrentSize);
         y += kRowHeight;
     }
+    // タイトルの形: アプリが付けているとき / まだ無いとき
+    addLabel(Tr(L"タイトル", L"Title"));
+    Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, fieldX, y + 3, fieldW, 24, kIdTitleFormat);
+    y += kRowHeight;
+    addLabel(Tr(L"アプリが付けていないとき", L"When the app sets none"));
+    Child(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, fieldX, y + 3, fieldW, 24, kIdTitleFormatEmpty);
+    y += kRowHeight;
+    Child(L"STATIC", Tr(L"{title}: アプリが付けたタイトル  {size}: 桁数×行数  {app}: AHRT  {hdr}: HDR の状態",
+                        L"{title}: title set by the app  {size}: cols×rows  {app}: AHRT  {hdr}: HDR state"),
+          SS_LEFT, kMargin, y + 2, checkW, 20, -1);
+    y += 22;
+    endGroup(Tr(L"ウインドウ", L"Window"));
     const int pane1End = y;
     // 2 枚目「光とアニメーション」: 明るさと効果(光の計算も)、アニメーションの速さとゆっくりにするキー。それぞれ枠で囲む
     y = paneTop - 8;
