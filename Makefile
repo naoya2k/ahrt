@@ -2,7 +2,7 @@
 #
 #   make          bin/ahrt.exe をビルドする(Direct2D / DirectWrite を使う)
 #   make run      ビルドして起動する
-#   make test     画面の論理テスト(bin/screen_test.exe)をビルドして実行し、中核が windows.h を読んでいないか確かめる
+#   make test     コアロジックのテスト(bin/screen_test.exe)をビルドして実行し、コアロジックが windows.h を読んでいないか確かめる
 #   make replay   記録の再生ツール(bin/replay.exe)をビルドする
 #   make hdrprobe 画面の明るさを nit で測るツール(bin/hdrprobe.exe。HDR の確かめ用)をビルドする
 #   make jxr2uhdr HDR の .jxr を Ultra HDR JPEG に直すツール(bin/jxr2uhdr.exe。配布にも入れる)をビルドする
@@ -13,7 +13,7 @@
 # macOS では、make で bin/AHRT.app を作る。make install PREFIX=<dir> で <dir>/AHRT.app と <dir>/bin/ahrt
 # (アプリを起動するスクリプト)を置く(Homebrew の formula が使う。Windows には install は無い)
 #
-# ソースは src/(OS に依らない中核)と src/win32/(Windows の層)、テストは tests/、作ったものはすべて bin/ に置く。
+# ソースは src/(OS に依らないコアロジック)と src/win32/(Windows の層)、テストは tests/、作ったものはすべて bin/ に置く。
 # .cpp は1つずつ .o にしてからリンクする(bin/obj/)。変わったファイルと、それが読むヘッダが変わったファイルだけを
 # コンパイルし直す(どのヘッダを読むかは、コンパイルのときに -MMD で .d に書き出したものを使う)。
 # make -j8 のようにすると並べてコンパイルする。
@@ -50,7 +50,7 @@ endif
 
 all: $(APP)
 
-# 中核(OS に依らない。src/)と、Windows の層(src/win32/)
+# コアロジック(OS に依らない。src/)と、Windows の層(src/win32/)
 CORE_SRC := $(addprefix $(SRC)/,app.cpp animation.cpp recorder.cpp cast.cpp)
 WIN_SRC  := $(addprefix $(WIN)/,main.cpp renderer.cpp settings_dialog.cpp settings_store.cpp capture.cpp)
 APP_SRC  := $(CORE_SRC) $(WIN_SRC)
@@ -108,19 +108,19 @@ $(RES): $(WIN)/ahrt.rc $(WIN)/ahrt.manifest $(WIN)/ahrt.ico $(SRC)/version.h | $
 run: $(APP)
 	./$(APP)
 
-# テストは中核だけでビルドする(Windows の層は入れない)
+# テストはコアロジックだけでビルドする(Windows の層は入れない)
 $(TEST): $(TEST_OBJ) | $(BIN)
 	$(CXX) $(LDFLAGS) $(TEST_OBJ) -o $@
 
 test: $(TEST) check-core
 	./$(TEST)
 
-# 中核が windows.h を読んでいないことを確かめる(読んでいたら失敗する)
+# コアロジックが windows.h を読んでいないことを確かめる(読んでいたら失敗する)
 check-core:
 	@for f in $(CORE_SRC) tests/screen_test.cpp; do \
 	    if $(CXX) $(CXXFLAGS) -E $$f | grep -qE '^# [0-9]+ ".*[/\\]windows\.h"'; then \
-	        echo "$$f: 中核が windows.h を読んでいる"; exit 1; fi; \
-	done; echo "check-core: 中核は windows.h を読んでいない"
+	        echo "$$f: コアロジックが windows.h を読んでいる"; exit 1; fi; \
+	done; echo "check-core: コアロジックは windows.h を読んでいない"
 
 $(REPLAY): $(REPLAY_OBJ) | $(BIN)
 	$(CXX) $(LDFLAGS) $(REPLAY_OBJ) -o $@

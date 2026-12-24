@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// display.h — 描画の層が中核(App)に見せる顔。
-// 中核は「何を描くか」(端末の真実・表示の状態・選択・変換中の文字列)を渡すだけで、
+// display.h — 描画の層がコアロジック(App)に見せる顔。
+// コアロジックは「何を描くか」(端末の真実・表示の状態・選択・変換中の文字列)を渡すだけで、
 // どう描くか(Windows では Direct2D / DirectWrite / Direct3D 11。win32/renderer.*)は知らない
 #pragma once
 #include "tuning.h"

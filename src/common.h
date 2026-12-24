@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // common.h — 全ファイル共通の定数と型。
-// 中核(端末・表示の状態・アニメーション)は OS に依らないので、ここでは windows.h を読まない。
+// コアロジック(端末・表示の状態・アニメーション)は OS に依らないので、ここでは windows.h を読まない。
 // Windows の API を使うファイル(win32/)は、win32/win32.h を読む
 #pragma once
 #include <algorithm>

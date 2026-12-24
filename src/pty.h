@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// pty.h — シェルとつなぐ疑似端末の、中核(App)から見た顔。
+// pty.h — シェルとつなぐ疑似端末の、コアロジック(App)から見た顔。
 // 起動と、シェルの出力の受け取りは OS の層が行う(Windows では ConPTY。win32/conpty.h)。
 // 出力は App::OnOutput へ渡す
 #pragma once

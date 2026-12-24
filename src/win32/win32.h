@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // win32.h — Windows の層(src/win32/)の共通の読み込み。
-// 中核(src/)は OS に依らず、windows.h を読まない。Windows の API を使うのは、この層のファイルだけ
+// コアロジック(src/)は OS に依らず、windows.h を読まない。Windows の API を使うのは、この層のファイルだけ
 #pragma once
 #define _WIN32_WINNT 0x0A00   // windows.h の前に決める(ConPTY などの Windows 10 の API)
 #include <windows.h>

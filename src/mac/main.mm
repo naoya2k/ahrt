@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // main.mm — macOS の層の入り口: 窓・フレームの進め方・キーとマウス・IME・クリップボード・メニュー。
-// アプリの中身(入力をどうシェルへ送るか、フレームの進め方など)は中核の App(../app.h)が決める。
+// アプリの中身(入力をどうシェルへ送るか、フレームの進め方など)はコアロジックの App(../app.h)が決める。
 // ここは AppKit の出来事を App の呼び出しに読み替え、描画(MetalRenderer)とシェル(UnixPty)をつなぐ
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
@@ -886,7 +886,7 @@ static void BuildMenu() {
     NSMenu* term = submenu(Tr(@"端末", @"Terminal"));
     [term addItemWithTitle:Tr(@"端末のリセット", @"Reset Terminal") action:@selector(resetTerminal:) keyEquivalent:@""];
     [term addItemWithTitle:Tr(@"記録を始める", @"Start Recording") action:@selector(toggleRecording:) keyEquivalent:@""];
-    [term addItemWithTitle:Tr(@"窓の絵を保存", @"Save Window Image") action:@selector(captureWindow:) keyEquivalent:@"S"];
+    [term addItemWithTitle:Tr(@"ウインドウの画像を保存", @"Save Window Image") action:@selector(captureWindow:) keyEquivalent:@"S"];
     NSMenu* window = submenu(Tr(@"ウインドウ", @"Window"));
     [window addItemWithTitle:Tr(@"しまう", @"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [window addItemWithTitle:Tr(@"閉じる", @"Close") action:@selector(performClose:) keyEquivalent:@"w"];

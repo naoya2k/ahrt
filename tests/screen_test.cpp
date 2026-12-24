@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// screen_test.cpp — 画面の論理(全角・UTF-8)をウィンドウ無しで検証する
+// screen_test.cpp — コアロジック(画面の内容、全角・UTF-8 など)をウィンドウ無しで検証する
 //   ビルドと実行:  make test(プロジェクトの直下で)
 #include "../src/screen.h"
 #include "../src/vt_parser.h"

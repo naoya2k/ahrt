@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // unix_pty.h — forkpty でシェルを起動し、入出力をつなぐ(macOS の Pty)。
-//   * 出力は別のスレッドで読み、メインスレッドで onOutput を呼ぶ(中核は複数のスレッドから呼ばれることを考えていない)。
-//     UTF-8 の途中で切れたまま渡してよい(中核がつなぐ)
+//   * 出力は別のスレッドで読み、メインスレッドで onOutput を呼ぶ(コアロジックは複数のスレッドから呼ばれることを考えていない)。
+//     UTF-8 の途中で切れたまま渡してよい(コアロジックがつなぐ)
 //   * 子には TERM=xterm-256color、TERM_PROGRAM=ahrt、TERM_PROGRAM_VERSION を渡す。LANG が無ければ UTF-8 のものを入れる
 //   * シェルの名前だけなら、ログインシェルとして起動する(Finder から起動すると PATH がほとんど入っていないため)
 //   * シェルが終わったら onExit を呼ぶ(窓を閉じる)

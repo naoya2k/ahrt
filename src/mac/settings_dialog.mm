@@ -295,7 +295,7 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
                           tag:kClipboardWrite] to:term];
     [self addNote:Tr(@"OSC 52。emacs・vim・tmux のコピー。読み出しは許さない",
                      @"OSC 52: copy from emacs, vim, tmux. Reading is never allowed") to:term];
-    [self addSection:Tr(@"シェルとウィンドウ", @"Shell and window") to:term];
+    [self addSection:Tr(@"シェルとウインドウ", @"Shell and window") to:term];
     _shell = [NSComboBox new];
     _shell.delegate = self;
     _shell.completes = NO;

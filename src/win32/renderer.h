@@ -109,7 +109,7 @@ public:
     // 続いている間は、端末の内容が変わらなくても描き続ける
     bool CompositionAnimating() const override { return compAnimating_; }
 
-    // Display の残り(中核から値を受け取る)
+    // Display の残り(コアロジックから値を受け取る)
     void SetTimeScale(float scale) override { exposureTimeScale = scale; }
     void SetComposition(const CompositionView& c) override { composition = c; }
     void SetImeOn(bool on) override { imeOn = on; }

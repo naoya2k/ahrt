@@ -372,7 +372,7 @@ int CreateControls() {
     y += 28;
     y += 8;
     // ウィンドウのタイトルの形: アプリが付けているとき / まだ無いとき
-    Child(L"STATIC", Tr(L"ウィンドウのタイトル", L"Window title"), SS_LEFT, kMargin, y, checkW, 20, -1);
+    Child(L"STATIC", Tr(L"ウインドウのタイトル", L"Window title"), SS_LEFT, kMargin, y, checkW, 20, -1);
     y += 22;
     Child(L"STATIC", Tr(L"( {title}: アプリが設定した文字列, {size}: 桁数×行数, {app}: AHRT, {hdr}: HDR 状態 )",
                         L"( {title}: text set by the app, {size}: cols×rows, {app}: AHRT, {hdr}: HDR state )"),

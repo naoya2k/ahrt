@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // main.cpp — Windows の層の入り口: 窓・メッセージループ・キーとマウス・IME・クリップボード・システムメニュー。
-// アプリの中身(入力をどうシェルへ送るか、フレームの進め方など)は中核の App(../app.h)が決める。
+// アプリの中身(入力をどうシェルへ送るか、フレームの進め方など)はコアロジックの App(../app.h)が決める。
 // ここは Windows の出来事を App の呼び出しに読み替え、描画(Renderer)とシェル(PseudoConsole)をつなぐ
 #include "win32.h"
 #include <imm.h>
@@ -70,7 +70,7 @@ char32_t ReceiveChar(wchar_t unit) {
     return unit;
 }
 
-// Windows の仮想キーを、中核のキーの名前にする(特殊キーでなければ Key::None)
+// Windows の仮想キーを、コアロジックのキーの名前にする(特殊キーでなければ Key::None)
 Key KeyFromVirtualKey(WPARAM vk) {
     switch(vk) {
     case VK_UP: return Key::Up;

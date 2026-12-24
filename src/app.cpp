@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// app.cpp — アプリの中核(app.h)。OS に依らない入力・出力・フレームの進め方
+// app.cpp — アプリのコアロジック(app.h)。OS に依らない入力・出力・フレームの進め方
 #include "app.h"
 #include "keywords.h"
 #include <algorithm>
