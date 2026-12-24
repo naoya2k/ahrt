@@ -118,9 +118,19 @@ Windows の HDR をオンにしたディスプレイ(Win+Alt+B で切り替え)�
 - PowerShell も動きます。ConPTY はどのシェルの出力も同じ形のシーケンスに直して送ってくるので、bash と同じ解釈で描けます(Windows PowerShell 5.1 で、色付けされた入力行、色の出力、折り返し、日本語、行の編集を確かめた)。ConPTY が送ってくる `CSI ? 9001 h`(キー入力を Win32 の形で送ってほしいという要求)と `CSI ? 1004 h`(フォーカスの通知)は無視し、キーはふつうの VT の形で送ります。
 - Cygwin bashなど、他のプロセスから起動しても動作します。
 
-### macOS でのビルド
+### macOS
 
-macOS 版は、ソースからビルドします(まだ配布はしていません)。macOS 14 以降、Metal が動く Mac、Xcode Command Line Tools(`xcode-select --install`。`clang++` と `make`)が必要です。同じ Makefile が macOS を見分けます。
+macOS 版は、ソースからビルドして使います(ビルド済みのアプリは配っていません)。macOS 14 以降と、Metal が動く Mac が必要です。いちばん手軽なのは Homebrew です。その Mac でビルドするので、署名や公証は要りません。
+
+```bash
+brew tap naoya2k/ahrt
+brew trust naoya2k/ahrt     # Homebrew は、信頼すると言った tap しか読み込まない
+brew install ahrt
+```
+
+入れたら、端末で `ahrt` と打つか、Homebrew の案内のとおり /Applications にリンクを置いて起動します(`ln -sf "$(brew --prefix)/opt/ahrt/AHRT.app" /Applications/AHRT.app`)。新しい版にするには `brew upgrade ahrt` です。
+
+自分でビルドするには、Xcode Command Line Tools(`xcode-select --install`。`clang++` と `make`)が必要です。同じ Makefile が macOS を見分けます。
 
 ```bash
 make                    # bin/AHRT.app をビルドする
@@ -129,7 +139,7 @@ open bin/AHRT.app       # 起動する
 make install PREFIX="$HOME/Applications/ahrt"   # AHRT.app と、起動用の ahrt(bin/ に)を置く
 ```
 
-`tools/homebrew/ahrt.rb` は、同じようにソースからビルドして入れる Homebrew の formula です(その Mac でビルドするので、署名や公証は要りません)。tap に置いて使うもので、tap はまだありません。
+Homebrew の formula は、tap のリポジトリ [naoya2k/homebrew-ahrt](https://github.com/naoya2k/homebrew-ahrt) にあります。`tools/homebrew/ahrt.rb` はその写しです。
 
 - 起動するのは、アカウントに設定したシェル(`/bin/zsh` など)を、ログインシェルとして起動したものです(Finder から起動しても `PATH` が入るように)。別のシェルにするには、設定画面で選ぶか、引数で指定します(`bin/AHRT.app/Contents/MacOS/ahrt /opt/homebrew/bin/fish`)。
 - 起動時の引数は Windows と同じです(`--defaults`、`--settings`、`--record`、`--play`、`--export`、`--fps`、`--ss`、`--t`、`--capture-dir`)。`bin/AHRT.app/Contents/MacOS/ahrt` に付けて起動します。`--export` は窓を出さずに描き、`make-mp4.cmd` の代わりに `make-mp4.sh` を書きます。
@@ -490,7 +500,7 @@ bin/           ビルドで作られるもの(make が作る。git には入れ�
 |---|---|
 | `jxr2uhdr.cpp` | HDR の .jxr を Ultra HDR JPEG に直す・切り抜く(`make jxr2uhdr` でビルド。配布の zip に入る) |
 | `hdr-demo.sh` | ふつうの文字・白い太字・色のついた太字を並べて出す(HDR の見え方の確かめ・スクリーンショット用) |
-| `homebrew/ahrt.rb` | macOS 版をソースからビルドして入れる Homebrew の formula(tap のリポジトリへ写して使う) |
+| `homebrew/ahrt.rb` | macOS 版をソースからビルドして入れる Homebrew の formula(tap のリポジトリ naoya2k/homebrew-ahrt の写し) |
 
 **`doc/`**
 

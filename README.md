@@ -271,10 +271,22 @@ On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR
 
 The executable is statically linked, so it needs no MinGW DLLs.
 
-### Building on macOS
+### macOS
 
-The macOS version is built from source (there is no release binary yet). It needs macOS 14 or later, a Mac with Metal,
-and the Xcode Command Line Tools (`xcode-select --install`, for `clang++` and `make`). The same Makefile detects macOS.
+The macOS version is built from source (there is no release binary). It needs macOS 14 or later and a Mac with Metal.
+The easiest way is Homebrew, which builds it on your Mac (so no code signing is needed):
+
+```bash
+brew tap naoya2k/ahrt
+brew trust naoya2k/ahrt     # Homebrew only loads third-party taps you trust
+brew install ahrt
+```
+
+Then start it with `ahrt` in a terminal, or link it into /Applications as Homebrew suggests
+(`ln -sf "$(brew --prefix)/opt/ahrt/AHRT.app" /Applications/AHRT.app`). `brew upgrade ahrt` updates it.
+
+To build it yourself you need the Xcode Command Line Tools (`xcode-select --install`, for `clang++` and `make`).
+The same Makefile detects macOS.
 
 ```bash
 make                    # build bin/AHRT.app
@@ -283,8 +295,8 @@ open bin/AHRT.app       # start it
 make install PREFIX="$HOME/Applications/ahrt"   # put AHRT.app and an `ahrt` launcher (in bin/) there
 ```
 
-`tools/homebrew/ahrt.rb` is a Homebrew formula that builds it from source the same way (no code signing needed,
-since it is built on your Mac). It is meant for a tap; there is no tap yet.
+The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/naoya2k/homebrew-ahrt) tap;
+`tools/homebrew/ahrt.rb` is a copy of it.
 
 - It starts your login shell (the one set for your account, such as `/bin/zsh`) as a login shell, so `PATH` is set up
   even when started from the Finder. To use another one, pick it in the settings or pass it on the command line:

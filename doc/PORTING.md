@@ -46,6 +46,16 @@ OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ─
 - **合字(リガチャ):** `Display::ShapeRun` は、文字の並びを CoreText の `CTLine` で並べ(calt・liga は既定でかかる)、文字ごとの字形がその文字だけのときと違えばその番号を返します。半角フォントで並べた所だけを使い、前の文字の字形にまとめられた文字は「何も描かない」(`kHiddenForm`)にします。合字の形は字形の番号から `CTFontDrawGlyphs` で絵にし、効果の拡大は `GlyphDraw::pivot`(合字の全体の真ん中)を支点にします。Windows の DirectWrite と同じ考え方です。
 - **設定画面:** タブは 3 枚(端末、光とアニメーション、効果)です。Windows はまだ 2 枚です。
 
+## 版を上げるとき(Homebrew)
+
+macOS 版は、tap のリポジトリ `naoya2k/homebrew-ahrt` の `Formula/ahrt.rb` で配ります(0.12.0 から)。formula は `make install PREFIX=…` でアプリと起動用のスクリプトを置きます(`make install` は macOS のときだけある)。版を上げたら:
+
+1. `src/version.h` と README の `TERM_PROGRAM_VERSION` の例を直してコミットし、`v<版>` のタグを打って push する。
+2. `curl -L https://github.com/naoya2k/ahrt/archive/refs/tags/v<版>.tar.gz | shasum -a 256` でハッシュを取る。
+3. tap の `Formula/ahrt.rb` の `url` のタグと `sha256` を書き換えて push する。`tools/homebrew/ahrt.rb` にも同じものを写す。
+
+formula の `sha256` は、そのタグの tar.gz のものなので、タグを打った後のコミットで書きます(タグの中の formula には書けない)。
+
 ## まだ残っていること
 
 - **フレームのグラフ**(Windows の Ctrl+Shift+F11)。
@@ -53,7 +63,6 @@ OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ─
 - **同期出力の後の 20ms の待ち(`App::kSyncTail`)。** ConPTY の描画の周期に合わせたもので、macOS では要らないはずです。測って決めます。
 - **足りない命令の洗い出し。** vttest などで確かめます。
 - **HDR の Ultra HDR JPEG と、書き出し(`--export`)の HDR。** `--export` は窓を出さずに描くので、いまは SDR だけです。
-- **Homebrew の tap。** formula は `tools/homebrew/ahrt.rb` にあり、`make install PREFIX=…` でアプリと起動用のスクリプトを置きます(`make install` は macOS のときだけある)。使えるようにするには、Mac 版を含む版のタグ(`v0.11.0` には入っていない)を打ち、formula の `url` と `sha256` を書いて、tap のリポジトリ `naoya2k/homebrew-ahrt` の `Formula/ahrt.rb` に置きます。それまでは `brew install --HEAD` で `main` からビルドできます。
 
 ## 確かめ方
 
