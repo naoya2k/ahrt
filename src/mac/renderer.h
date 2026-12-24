@@ -59,6 +59,9 @@ public:
     void SetLook(const DisplayLook& look) override;
     void InkCenter(char32_t ch, int cells, float& cx, float& cy) override;
     int Palette(char32_t ch, Color* colors, int max) override;
+    // 合字: 半角の文字の並びを CoreText で並べ(フォントの calt・liga がかかる)、文字ごとの形
+    // (字形の番号。その文字だけのときと同じなら 0。前の文字とまとめて 1 つの字形になったら kHiddenForm)を返す
+    void ShapeRun(const char32_t* text, int n, int style, uint16_t* forms) override;
     DisplayStats Stats() const override;
     void NoteTickMs(double ms) override { tickMs_ = ms; }
     void SetVirtualTime(double seconds) override { virtualTime_ = true; virtualSeconds_ = seconds; }
@@ -143,6 +146,16 @@ private:
     };
     static FontKind KindOf(char32_t ch, int cells);
     const GlyphShape& Shape(char32_t ch, int cells, int style = 0);
+    // 合字の形(半角フォントの字形の番号)。送り幅をセルの真ん中に置く
+    static constexpr uint16_t kHiddenForm = 0xFFFF;   // 何も描かない(前の文字の字形にまとめられた)
+    const GlyphShape& FormShape(uint16_t glyph, int style);
+    // 描く文字の形(合字の形なら、その字形)と書体
+    const GlyphShape& ShapeOf(const GlyphDraw& d, int style);
+    int StyleOfBits(int bits) const;   // VisualTerminal::shapeRun の style(1 = 太字、2 = 斜体)から
+    // 形の絵を作ってアトラスに置く。left〜bottom: インクの範囲(セルの左上から px)。penX: ベースラインの左端の x。
+    // draw(ctx, pen): CoreGraphics の座標の pen(ベースラインの左端)に描く。アトラスが埋まったら false
+    bool Raster(GlyphShape& shape, bool emoji, float left, float top, float right, float bottom, float pad, float penX,
+                const std::function<void(CGContextRef ctx, CGPoint pen)>& draw);
     bool CreateFonts();
     void ReleaseFonts();
     // アトラス(棚に左から詰める)
@@ -165,6 +178,10 @@ private:
     void BuildScene(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection);
     void DrawGlyph(Layer& layer, const GlyphShape& shape, float x, float y, float scale, Rgb3 color, float alpha,
                    Blend blend, Clip clip = kNoClip);
+    // 端末の文字を描く: セルに収める縮小(shape.fit)はインクの中心を支点に、効果の拡大(d.look.scale)は
+    // d.pivot なら合字の全体の真ん中を支点にする(セルごとの支点だと、つながった形がばらける)
+    void DrawTerminalGlyph(Layer& layer, const GlyphShape& shape, const GlyphDraw& d, Rgb3 color, float alpha,
+                           Blend blend, Clip clip);
     void DrawUnderlines(const TerminalScreen& screen);
     void StepMinimapFade(bool want);
     void DrawMinimap(const TerminalScreen& screen, bool active);

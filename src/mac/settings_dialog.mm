@@ -57,7 +57,7 @@ int Snap(const TrackRow& r, int v) {
 // チェックボックス(タグで、どの設定かを表す)
 enum Check : NSInteger {
     kAnyKeySlow = 1, kEnterSlow, kHScroll, kTypedRainbow, kSparks, kFlare, kAppear, kLinearLight, kModifyOtherKeys,
-    kClipboardWrite, kYenAsBackslash,
+    kClipboardWrite, kYenAsBackslash, kLigatures,
 };
 bool AppSettings::*CheckField(NSInteger tag) {
     switch(tag) {
@@ -71,6 +71,7 @@ bool AppSettings::*CheckField(NSInteger tag) {
     case kLinearLight: return &AppSettings::linearLight;
     case kModifyOtherKeys: return &AppSettings::modifyOtherKeys;
     case kYenAsBackslash: return &AppSettings::yenAsBackslash;
+    case kLigatures: return &AppSettings::ligatures;
     default: return &AppSettings::clipboardWrite;
     }
 }
@@ -258,6 +259,10 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
                           Tr(@"明るい色(基本の8色だけ)", @"Bright (basic 8 colors only)")]
                  action:@selector(boldChanged:)];
     [term addRowWithViews:@[[self label:Tr(@"太字の表し方", @"Bold text")], _bold, none]];
+    [self addWide:[self check:Tr(@"合字(リガチャ)を使う", @"Use ligatures") tag:kLigatures] to:term];
+    [self addNote:Tr(@"Fira Code などの -> や != を、つながった形で描く。合字の無いフォントでは何も変わらない",
+                     @"Draw -> and != as joined shapes in fonts like Fira Code. No change for fonts without ligatures")
+               to:term];
     [self addSection:Tr(@"キーとクリップボード", @"Keys and clipboard") to:term];
     _optionMeta = [self popup:@[Tr(@"左右とも Meta", @"Both are Meta"), Tr(@"左だけ Meta", @"Left is Meta"),
                                 Tr(@"右だけ Meta", @"Right is Meta"), Tr(@"Meta にしない(記号を打つ)", @"Neither (type symbols)")]

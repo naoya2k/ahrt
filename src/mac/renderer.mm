@@ -745,23 +745,40 @@ const MetalRenderer::GlyphShape& MetalRenderer::Shape(char32_t ch, int cells, in
         if(inkW > boxW + 1.0f && style == 0) shape.fit = boxW / inkW;
     }
 
-    // 絵にする範囲: インクの範囲に余白をつけて、画素にそろえる
     const float pad = 2.0f + (synthBold ? 2.0f : 0.0f);
+    std::vector<uint8_t> emojiPixels;
+    Raster(shape, kind == Emoji, left, top, right, bottom, pad, penX, [&](CGContextRef ctx, CGPoint pen) {
+        CGContextSetTextPosition(ctx, pen.x, pen.y);
+        CTLineDraw(line, ctx);
+        if(kind == Emoji) {   // 主な色(花火の色)を読むため、絵の写しを取っておく
+            const uint8_t* data = (const uint8_t*)CGBitmapContextGetData(ctx);
+            emojiPixels.assign(data, data + CGBitmapContextGetBytesPerRow(ctx) * CGBitmapContextGetHeight(ctx));
+        }
+    });
+    CFRelease(line);
+    if(kind == Emoji && !emojiPixels.empty())
+        shape.colorCount = DominantColors(emojiPixels.data(), (size_t)shape.aw * 4, shape.aw, shape.ah, shape.colors,
+                                          shape.shares, 4);
+    return shapes_.emplace(key, shape).first->second;
+}
+
+bool MetalRenderer::Raster(GlyphShape& shape, bool emoji, float left, float top, float right, float bottom, float pad,
+                           float penX, const std::function<void(CGContextRef ctx, CGPoint pen)>& draw) {
+    // 絵にする範囲: インクの範囲に余白をつけて、画素にそろえる
     const float rx0 = std::floor(left - pad), ry0 = std::floor(top - pad);
     const float rx1 = std::ceil(right + pad), ry1 = std::ceil(bottom + pad);
-    const float k = kind == Emoji ? kEmojiSupersample : 1.0f;
+    const float k = emoji ? kEmojiSupersample : 1.0f;
     const int w = std::max(1, (int)std::ceil((rx1 - rx0) * k)), h = std::max(1, (int)std::ceil((ry1 - ry0) * k));
-    Atlas& atlas = kind == Emoji ? emojiAtlas_ : glyphAtlas_;
+    Atlas& atlas = emoji ? emojiAtlas_ : glyphAtlas_;
     int ax = 0, ay = 0;
     if(!atlas.Alloc(w, h, ax, ay)) {
         atlasFull_ = true;
-        CFRelease(line);
-        return shapes_.emplace(key, shape).first->second;
+        return false;
     }
-    const int bpp = kind == Emoji ? 4 : 1;
+    const int bpp = emoji ? 4 : 1;
     std::vector<uint8_t> pixels((size_t)w * h * bpp, 0);
     CGContextRef ctx;
-    if(kind == Emoji) {
+    if(emoji) {
         CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         ctx = CGBitmapContextCreate(pixels.data(), w, h, 8, w * 4, srgb, kCGImageAlphaPremultipliedLast);
         CGColorSpaceRelease(srgb);
@@ -776,16 +793,14 @@ const MetalRenderer::GlyphShape& MetalRenderer::Shape(char32_t ch, int cells, in
         CGContextSetGrayStrokeColor(ctx, 1, 1);
         CGContextScaleCTM(ctx, k, k);
         // CoreGraphics は y が上向き。ベースラインは、絵の下端から (ry1 - baseline_) の所
-        CGContextSetTextPosition(ctx, penX - rx0, (ry1 - ry0) - (baseline_ - ry0));
-        CTLineDraw(line, ctx);
+        draw(ctx, CGPointMake(penX - rx0, (ry1 - ry0) - (baseline_ - ry0)));
         CGContextFlush(ctx);
         CGContextRelease(ctx);
     }
-    CFRelease(line);
     [atlas.texture replaceRegion:MTLRegionMake2D(ax, ay, w, h) mipmapLevel:0 withBytes:pixels.data()
                      bytesPerRow:(NSUInteger)w * bpp];
     shape.empty = false;
-    shape.emoji = kind == Emoji;
+    shape.emoji = emoji;
     shape.ax = ax;
     shape.ay = ay;
     shape.aw = w;
@@ -793,9 +808,143 @@ const MetalRenderer::GlyphShape& MetalRenderer::Shape(char32_t ch, int cells, in
     shape.ox = rx0;
     shape.oy = ry0;
     shape.scale = 1.0f / k;
-    if(kind == Emoji) shape.colorCount = DominantColors(pixels.data(), (size_t)w * 4, w, h, shape.colors, shape.shares, 4);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 合字(リガチャ)
+//
+// 文字の並びを CoreText で 1 行に並べ、描く代わりに、並べた結果の字形を受け取る(Windows の DirectWrite と同じ考え方)。
+// フォントの前後の文字による形の置き換え(calt・liga)は、CoreText が既定でかける。
+// 文字ごとに、その文字だけのときの字形と違えば、その字形の番号を形として返す。
+// 半角フォントで並べた所だけを使う(フォントに無い文字を別のフォントで代わりに描いた所は、合字にしない)
+// ---------------------------------------------------------------------------
+int MetalRenderer::StyleOfBits(int bits) const {
+    return ((bits & 1) && boldStyle_ == BoldStyle::Heavy ? kStyleHeavy : 0) | ((bits & 2) ? kStyleItalic : 0);
+}
+
+static bool SameFont(CTFontRef a, CTFontRef b) {
+    if(!a || !b) return false;
+    if(CFEqual(a, b)) return true;
+    NSString* na = (__bridge_transfer NSString*)CTFontCopyPostScriptName(a);
+    NSString* nb = (__bridge_transfer NSString*)CTFontCopyPostScriptName(b);
+    return [na isEqualToString:nb] && std::fabs(CTFontGetSize(a) - CTFontGetSize(b)) < 0.01;
+}
+
+void MetalRenderer::ShapeRun(const char32_t* text, int n, int bits, uint16_t* forms) {
+    for(int i = 0; i < n; ++i) forms[i] = 0;
+    const int style = StyleOfBits(bits);
+    CTFontRef font = fonts_[style][Narrow];
+    if(n <= 0 || !font) return;
+    // UTF-16 にして、UTF-16 の位置 → 文字の番号を覚える
+    std::vector<unichar> units;
+    std::vector<int> charOf;
+    units.reserve(n);
+    for(int i = 0; i < n; ++i) {
+        wchar_t w[2];
+        char32_t c = text[i];
+        if(c >= 0x10000) {
+            c -= 0x10000;
+            w[0] = (wchar_t)(0xD800 + (c >> 10));
+            w[1] = (wchar_t)(0xDC00 + (c & 0x3FF));
+            units.push_back((unichar)w[0]);
+            units.push_back((unichar)w[1]);
+            charOf.push_back(i);
+            charOf.push_back(i);
+        } else {
+            units.push_back((unichar)c);
+            charOf.push_back(i);
+        }
+    }
+    NSString* string = [NSString stringWithCharacters:units.data() length:units.size()];
+    NSDictionary* attrs = @{(NSString*)kCTFontAttributeName: (__bridge id)font};
+    NSAttributedString* attributed = [[NSAttributedString alloc] initWithString:string attributes:attrs];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attributed);
+    // 文字ごとの字形の数と、最後の字形。半角フォントで並べた文字か
+    std::vector<int> glyphCount(n, 0);
+    std::vector<CGGlyph> glyphOf(n, 0);
+    std::vector<uint8_t> primary(n, 0);
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    for(CFIndex r = 0; r < CFArrayGetCount(runs); ++r) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, r);
+        CTFontRef runFont = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        const bool mine = SameFont(runFont, font);
+        CFRange range = CTRunGetStringRange(run);
+        for(CFIndex u = range.location; u < range.location + range.length; ++u) primary[charOf[u]] = mine;
+        const CFIndex count = CTRunGetGlyphCount(run);
+        std::vector<CGGlyph> glyphs(count);
+        std::vector<CFIndex> indices(count);
+        CTRunGetGlyphs(run, CFRangeMake(0, count), glyphs.data());
+        CTRunGetStringIndices(run, CFRangeMake(0, count), indices.data());
+        for(CFIndex g = 0; g < count; ++g) {
+            const int ch = charOf[indices[g]];
+            ++glyphCount[ch];
+            glyphOf[ch] = glyphs[g];
+        }
+    }
+    CFRelease(line);
+    for(int i = 0; i < n; ++i) {
+        if(!primary[i]) continue;
+        if(glyphCount[i] == 0) { forms[i] = kHiddenForm; continue; }   // 前の文字とまとめて 1 つの字形になった
+        if(glyphCount[i] != 1) continue;                                // 2 つ以上の字形になった: 置き換えない
+        const CGGlyph glyph = glyphOf[i];
+        if(glyph == kCGFontIndexInvalid) { forms[i] = kHiddenForm; continue; }
+        unichar u[2];
+        int length = 1;
+        char32_t c = text[i];
+        if(c >= 0x10000) {
+            c -= 0x10000;
+            u[0] = (unichar)(0xD800 + (c >> 10));
+            u[1] = (unichar)(0xDC00 + (c & 0x3FF));
+            length = 2;
+        } else {
+            u[0] = (unichar)c;
+        }
+        CGGlyph alone[2] = {};
+        CTFontGetGlyphsForCharacters(font, u, alone, length);
+        if(glyph != alone[0]) forms[i] = glyph;
+    }
+}
+
+// 合字の形(字形の番号)を描くための形。送り幅をセルの真ん中に置く(1 文字の形と同じく真ん中寄せ)
+const MetalRenderer::GlyphShape& MetalRenderer::FormShape(uint16_t glyph, int style) {
+    const uint64_t key = (1ull << 60) | glyph | ((uint64_t)style << 16);
+    auto it = shapes_.find(key);
+    if(it != shapes_.end()) return it->second;
+    GlyphShape shape;
+    shape.inkCX = cell_.width * 0.5f;
+    shape.inkCY = cell_.height * 0.5f;
+    CTFontRef font = fonts_[style][Narrow];
+    if(!font || glyph == kHiddenForm) return shapes_.emplace(key, shape).first->second;
+    CGGlyph g = glyph;
+    CGSize advanceSize{};
+    CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &g, &advanceSize, 1);
+    const float advance = (float)advanceSize.width;
+    const float box = cell_.width * std::max(1.0f, std::round(advance / cell_.width));
+    const float penX = (box - advance) * 0.5f;
+    CGRect ink = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &g, nullptr, 1);
+    if(CGRectIsEmpty(ink) || CGRectIsNull(ink)) return shapes_.emplace(key, shape).first->second;   // 空白の形
+    const float left = penX + (float)ink.origin.x, right = left + (float)ink.size.width;
+    const float top = baseline_ - (float)(ink.origin.y + ink.size.height), bottom = baseline_ - (float)ink.origin.y;
+    shape.inkCX = (left + right) * 0.5f;
+    shape.inkCY = (top + bottom) * 0.5f;
+    const bool synthBold = (style & kStyleHeavy) && synthBold_[Narrow];
+    Raster(shape, false, left, top, right, bottom, 2.0f + (synthBold ? 2.0f : 0.0f), penX,
+           [&](CGContextRef ctx, CGPoint pen) {
+               if(synthBold) {   // 太字の書体が無い: 線を太らせる(1 文字の形の kCTStrokeWidthAttributeName と同じくらい)
+                   CGContextSetTextDrawingMode(ctx, kCGTextFillStroke);
+                   CGContextSetLineWidth(ctx, CTFontGetSize(font) * 0.03);
+               }
+               CTFontDrawGlyphs(font, &g, &pen, 1, ctx);
+           });
     return shapes_.emplace(key, shape).first->second;
 }
+
+const MetalRenderer::GlyphShape& MetalRenderer::ShapeOf(const GlyphDraw& d, int style) {
+    if(d.form != 0 && d.cells == 1) return FormShape(d.form, style);
+    return Shape(d.ch, d.cells, style);
+}
+
 
 void MetalRenderer::InkCenter(char32_t ch, int cells, float& cx, float& cy) {
     const GlyphShape& shape = Shape(ch, cells);
@@ -886,6 +1035,29 @@ void MetalRenderer::DrawGlyph(Layer& layer, const GlyphShape& shape, float x, fl
     const float uv[4][2] = {{u0, v0}, {u1, v0}, {u0, v1}, {u1, v1}};
     PushQuad(layer, Transformed(x0, y0, x1, y1, x + shape.inkCX, y + shape.inkCY, scale, scale, 0), uv, color, alpha,
              shape.emoji ? kEmoji : kGlyph, blend, kNoImage, linearLight_ ? 1.0f : 0.0f, clip);
+}
+
+void MetalRenderer::DrawTerminalGlyph(Layer& layer, const GlyphShape& shape, const GlyphDraw& d, Rgb3 color,
+                                      float alpha, Blend blend, Clip clip) {
+    if(shape.empty || alpha <= 0.0f) return;
+    const Atlas& atlas = shape.emoji ? emojiAtlas_ : glyphAtlas_;
+    const float x0 = d.x + shape.ox, y0 = d.y + shape.oy;
+    const float x1 = x0 + shape.aw * shape.scale, y1 = y0 + shape.ah * shape.scale;
+    const float u0 = (float)shape.ax / atlas.width, v0 = (float)shape.ay / atlas.height;
+    const float u1 = (float)(shape.ax + shape.aw) / atlas.width, v1 = (float)(shape.ay + shape.ah) / atlas.height;
+    const float uv[4][2] = {{u0, v0}, {u1, v0}, {u0, v1}, {u1, v1}};
+    // 点 p → 縮小(インクの中心 I を支点に fit 倍)→ 拡大(支点 P に scale 倍)
+    const float ix = d.x + shape.inkCX, iy = d.y + shape.inkCY;
+    const float px = d.pivot ? d.x + d.pivotX : ix, py = d.pivot ? d.y + d.pivotY : iy;
+    const float fit = shape.fit, scale = d.look.scale;
+    Corners c;
+    const float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
+    for(int i = 0; i < 4; ++i) {
+        const float fx = ix + (xs[i] - ix) * fit, fy = iy + (ys[i] - iy) * fit;
+        c.x[i] = px + (fx - px) * scale;
+        c.y[i] = py + (fy - py) * scale;
+    }
+    PushQuad(layer, c, uv, color, alpha, shape.emoji ? kEmoji : kGlyph, blend, kNoImage, linearLight_ ? 1.0f : 0.0f, clip);
 }
 
 // ---------------------------------------------------------------------------
@@ -1141,9 +1313,8 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
     for(GlyphDraw d : list_) {
         if(d.look.alpha <= 0.0f) continue;
         const bool emoji = d.cells == 2 && IsColorEmoji(d.ch);
-        const int style = emoji ? 0 : ((d.bold && boldStyle_ == BoldStyle::Heavy ? kStyleHeavy : 0) |
-                                       (d.italic ? kStyleItalic : 0));
-        const GlyphShape& shape = Shape(d.ch, d.cells, style);
+        const int style = emoji ? 0 : StyleOfBits((d.bold ? 1 : 0) | (d.italic ? 2 : 0));
+        const GlyphShape& shape = ShapeOf(d, style);
         if(shape.empty) continue;
         bool overlapped = false;
         if(compShift_ > 0.0f) {
@@ -1162,7 +1333,6 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         Rgb3 ink = Col(color, d.look.intensity);
         if(overlapped) ink = {ink.r * kOverlapTint.r, ink.g * kOverlapTint.g, ink.b * kOverlapTint.b};
         const float alpha = std::clamp(d.look.alpha, 0.0f, 1.0f);
-        const float scale = d.look.scale * shape.fit;
         Clip clip = kNoClip;
         if(d.clipped) clip = Clip{d.clipTop, d.clipBottom};
         // 太字(光): 背景との明るさの差を強める。負の分は闇の絵へ、足した光は光の絵へ回す
@@ -1181,15 +1351,15 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
             Rgb3 extra{std::max(lit.r - ink.r, 0.0f) * (1 - animating), std::max(lit.g - ink.g, 0.0f) * (1 - animating),
                        std::max(lit.b - ink.b, 0.0f) * (1 - animating)};
             ink = {lit.r - extra.r, lit.g - extra.g, lit.b - extra.b};
-            if(dark.r + dark.g + dark.b > 0.0f) DrawGlyph(dark_, shape, d.x, d.y, scale, dark, alpha, kAdd, clip);
-            if(extra.r + extra.g + extra.b > 0.0f) DrawGlyph(bold_, shape, d.x, d.y, scale, extra, alpha, kAdd, clip);
+            if(dark.r + dark.g + dark.b > 0.0f) DrawTerminalGlyph(dark_, shape, d, dark, alpha, kAdd, clip);
+            if(extra.r + extra.g + extra.b > 0.0f) DrawTerminalGlyph(bold_, shape, d, extra, alpha, kAdd, clip);
         }
         if(shape.emoji) {
             const float k = d.look.intensity;
-            DrawGlyph(scene_, shape, d.x, d.y, scale, Rgb3{k, k, k}, std::clamp(d.look.alpha * d.look.fade, 0.0f, 1.0f),
-                      kOver, clip);
+            DrawTerminalGlyph(scene_, shape, d, Rgb3{k, k, k}, std::clamp(d.look.alpha * d.look.fade, 0.0f, 1.0f),
+                              kOver, clip);
         } else {
-            DrawGlyph(scene_, shape, d.x, d.y, scale, ink, alpha, kOver, clip);
+            DrawTerminalGlyph(scene_, shape, d, ink, alpha, kOver, clip);
         }
     }
     DrawUnderlines(screen);

@@ -181,6 +181,7 @@ void AppSettings::Load() {
     appearEnabled = number("appearEnabled", appearEnabled) != 0;
     typedRainbow = number("typedRainbow", typedRainbow) != 0;
     modifyOtherKeys = number("modifyOtherKeys", modifyOtherKeys) != 0;
+    ligatures = number("ligatures", ligatures) != 0;
     clipboardWrite = number("clipboardWrite", clipboardWrite) != 0;
     optionMeta = (OptionMeta)number("optionMeta", (int)optionMeta);
     yenAsBackslash = number("yenAsBackslash", yenAsBackslash) != 0;
@@ -231,6 +232,7 @@ void AppSettings::Save() const {
     write("appearEnabled", appearEnabled ? 1 : 0);
     write("typedRainbow", typedRainbow ? 1 : 0);
     write("modifyOtherKeys", modifyOtherKeys ? 1 : 0);
+    write("ligatures", ligatures ? 1 : 0);
     write("clipboardWrite", clipboardWrite ? 1 : 0);
     write("optionMeta", (int)optionMeta);
     write("yenAsBackslash", yenAsBackslash ? 1 : 0);

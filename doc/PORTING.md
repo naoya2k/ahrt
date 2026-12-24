@@ -43,6 +43,7 @@ OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ─
 - **窓の絵の保存:** HDR では `.jxr` の代わりに `.exr` を書きます(プレビューで HDR のまま開ける)。Ultra HDR JPEG はまだ書きません。
 - **既定のフォント:** `AppSettings::DefaultFont` / `DefaultWideFont` を OS の層が決めます(macOS は Menlo と Hiragino Sans)。関数の中の static から返します(別のファイルの変数の初期化から呼ばれても、順番に左右されないように)。
 - **キー:** Option は、設定の `optionMeta` で Meta(`TypeAltChar`)にします(左右とも・左だけ・右だけ・しない。左右は修飾キーの機種ごとの印で見分ける)。Meta にしない Option は修飾に数えず、macOS のとおり記号の入力に使います。日本語キーボードの ¥ キーで打った ¥ は、`yenAsBackslash` でバックスラッシュにします。この 2 つは `AppSettings` にありますが、使って保存するのは macOS の層だけです。Cmd はメニューに使い、シェルへは送りません。文字キーの長押しでアクセント付き文字の候補を出さず、キーをくり返します(`ApplePressAndHoldEnabled` を AHRT の中だけ NO に)。
+- **合字(リガチャ):** `Display::ShapeRun` は、文字の並びを CoreText の `CTLine` で並べ(calt・liga は既定でかかる)、文字ごとの字形がその文字だけのときと違えばその番号を返します。半角フォントで並べた所だけを使い、前の文字の字形にまとめられた文字は「何も描かない」(`kHiddenForm`)にします。合字の形は字形の番号から `CTFontDrawGlyphs` で絵にし、効果の拡大は `GlyphDraw::pivot`(合字の全体の真ん中)を支点にします。Windows の DirectWrite と同じ考え方です。
 - **設定画面:** タブは 3 枚(端末、光とアニメーション、効果)です。Windows はまだ 2 枚です。
 
 ## まだ残っていること
@@ -53,7 +54,6 @@ OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ─
 - **足りない命令の洗い出し。** vttest などで確かめます。
 - **HDR の Ultra HDR JPEG と、書き出し(`--export`)の HDR。** `--export` は窓を出さずに描くので、いまは SDR だけです。
 - **Homebrew の tap。** formula は `tools/homebrew/ahrt.rb` にあり、`make install PREFIX=…` でアプリと起動用のスクリプトを置きます(`make install` は macOS のときだけある)。使えるようにするには、Mac 版を含む版のタグ(`v0.11.0` には入っていない)を打ち、formula の `url` と `sha256` を書いて、tap のリポジトリ `naoya2k/homebrew-ahrt` の `Formula/ahrt.rb` に置きます。それまでは `brew install --HEAD` で `main` からビルドできます。
-- **合字(リガチャ)。** 作業中のブランチにあり、公開していません。`Display` と描画に手が入るので、macOS の描画でも、2 文字以上を 1 つの形として描けるようにしておくと、後で合わせやすくなります。
 
 ## 確かめ方
 
