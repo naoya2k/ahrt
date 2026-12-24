@@ -846,6 +846,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
+    // 閉じるボタン、Alt+F4、タスクバーの「閉じる」。シェルの中で何か動いていれば、確かめてから閉じる
+    // (サインアウトやシャットダウンでは WM_CLOSE が来ないので、妨げない)
+    case WM_CLOSE: {
+        static bool asking = false;
+        if(asking) return 0;   // 確かめている間に、もう一度閉じようとした
+        std::wstring programs = app.ProgramsEndedByClose();
+        if(!programs.empty()) {
+            asking = true;
+            bool ok = ConfirmClose(hwnd, programs);
+            asking = false;
+            if(!ok || !IsWindow(hwnd)) return 0;   // 聞いている間にシェルが終わると、窓はもう無い
+        }
+        DestroyWindow(hwnd);
+        return 0;
+    }
+
     case WM_TERMINAL_EXIT:
         DestroyWindow(hwnd);
         return 0;

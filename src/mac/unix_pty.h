@@ -16,6 +16,8 @@
 #include <signal.h>
 #include <string>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <thread>
@@ -31,6 +33,26 @@ public:
 
     // forkpty では、端末への問い合わせ(カーソルの位置など)に端末が自分で答える
     bool AnswersQueries() const override { return true; }
+
+    // この端末(tty)につながっているプロセスを数える。閉じると SIGHUP が届くのは、これらのプロセス。
+    // setsid で切り離したものは、tty を持たないので入らない
+    std::vector<std::string> RunningPrograms() override {
+        std::vector<std::string> names;
+        if(master_ < 0 || child_ <= 0) return names;
+        const char* tty = ptsname(master_);
+        struct stat st{};
+        if(!tty || stat(tty, &st) != 0) return names;
+        int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_TTY, (int)st.st_rdev};
+        size_t bytes = 0;
+        if(sysctl(query, 4, nullptr, &bytes, nullptr, 0) != 0) return names;
+        std::vector<kinfo_proc> list(bytes / sizeof(kinfo_proc) + 16);   // 聞いてから増えたときのための余裕
+        bytes = list.size() * sizeof(kinfo_proc);
+        if(sysctl(query, 4, list.data(), &bytes, nullptr, 0) != 0) return names;
+        list.resize(bytes / sizeof(kinfo_proc));
+        for(const kinfo_proc& p : list)
+            if(p.kp_proc.p_pid != child_ && p.kp_proc.p_stat != SZOMB) names.push_back(p.kp_proc.p_comm);
+        return names;
+    }
 
     // command: 起動するシェル("/bin/zsh" など。空白で区切って引数を渡せる)。lang: LANG が無いときに入れる値
     bool Start(int columns, int rows, int pixelWidth, int pixelHeight, const std::string& command,

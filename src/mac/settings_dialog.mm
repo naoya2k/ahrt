@@ -57,7 +57,7 @@ int Snap(const TrackRow& r, int v) {
 // チェックボックス(タグで、どの設定かを表す)
 enum Check : NSInteger {
     kAnyKeySlow = 1, kEnterSlow, kHScroll, kTypedRainbow, kSparks, kFlare, kAppear, kLinearLight, kModifyOtherKeys,
-    kClipboardWrite, kYenAsBackslash, kLigatures,
+    kClipboardWrite, kYenAsBackslash, kLigatures, kConfirmClose,
 };
 bool AppSettings::*CheckField(NSInteger tag) {
     switch(tag) {
@@ -72,6 +72,7 @@ bool AppSettings::*CheckField(NSInteger tag) {
     case kModifyOtherKeys: return &AppSettings::modifyOtherKeys;
     case kYenAsBackslash: return &AppSettings::yenAsBackslash;
     case kLigatures: return &AppSettings::ligatures;
+    case kConfirmClose: return &AppSettings::confirmClose;
     default: return &AppSettings::clipboardWrite;
     }
 }
@@ -101,6 +102,17 @@ bool ConfirmResetTerminal() {
     alert.informativeText = Tr(@"画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
                                @"Clears the screen and scrollback, and resets colors and modes.");
     [alert addButtonWithTitle:Tr(@"リセット", @"Reset")];
+    [alert addButtonWithTitle:Tr(@"キャンセル", @"Cancel")];
+    return [alert runModal] == NSAlertFirstButtonReturn;
+}
+
+bool ConfirmClose(NSString* programs) {
+    NSAlert* alert = [NSAlert new];
+    alert.messageText = Tr(@"AHRT を閉じますか?", @"Close AHRT?");
+    alert.informativeText = [NSString stringWithFormat:Tr(@"実行中のプログラムがあります。閉じると終了します。\n\n%@",
+                                                          @"These programs are still running and will be ended:\n\n%@"),
+                                                       programs];
+    [alert addButtonWithTitle:Tr(@"閉じる", @"Close")];
     [alert addButtonWithTitle:Tr(@"キャンセル", @"Cancel")];
     return [alert runModal] == NSAlertFirstButtonReturn;
 }
@@ -295,6 +307,8 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
     [term addRowWithViews:@[[self label:Tr(@"起動するシェル", @"Shell")], _shell, none]];
     [self addNote:Tr(@"次に起動したときから。一覧から選ぶか、コマンドを書く", @"From the next launch. Pick one or type a command")
                to:term];
+    [self addWide:[self check:Tr(@"閉じるとき、実行中のプログラムがあれば確かめる", @"Ask before closing while programs are running")
+                          tag:kConfirmClose] to:term];
     _titleSet = [NSTextField textFieldWithString:@""];
     _titleSet.delegate = self;
     _titleUnset = [NSTextField textFieldWithString:@""];

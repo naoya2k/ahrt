@@ -104,12 +104,7 @@ public:
     // (ConPTY の中で出力されたときだけ効く)。そこで、シェルと同じ ConPTY(コンソール)に AHRT 自身を一時的に
     // つないで、CSI ? 9001 l を出力する
     void ResetModes() override {
-        if(!processHandle_) return;
-        DWORD pid = GetProcessId(processHandle_);
-        if(!pid) return;
-        // つないでいる間に Ctrl-C(0x03 の入力)が来ても、AHRT が終わらないように
-        SetConsoleCtrlHandler(nullptr, TRUE);
-        if(AttachConsole(pid)) {
+        WithConsole([] {
             HANDLE out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                      nullptr, OPEN_EXISTING, 0, nullptr);
             if(out != INVALID_HANDLE_VALUE) {
@@ -122,9 +117,42 @@ public:
                 if(hadMode) SetConsoleMode(out, mode);
                 CloseHandle(out);
             }
-            FreeConsole();
+        });
+    }
+
+    // シェルと同じ ConPTY(コンソール)につながっているプロセスを数える。閉じると終わるのは、これらのプロセス。
+    // Cygwin のプロセスも、親子関係に頼らずに分かる(exec すると、Windows の親子関係は途切れる)。
+    // メモ帳のような窓のアプリと、setsid で切り離したもの(ssh-agent など)は、つながっていないので入らない
+    std::vector<std::string> RunningPrograms() override {
+        std::vector<DWORD> ids(64);
+        DWORD count = 0;
+        WithConsole([&] {
+            // 入りきらないときは何も書かず、要る数を返す
+            while((count = GetConsoleProcessList(ids.data(), (DWORD)ids.size())) > ids.size()) ids.resize(count + 16);
+        });
+        std::vector<std::string> names;
+        const DWORD shell = processHandle_ ? GetProcessId(processHandle_) : 0;
+        for(DWORD i = 0; i < count; ++i) {
+            if(ids[i] == shell || ids[i] == GetCurrentProcessId()) continue;
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ids[i]);
+            if(!process) {
+                if(GetLastError() == ERROR_INVALID_PARAMETER) continue;   // 数えた後に終わった
+                names.push_back("PID " + std::to_string(ids[i]));         // 名前を見せてもらえない
+                continue;
+            }
+            wchar_t path[1024];
+            DWORD length = (DWORD)std::size(path);
+            std::wstring name;
+            if(QueryFullProcessImageNameW(process, 0, path, &length)) name.assign(path, length);
+            CloseHandle(process);
+            name.erase(0, name.find_last_of(L'\\') + 1);   // 見つからなければ npos + 1 = 0
+            if(name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0) name.resize(name.size() - 4);
+            std::string utf8(name.size() * 3, '\0');
+            utf8.resize(WideCharToMultiByte(CP_UTF8, 0, name.data(), (int)name.size(), utf8.data(), (int)utf8.size(),
+                                            nullptr, nullptr));
+            names.push_back(utf8.empty() ? "PID " + std::to_string(ids[i]) : utf8);
         }
-        SetConsoleCtrlHandler(nullptr, FALSE);
+        return names;
     }
 
     void Stop() {
@@ -147,6 +175,20 @@ public:
     ~PseudoConsole() { Stop(); }
 
 private:
+    // シェルと同じコンソールに、AHRT 自身を一時的につないで body を行う(つなげなければ何もしない)
+    template <class Body>
+    void WithConsole(Body body) {
+        DWORD pid = processHandle_ ? GetProcessId(processHandle_) : 0;
+        if(!pid) return;
+        // つないでいる間に Ctrl-C(0x03 の入力)が来ても、AHRT が終わらないように
+        SetConsoleCtrlHandler(nullptr, TRUE);
+        if(AttachConsole(pid)) {
+            body();
+            FreeConsole();
+        }
+        SetConsoleCtrlHandler(nullptr, FALSE);
+    }
+
     // 子プロセス(bash)の終了を待ち、ウィンドウへ通知する
     static DWORD WINAPI WaiterProc(void* context) {
         auto* self = static_cast<PseudoConsole*>(context);

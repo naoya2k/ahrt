@@ -210,6 +210,9 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu). Double-click selects a word,
   triple-click a whole line (a wrapped line as one)
+- Closing the window while programs are running in the shell (background jobs too) asks first and names them; an idle shell
+  closes at once. Programs detached from the terminal (`ssh-agent`, `setsid`) survive closing, so they don't count.
+  Untick *Ask before closing while programs are running* in the settings (`confirmClose=0`) to turn it off
 - Apps can write to the clipboard with OSC 52 (`ESC ] 52 ; c ; base64 BEL`), so copying in emacs, vim or tmux — even over ssh — puts the
   real text on the Windows clipboard, without the `\` continuation marks you get by selecting on screen. A tip shows how many characters
   were copied. Reading the clipboard is never answered (ConPTY does not pass the request on anyway), as in most terminals.

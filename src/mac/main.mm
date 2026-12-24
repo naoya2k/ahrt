@@ -37,6 +37,7 @@ struct MacState {
     bool selecting = false;
     bool minimapDragging = false;
     int reportedButtons = 0;
+    bool closeConfirmed = false;  // 閉じてよいと分かっている(確かめた、シェルが終わった)。終わるときに、もう一度は聞かない
 } g;
 
 static NSString* ToNS(const std::wstring& s) {
@@ -749,6 +750,23 @@ static void StartRecording(std::string path) {
 
 @implementation AppDelegate
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
+// 閉じるボタンと Cmd+W(窓)、Cmd+Q(アプリ)。シェルの中で何か動いていれば、確かめてから閉じる
+- (BOOL)confirmClose {
+    if(g.closeConfirmed) return YES;
+    std::wstring programs = g.app.ProgramsEndedByClose();
+    if(!programs.empty()) {
+        bool ok = ConfirmClose(ToNS(programs));
+        // 聞いている間にシェルが終わって、窓はもう閉じた: 答えにかかわらず、アプリも終える
+        if(g.closeConfirmed) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+        else if(!ok) return NO;
+    }
+    g.closeConfirmed = true;
+    return YES;
+}
+- (BOOL)windowShouldClose:(NSWindow*)window { return [self confirmClose]; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
+    return [self confirmClose] ? NSTerminateNow : NSTerminateCancel;
+}
 - (void)applicationWillTerminate:(NSNotification*)note {
     g.app.StopRecording();
     g.pty.Stop();
@@ -1154,7 +1172,10 @@ int main(int argc, const char* argv[]) {
                                       g.app.OnOutput(bytes);
                                       [g.view wake];
                                   },
-                                  [] { [g.window close]; });
+                                  [] {
+                                      g.closeConfirmed = true;
+                                      [g.window close];
+                                  });
             if(!ok) {
                 Fail([NSString stringWithFormat:Tr(@"シェルを起動できませんでした。\n\n%@\n\nコマンドを確かめてください(設定ファイルの shell、または起動時の引数)。",
                                                    @"Could not start the shell.\n\n%@\n\nCheck the command (shell in the settings file, or the command-line argument)."),

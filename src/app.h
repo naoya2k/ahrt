@@ -55,6 +55,9 @@ public:
     std::function<void(int columns, int rows)> fitGrid;
     // 再生の状態(再生中・一時停止・終わり)が変わった。OS の層は、タイトルなどに出す
     std::function<void()> playbackChanged;
+    // 閉じる前に確かめるべきか: シェルの中で動いているプログラムの名前(「vim、make」。重なりは除く)。
+    // 何も動いていない、再生中、設定(confirmClose)で切ってあるなら空。OS の層は、空でなければ、閉じてよいかを聞く
+    std::wstring ProgramsEndedByClose() const;
     // アプリが付けたタイトル(制御文字を取り除いたもの。付いていなければ空。リセットで空に戻る)
     const std::wstring& AppTitle() const { return appTitle_; }
 

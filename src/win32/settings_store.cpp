@@ -92,6 +92,7 @@ void AppSettings::Load() {
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
     ligatures = read(L"ligatures", ligatures) != 0;
     clipboardWrite = read(L"clipboardWrite", clipboardWrite) != 0;
+    confirmClose = read(L"confirmClose", confirmClose) != 0;
     linearLight = read(L"linearLight", linearLight) != 0;
     boldStyle = (BoldStyle)read(L"boldStyle", (int)boldStyle);
     wchar_t text[1024];
@@ -152,6 +153,7 @@ void AppSettings::Save() const {
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);
     write(L"ligatures", ligatures ? 1 : 0);
     write(L"clipboardWrite", clipboardWrite ? 1 : 0);
+    write(L"confirmClose", confirmClose ? 1 : 0);
     write(L"linearLight", linearLight ? 1 : 0);
     write(L"boldStyle", (int)boldStyle);
     WritePrivateProfileStringW(L"settings", L"shell", shell.c_str(), path.c_str());

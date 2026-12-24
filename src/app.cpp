@@ -2,6 +2,7 @@
 // app.cpp — アプリの中核(app.h)。OS に依らない入力・出力・フレームの進め方
 #include "app.h"
 #include "keywords.h"
+#include <algorithm>
 #include <cstdlib>
 
 FILE* App::AnimLog() {
@@ -16,6 +17,19 @@ double App::MillisecondsSince(Clock::time_point start) const {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
+static std::wstring WideFromUtf8(const std::string& utf8) {
+    Utf8Decoder decoder;
+    std::vector<char32_t> chars;
+    decoder.Feed(utf8, chars);
+    std::wstring text;
+    text.reserve(chars.size());
+    for(char32_t c : chars) {
+        wchar_t unit[2];
+        text.append(unit, ToUtf16(c, unit));
+    }
+    return text;
+}
+
 App::App() {
     // アプリがクリップボードに書く(OSC 52): UTF-8 を UTF-16 にして OS の層へ渡す。読み出しには答えない。
     // 改行はアプリが送ったまま渡す(OS の決まりに合わせるのは OS の層)
@@ -23,15 +37,7 @@ App::App() {
         if(!settings.clipboardWrite || !setClipboard) return;
         if(playing_) return;   // 再生中は書かない(記録の中身はよそから来たものかもしれない。貼り付けると、
                                // 仕込まれたコマンドが走る)
-        Utf8Decoder decoder;
-        std::vector<char32_t> chars;
-        decoder.Feed(utf8, chars);
-        std::wstring text;
-        text.reserve(chars.size());
-        for(char32_t c : chars) {
-            wchar_t unit[2];
-            text.append(unit, ToUtf16(c, unit));
-        }
+        std::wstring text = WideFromUtf8(utf8);
         if(!text.empty()) setClipboard(text);
     };
     parser.titleChanged = [this](const std::u32string& title) { SetAppTitle(SanitizeTitle(title)); };
@@ -45,6 +51,18 @@ void App::SetAppTitle(std::wstring title) {
     if(title == appTitle_) return;
     appTitle_ = std::move(title);
     if(titleChanged) titleChanged();
+}
+
+std::wstring App::ProgramsEndedByClose() const {
+    if(!settings.confirmClose || !pty || playing_) return {};
+    constexpr size_t kMaxNames = 6;   // 確かめる窓が大きくなりすぎないように
+    std::vector<std::string> names;
+    for(std::string& name : pty->RunningPrograms())
+        if(std::find(names.begin(), names.end(), name) == names.end()) names.push_back(std::move(name));
+    std::wstring text;
+    for(size_t i = 0; i < names.size() && i < kMaxNames; ++i) text += (i ? L", " : L"") + WideFromUtf8(names[i]);
+    if(names.size() > kMaxNames) text += L", …";
+    return text;
 }
 
 void App::Start() {

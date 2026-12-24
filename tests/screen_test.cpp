@@ -2771,6 +2771,26 @@ int main() {
         CHECK(clip.size() == 2);
     }
 
+    Test("閉じる前の確認: 動いているプログラムの名前。重なりを除き、多ければ省き、設定で切れる");
+    {
+        struct BusyPty : RecordingPty {
+            std::vector<std::string> names;
+            std::vector<std::string> RunningPrograms() override { return names; }
+        } busy;
+        App app;
+        CHECK(app.ProgramsEndedByClose().empty());                // シェルが無い
+        app.pty = &busy;
+        CHECK(app.ProgramsEndedByClose().empty());                // シェルが待っているだけ
+        busy.names = {"vim", "sleep", "vim", "\xe6\x97\xa5\xe6\x9c\xac"};
+        CHECK(app.ProgramsEndedByClose() == L"vim, sleep, 日本");
+        busy.names = {"a", "b", "c", "d", "e", "f"};
+        CHECK(app.ProgramsEndedByClose() == L"a, b, c, d, e, f");
+        busy.names.push_back("g");
+        CHECK(app.ProgramsEndedByClose() == L"a, b, c, d, e, f, …");
+        app.settings.confirmClose = false;
+        CHECK(app.ProgramsEndedByClose().empty());
+    }
+
     Test("OSC 0 / 2: タイトル。制御文字を除き、リセットで空に。形の文字列の置き換え");
     {
         App app;

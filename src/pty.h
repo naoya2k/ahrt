@@ -5,6 +5,7 @@
 #pragma once
 #include "unicode.h"
 #include <string>
+#include <vector>
 
 class Pty {
 public:
@@ -22,4 +23,7 @@ public:
     // 端末への問い合わせ(カーソルの位置 CSI 6 n、端末の種類 CSI c など)に、端末が自分で答えるか。
     // Windows の ConPTY は自分で答えるので false(二重に答えないように)。forkpty では true
     virtual bool AnswersQueries() const { return false; }
+    // シェルのほかに、この疑似端末につながって動いているプログラムの名前(UTF-8)。裏で動かしたものも入る。
+    // 端末から切り離したもの(setsid、ssh-agent など。閉じても残る)は入らない。閉じる前の確認に使う
+    virtual std::vector<std::string> RunningPrograms() { return {}; }
 };

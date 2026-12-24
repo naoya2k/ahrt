@@ -46,6 +46,8 @@ struct AppSettings {
     // アプリがクリップボードに書くのを許す(OSC 52。emacs・vim・tmux などのコピー、ssh の先からも)。
     // 読み出し(アプリがクリップボードの中身を取る)は、この設定にかかわらず許さない
     bool clipboardWrite = true;
+    // 閉じるとき、シェルの中でプログラムが動いていれば、閉じてよいかを聞く
+    bool confirmClose = true;
     // macOS の層だけが使う(Windows では Alt がいつも Meta で、保存もしない):
     // Option キーを Meta(ESC を前につけて送る。emacs の M-x など)にするか。どちらの Option でもしないなら、
     // Option は macOS のとおり記号の入力(Option+¥ でバックスラッシュ、Option+e でアクセントなど)に使う

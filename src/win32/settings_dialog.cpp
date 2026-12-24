@@ -38,6 +38,7 @@ enum : int {
     kIdFlare = 326,
     kIdAppear = 327,
     kIdTypedRainbow = 324,
+    kIdConfirmClose = 328,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -215,6 +216,7 @@ void SyncControls() {
     CheckDlgButton(g_dialog.hwnd, kIdModifyOtherKeys, g_dialog.settings->modifyOtherKeys ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdLigatures, g_dialog.settings->ligatures ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdClipboardWrite, g_dialog.settings->clipboardWrite ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdConfirmClose, g_dialog.settings->confirmClose ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(g_dialog.hwnd, kIdBoldStyle, CB_SETCURSEL, (WPARAM)g_dialog.settings->boldStyle, 0);
     SetDlgItemTextW(g_dialog.hwnd, kIdShell, g_dialog.settings->shell.c_str());
     SetDlgItemTextW(g_dialog.hwnd, kIdTitleFormat, g_dialog.settings->titleFormat.c_str());
@@ -364,6 +366,10 @@ int CreateControls() {
                        kMargin, y, checkW, 200, kIdShell);
     for(const wchar_t* preset : kShellPresets) SendMessageW(shell, CB_ADDSTRING, 0, (LPARAM)preset);
     y += 30;
+    Child(L"BUTTON", Tr(L"閉じるとき、実行中のプログラムがあれば確かめる",
+                        L"Ask before closing while programs are running"),
+          WS_TABSTOP | BS_AUTOCHECKBOX, kMargin, y + 2, checkW, 24, kIdConfirmClose);
+    y += 28;
     y += 8;
     // ウィンドウのタイトルの形: アプリが付けているとき / まだ無いとき
     Child(L"STATIC", Tr(L"ウィンドウのタイトル", L"Window title"), SS_LEFT, kMargin, y, checkW, 20, -1);
@@ -667,6 +673,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         case kIdModifyOtherKeys:
         case kIdLigatures:
         case kIdClipboardWrite:
+        case kIdConfirmClose:
             if(HIWORD(wParam) == BN_CLICKED) {
                 bool on = IsDlgButtonChecked(hwnd, LOWORD(wParam)) == BST_CHECKED;
                 if(LOWORD(wParam) == kIdAnyKeySlow) g_dialog.settings->anyKeySlow = on;
@@ -679,6 +686,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                 else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
                 else if(LOWORD(wParam) == kIdLigatures) g_dialog.settings->ligatures = on;
                 else if(LOWORD(wParam) == kIdClipboardWrite) g_dialog.settings->clipboardWrite = on;
+                else if(LOWORD(wParam) == kIdConfirmClose) g_dialog.settings->confirmClose = on;
                 else g_dialog.settings->linearLight = on;
                 SyncEnabled();
                 Changed();
@@ -728,6 +736,13 @@ bool ConfirmResetTerminal(HWND owner) {
     return MessageBoxW(owner, Tr(L"端末をリセットしますか?\n画面とスクロールバッファを消し、色やモードを初期状態に戻します。",
                                  L"Reset the terminal?\nThis clears the screen and the scrollback, and restores colors and modes."),
                        Tr(L"端末のリセット", L"Reset terminal"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK;
+}
+
+bool ConfirmClose(HWND owner, const std::wstring& programs) {
+    std::wstring text = std::wstring(Tr(L"実行中のプログラムがあります。閉じると終了します。\n\n",
+                                        L"These programs are still running and will be ended:\n\n")) +
+        programs + Tr(L"\n\nAHRT を閉じますか?", L"\n\nClose AHRT?");
+    return MessageBoxW(owner, text.c_str(), L"AHRT", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK;
 }
 
 bool SettingsDialogOpen() { return g_dialog.hwnd != nullptr; }

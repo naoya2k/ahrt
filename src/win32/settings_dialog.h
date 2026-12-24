@@ -19,6 +19,8 @@ struct SettingsDialogHooks {
 
 // 「端末をリセットしますか?」と確かめる(設定画面のボタンと、システムメニューから)。OK なら true
 bool ConfirmResetTerminal(HWND owner);
+// 実行中のプログラム(名前を並べた文字列)があるのに閉じてよいか聞く
+bool ConfirmClose(HWND owner, const std::wstring& programs);
 
 // 設定画面を開く(もう開いていれば前に出す)。settings は開いている間ずっと書き換えられる。
 // 変えた値はすぐに反映するが、ファイルに保存するのは「保存」を押したときだけ
