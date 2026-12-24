@@ -348,7 +348,7 @@ bash ─(ConPTY)→ ReaderProc(別スレッド)
 | `Typed`(1文字の出現) | 1回の更新で新しく書かれた文字が1文字だけ | `AnimateTyped`: 大きく出て等倍へ戻り、そのあと虹色から元の色へ(設定は `config.typed`) |
 | `Burst`(数文字の出現) | 新しく書かれた文字が1行の中に複数 | `AnimateBurst`: 白く短く光って元の色へ(設定は `config.burst`) |
 | `Recolor`(色の付け直し) | 新しく書かれた文字のうち、同じ更新で同じセルから同じ文字が消え、前景色だけが違うもの(出現の量の分類からは外す)で、カーソルの左で打ち終えたキーワードの文字 | `AnimateRecolor`: 虹色に光り、新しい色へ戻る(設定は `config.recolor`) |
-| `Bulk`(2行以上の出現) | 新しく書かれた文字が2行以上にわたる | `AnimateBulk`: 暗い所から元の色へ浮かび上がる(設定は `config.bulk`) |
+| `Bulk`(2行以上の出現) | 新しく書かれた文字が2行以上にわたる | `AnimateBulk`: 白く光って出て、元の色へ戻る(設定は `config.bulk`。settings.ini の `[tuning]` の `bulk.*` で弱めたり、切ったりできる) |
 | `Reveal`(再表示) | 初めて見るIDだが、前回の更新より前に振られていたID(代替画面から戻ったときの主画面の文字など) | `AnimateReveal`: 短く浮かび上がる(設定は `config.reveal`) |
 | `Ligature`(合字の形の変化) | 前の更新で形を決めた文字の合字の形が変わった(`UpdateForms`)。その文字を含む合字の全体に付ける。`fromX`・`fromY` は合字の真ん中の、セルの左上からの位置。`split` は合字が切れた(つながったのではない) | `AnimateLigature`: つながるときは、つながる前の形(`prevForm`。`CollectGlyphs` がその形で描く)のまま離して待ち、一気に寄せる。くっついた瞬間から、ふくらんで戻り、全体が同じ色の虹色に光って元の色へ。切れたときは、離れてからもとの位置へ戻り、光は控えめ(`config.ligature.split`)。拡大の支点は合字の真ん中(`GlyphDraw::pivot`)(設定は `config.ligature`) |
 | `Move`(移動) | 見たことのあるIDが別のセルへ移った | オフセット(開始時のずれから 0 へ指数減衰) |

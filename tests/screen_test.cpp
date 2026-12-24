@@ -719,6 +719,26 @@ int main() {
         CHECK(display.look.flareIntensity > 0 && type("c") == 1);
     }
 
+    Test("2行以上の出現(Bulk): 既定の光り方と、bulk.* で光らないようにできること");
+    {
+        AnimationConfig c;
+        GlyphLook base, out;
+        base.color = Rgb(200, 40, 40);
+        auto at = [&](float t) { return AnimateGlyph(AnimKind::Bulk, t, AnimState{}, c, base, out); };
+        CHECK(at(0) && out.color == Rgb(255, 255, 255) && out.intensity == 3.0f && out.scale == 1.0f);   // 真っ白で 3 倍
+        CHECK(at(20) && out.color == Rgb(255, 255, 255) && std::fabs(out.intensity - 2.0f) < 1e-4f);
+        CHECK(at(80) && out.color != Rgb(255, 255, 255) && out.color != base.color && out.intensity == 1.0f);
+        CHECK(!at(120));
+        c.bulk.intensity = 0;   // 白くはなるが、明るくはならない
+        CHECK(at(0) && out.color == Rgb(255, 255, 255) && out.intensity == 1.0f);
+        c.bulk.white = 0;       // 何もしない: 初めから元の色
+        CHECK(!at(0) && out.color == base.color && out.intensity == 1.0f);
+        c.bulk.intensity = 2;   // 元の色のまま光る
+        CHECK(at(0) && out.color == base.color && out.intensity == 3.0f);
+        c.bulk.holdTicks = c.bulk.fadeTicks = 0;
+        CHECK(!at(0));
+    }
+
     Test("調整の値: 既定の値は今までの値と同じ。[tuning] と描き方の節の重ね方、ms の直し方、範囲、一覧の書き漏れ");
     {
         auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
@@ -731,7 +751,8 @@ int main() {
               near(d.burstStartDelay, c.burst.startDelayTicks));
         CHECK(near(d.recolorHold, c.recolor.holdTicks) && near(d.recolorFade, c.recolor.fadeTicks) &&
               near(d.recolorHueSpeed, c.recolor.hueSpeed));
-        CHECK(near(d.bulkFadeIn, c.bulk.fadeInTicks) && near(d.revealFadeIn, c.reveal.fadeInTicks) &&
+        CHECK(near(d.bulkHold, c.bulk.holdTicks) && near(d.bulkFade, c.bulk.fadeTicks) &&
+              near(d.bulkIntensity, c.bulk.intensity) && near(d.bulkWhite, c.bulk.white) && near(d.revealFadeIn, c.reveal.fadeInTicks) &&
               near(d.eraseFade, c.fadeTicks) && near(d.follow, c.follow) &&
               near(d.cursorSettle, c.cursorSettleTicks) && near(d.cursorHideGrace, c.cursorHideGraceTicks));
         CHECK(near(d.ligaturePop, c.ligature.popTicks) && near(d.ligaturePopScale, c.ligature.popScale) &&

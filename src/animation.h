@@ -65,9 +65,12 @@ struct RecolorConfig {
     float hueSpeed = 3.0f;          // 色相の回転速度(度/tick)
 };
 
-// 2行以上の出現(コマンドの出力など): 拡大も発光もせず、暗い所から浮かび上がる
+// 2行以上の出現(コマンドの出力など): 拡大はせず、白く光って出て、元の色へ戻る
 struct BulkConfig {
-    float fadeInTicks = 36.0f;      // 元の色になるまで(150ms)
+    float holdTicks = 40.0f;        // 白いまま、光が引くまで(167ms)
+    float fadeTicks = 80.0f;        // そのあと、白から元の色へ戻るまで(333ms)
+    float intensity = 2.0f;         // 出た瞬間の明るさの上乗せ(HDR。2 なら 3倍。0 で光らない)
+    float white = 1.0f;             // どれだけ白くするか(0 = 元の色のまま、1 = 真っ白)
 };
 
 // 再表示(代替画面から主画面へ戻ったなど。入力ではない): 消える側と短く重ねて切り替える

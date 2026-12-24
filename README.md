@@ -66,7 +66,8 @@ One keystroke, frame by frame — the flash, the sparks spreading and fading, th
 
 A line of output ripples in from left to right, with sparks firing along the wave.
 The wave takes longer for longer lines, but never drags (its length grows with the square root of the
-character count). Bulk output just fades in quietly, so `ls` and `cat` stay calm.
+character count). Bulk output flashes white once and settles, with no
+per-character show, so `ls` and `cat` stay calm. (Still too much? `bulk.intensity=0` and `bulk.white=0` under `[tuning]` turn the flash off.)
 
 ### Ligatures
 

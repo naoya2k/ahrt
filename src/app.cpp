@@ -497,7 +497,10 @@ void App::ApplySettings() {
     c.recolor.holdTicks = tune.recolorHold;
     c.recolor.fadeTicks = tune.recolorFade;
     c.recolor.hueSpeed = tune.recolorHueSpeed;
-    c.bulk.fadeInTicks = tune.bulkFadeIn;
+    c.bulk.holdTicks = tune.bulkHold;
+    c.bulk.fadeTicks = tune.bulkFade;
+    c.bulk.intensity = tune.bulkIntensity;
+    c.bulk.white = tune.bulkWhite;
     c.reveal.fadeInTicks = tune.revealFadeIn;
     c.ligature.popTicks = tune.ligaturePop;
     c.ligature.popScale = tune.ligaturePopScale;

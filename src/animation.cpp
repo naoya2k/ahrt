@@ -98,18 +98,17 @@ static bool AnimateRecolor(float t, const AnimState&, const AnimationConfig& c,
     return true;
 }
 
-// 2行以上の出現(コマンドの出力など): 拡大も発光もせず、30framesで明るい→通常色
+// 2行以上の出現(コマンドの出力など): 拡大はせず、白く光って出て、光が引いてから元の色へ戻る
 static bool AnimateBulk(float t, const AnimState&, const AnimationConfig& c,
                         const GlyphLook& base, GlyphLook& out) {
     const BulkConfig& p = c.bulk;
     out = base;
-    if (t >= 120) return false;
-	if (t <= 40) {
-		out.color = Rgb(255,255,255);
-		out.intensity = 1.0f + 2.0f * (1.0f - t / 40.0f);   // HDR: 数文字より控えめに光る(最大3倍)
-	} else {
-		out.color = Lerp(out.color, Rgb(255,255,255), 1.0f - (t - 40) / 80.0f);
-	}
+    if(t >= p.holdTicks + p.fadeTicks) return false;
+    if(p.white <= 0.0f && p.intensity <= 0.0f) return false;   // 白くも明るくもしない: 効果なし
+    float k = 1.0f;   // 白さ
+    if(t < p.holdTicks) out.intensity = 1.0f + p.intensity * (1.0f - t / p.holdTicks);   // HDR: 出た瞬間がいちばん明るい
+    else k = 1.0f - (t - p.holdTicks) / p.fadeTicks;
+    out.color = Lerp(out.color, Rgb(255, 255, 255), k * p.white);
     return true;
 }
 

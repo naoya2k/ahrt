@@ -94,7 +94,10 @@ struct Tuning {
     float recolorHold;          // キーワードの色の付け直し: 虹色のままの時間(tick)
     float recolorFade;          // 新しい色へ戻るまで(tick)
     float recolorHueSpeed;      // 色相の回転(度/tick)
-    float bulkFadeIn;           // 2行以上の出現: 元の色になるまで(tick)
+    float bulkHold;             // 2行以上の出現: 白いまま、光が引くまで(tick)
+    float bulkFade;             // そのあと、白から元の色へ戻るまで(tick)
+    float bulkIntensity;        // 出た瞬間の明るさの上乗せ
+    float bulkWhite;            // どれだけ白くするか(0 = 元の色のまま、1 = 真っ白)
     float revealFadeIn;         // 再表示: 元の色になるまで(tick)
     float ligaturePop;          // 合字の形の変化: ふくらんで戻るまで(tick)
     float ligaturePopScale;     // 最大の拡大(0.6 で 1.6 倍)
@@ -222,7 +225,10 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"recolor.holdMs", &T::recolorHold, 500, 500, 0, 5000, "ms", kMsToTicks},
         {"recolor.fadeMs", &T::recolorFade, float(80 / kMsToTicks), float(80 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
         {"recolor.hueSpeed", &T::recolorHueSpeed, 720, 720, 0, 10000, "deg/s", kPerSecondToPerTick},
-        {"bulk.fadeInMs", &T::bulkFadeIn, 150, 150, 0, 5000, "ms", kMsToTicks},
+        {"bulk.holdMs", &T::bulkHold, float(40 / kMsToTicks), float(40 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"bulk.fadeMs", &T::bulkFade, float(80 / kMsToTicks), float(80 / kMsToTicks), 0, 5000, "ms", kMsToTicks},
+        {"bulk.intensity", &T::bulkIntensity, 2, 2, 0, 20, "", 1},
+        {"bulk.white", &T::bulkWhite, 1, 1, 0, 1, "", 1},
         {"reveal.fadeInMs", &T::revealFadeIn, 100, 100, 0, 5000, "ms", kMsToTicks},
         {"ligature.popMs", &T::ligaturePop, 166.6667f, 166.6667f, 0, 5000, "ms", kMsToTicks},   // 40 tick(60fps で 10 フレーム)
         {"ligature.popScale", &T::ligaturePopScale, 0.7f, 0.7f, 0, 10, "", 1},
