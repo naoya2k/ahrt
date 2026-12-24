@@ -71,6 +71,8 @@ per-character show, so `ls` and `cat` stay calm. (Still too much? `bulk.intensit
 
 ### Ligatures
 
+<p align="center"><img src="doc/images/ligature-animation.webp" alt="Typing -> and !=: the characters hold apart for a moment, then snap together into a ligature with sparks and rainbow light" width="288"></p>
+
 With a ligature font such as Cascadia Code or Fira Code, `->`, `=>`, `!=`, `===`, `<=` and friends are drawn
 as joined shapes. When one forms while you type (`-` then `>`), AHRT shows what joined: the `-` and the `>`
 hold their own shapes at 1.5× size a little apart for a moment, then snap together and peak as they touch
