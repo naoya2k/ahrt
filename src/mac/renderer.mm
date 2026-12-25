@@ -1465,6 +1465,8 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
     const float cursorBottomCut = Px(2.0f);
     const float cursorH = cell_.height - cursorBottomCut;
     const float smallInsetX = Px(1.0f), smallInsetY = Px(3.0f);
+    // 縦棒のカーソルは、見つけやすいように上下の行へ少しはみ出させる(加算で重ねるので、隣の行の文字は隠れない)
+    const float barTop = Px(3.0f), barBottom = cell_.height + Px(3.0f);
     const Color cursorColor = imeOn_ ? kImeCursorColor : kSelectionBg;
 
     if(composing) {
@@ -1537,19 +1539,28 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         }
     }
     // カーソル(加算で重ねる)と影のカーソル
-    float cursorW = (float)(visual.CursorCells() * cell_.width);
+    const float cursorW = visual.CursorDrawWidth();   // 合字の途中では細い縦棒
     if(!composing && visual.GhostAlpha() > 0.0f) {
         const float kGhostBright = tune_.ghostBright, kGhostFill = tune_.ghostFill;
         float k = std::clamp(visual.GhostAlpha(), 0.0f, 1.0f);
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
         float gw = (float)(visual.GhostCells() * cell_.width), gh = cursorH;
+        const bool bar = visual.GhostBar();
+        if(bar) {
+            gw = visual.CursorBarWidth();
+            gx -= std::floor(gw * 0.5f);
+        }
         float edge = std::max(1.0f, std::round(2.0f * cell_.Scale()));
-        Rgb3 c = Col(cursorColor, cursorIntensity_ * kGhostBright);
-        FillRect(scene_, gx + edge, gy + edge, gx + gw - edge, gy + gh - edge, c, k * kGhostFill, kAdd);
-        FillRect(scene_, gx, gy, gx + gw, gy + edge, c, k, kAdd);
-        FillRect(scene_, gx, gy + gh - edge, gx + gw, gy + gh, c, k, kAdd);
-        FillRect(scene_, gx, gy + edge, gx + edge, gy + gh - edge, c, k, kAdd);
-        FillRect(scene_, gx + gw - edge, gy + edge, gx + gw, gy + gh - edge, c, k, kAdd);
+        Rgb3 c = Col(cursorColor, cursorIntensity_ * kGhostBright * (bar ? kBarBright : 1.0f));
+        if(bar) {
+            FillRect(scene_, gx, gy - barTop, gx + gw, gy + barBottom, c, k, kAdd);
+        } else {
+            FillRect(scene_, gx + edge, gy + edge, gx + gw - edge, gy + gh - edge, c, k * kGhostFill, kAdd);
+            FillRect(scene_, gx, gy, gx + gw, gy + edge, c, k, kAdd);
+            FillRect(scene_, gx, gy + gh - edge, gx + gw, gy + gh, c, k, kAdd);
+            FillRect(scene_, gx, gy + edge, gx + edge, gy + gh - edge, c, k, kAdd);
+            FillRect(scene_, gx + gw - edge, gy + edge, gx + gw, gy + gh - edge, c, k, kAdd);
+        }
     }
     around_ = false;
     if(composing && !compCells_.empty()) {
@@ -1559,15 +1570,19 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         aroundY_ = (c.row + 0.5f) * cell_.height;
     } else if(!composing && visual.CursorDrawn()) {
         around_ = true;
-        aroundX_ = visual.CursorDrawX() + cursorW * 0.5f;
+        aroundX_ = visual.CursorDrawLeft() + cursorW * 0.5f;
         aroundY_ = visual.CursorDrawY() + cell_.height * 0.5f;
     }
     if(!composing && visual.CursorDrawn()) {
-        float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
-        float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
+        float cx = std::floor(visual.CursorDrawLeft() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
+        const float bar = visual.CursorBar();
+        float insetX = visual.CursorLarge() ? 0.0f : smallInsetX * (1.0f - bar);
         float insetY = visual.CursorLarge() ? 0.0f : smallInsetY;
-        FillRect(scene_, cx + insetX, cy + insetY, cx + cursorW - insetX, cy + cursorH - insetY,
-                 Col(cursorColor, cursorIntensity_), 1, kAdd);
+        const float stretch = visual.CursorStretch();   // 縦棒になる瞬間は、上下へ大きく伸びる
+        const float top = cy - barTop * bar - stretch;
+        const float bottom = cy + cursorH + (barBottom - cursorH) * bar + stretch;
+        FillRect(scene_, cx + insetX, top + insetY, cx + cursorW - insetX, bottom - insetY,
+                 Col(cursorColor, cursorIntensity_ * (1.0f + (kBarBright - 1.0f) * bar * bar)), 1, kAdd);
     }
 }
 

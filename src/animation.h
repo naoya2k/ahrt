@@ -459,6 +459,24 @@ public:
     float CursorDrawY() const { return cursorY_; }
     // カーソルの幅(セル数。全角の文字の上では 2)
     int CursorCells() const { return cursorCells_; }
+    // 合字の途中(同じ合字の2文字の間)に居るときは、ブロックではなく、文字の境目に立つ細い縦棒にする。
+    // 合字は全体で1つの形なので、1セル分のブロックでは、形の一部を切り取ったように見えるため。
+    // CursorBar は縦棒への変わり具合(0 = ブロック、1 = 縦棒)。描く左端と幅(px)は、その間をつなぐ
+    float CursorBar() const { return cursorBar_; }
+    float CursorBarWidth() const { return std::max(2.0f, std::round(3.0f * cell_.Scale())); }
+    // 縦棒になるときは、いったん上下へ大きく伸びてから、静止時の長さに縮む。いま余分に伸びている長さ(px。上下それぞれ)
+    static constexpr float kStretchHoldTicks = 22.0f;    // 約90ms。ブロックから縦棒になりながら伸びる
+    static constexpr float kStretchEndTicks = 48.0f;     // 200ms。縮み終わる
+    float CursorStretch() const {
+        if(stretchT_ >= kStretchEndTicks) return 0.0f;
+        const float u = std::clamp((stretchT_ - kStretchHoldTicks) / (kStretchEndTicks - kStretchHoldTicks), 0.0f, 1.0f);
+        return 12.0f * cell_.Scale() * cursorBar_ * (1.0f - u * u * (3.0f - 2.0f * u));
+    }
+    float CursorDrawLeft() const { return cursorX_ - std::floor(CursorBarWidth() * 0.5f) * cursorBar_; }
+    float CursorDrawWidth() const {
+        const float block = (float)(cursorCells_ * cell_.width);
+        return block + (CursorBarWidth() - block) * cursorBar_;
+    }
     // カーソルの明滅: 大きな矩形(セルいっぱい)と、少し小さな矩形を 700ms ごとに交互に出す。
     // 5回(1400ms × 5 = 7秒)繰り返したら、大きな矩形のまま止まる。true なら大きな矩形
     static constexpr float kBlinkHalfTicks = 168.0f;   // 700ms
@@ -496,6 +514,7 @@ public:
     float GhostDrawX() const { return ghostX_; }
     float GhostDrawY() const { return ghostY_; }
     int GhostCells() const { return ghostCells_; }
+    bool GhostBar() const { return ghostBar_; }   // 影のカーソルも、合字の途中では縦棒
 
     // 直前の Tick で起きたことの集計。調査用(AHRT_ANIMLOG で記録できる)
     struct TickStats {
@@ -558,6 +577,8 @@ private:
     uint32_t SpawnFirework(char32_t ch, int cells, float x, float y);
     // 合字の形を決め直し、形が変わった合字を光らせる(Tick の中で、文字の状態が決まった後に呼ぶ)
     void UpdateForms(const TerminalScreen& screen, bool animate);
+    // (col, row) の文字と、その左隣の文字が、同じ合字につながっているか(その境目は合字の途中か)
+    bool InsideLigature(const TerminalScreen& screen, int col, int row) const;
     // 合字の継ぎ目(x, y)から、上下へ大きめの火花(色は文字の色 base と虹色を rainbow で混ぜる)
     void SparkLigature(float x, float y, int count, Color base, float rainbow);
     // 並べた結果(文字の並びと書体のハッシュ → 文字ごとの形と、右隣と同じ合字につながっているか)
@@ -607,6 +628,11 @@ private:
     float ghostAlpha_ = 0;              // 影のカーソルの不透明度
     float ghostX_ = 0, ghostY_ = 0;     // 影のカーソルの描く位置(px)
     int ghostCells_ = 1;                // 影のカーソルの幅(セル数。全角の文字の上では 2)
+    float stretchT_ = kStretchEndTicks; // 縦棒になり始めてからの時間(tick)。kStretchEndTicks で伸び縮みは終わり
+    bool barWanted_ = false;            // 前の更新で、カーソルが合字の途中に居た
+    float barHold_ = 0;                 // 縦棒の居る合字が切れたので、離れる動きが済むまで縦棒のままにする残り時間(tick)
+    float awayT_ = 0;                   // カーソルが、落ち着いた位置から離れている時間(tick)
+    bool ghostBar_ = false;             // 影のカーソルが合字の途中に居る(縦棒で描く)
     uint32_t random_ = 0x9E3779B9u;     // 乱数の状態(xorshift)。毎回同じ並びになる
 
     std::unordered_map<GlyphId, VisualGlyph> glyphs_;
@@ -623,5 +649,6 @@ private:
     float hidden_ = 0;                  // カーソルが非表示になっている時間(tick)
     bool cursorDrawn_ = true;
     int cursorCells_ = 1;               // カーソルの幅(セル数)
+    float cursorBar_ = 0;               // 縦棒への変わり具合(0 = ブロック、1 = 合字の途中の縦棒)
     float blinkT_ = 0;                  // カーソルの明滅の経過時間(実時間の tick)
 };

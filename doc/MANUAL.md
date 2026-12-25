@@ -124,6 +124,8 @@ through the rainbow as one shape (the whole ligature the same color at each mome
 then the pieces jump apart and settle back, with a small swell and a short glow in the text's own color. Joining and splitting each have their own `[tuning]` values
 (`ligature.rainbow=0`, or unticking **Rainbow on typed text**, glows in the text's color instead of a rainbow).
 
+While the cursor is inside a ligature, it turns from a block into a thin bar standing between the two characters.
+
 Untick *Use ligatures* in the settings window (or `ligatures=0`) to turn them off.
 
 ## HDR output

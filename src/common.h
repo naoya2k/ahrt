@@ -50,6 +50,7 @@ constexpr Color kSelectionBg = Rgb(38, 79, 120);   // 範囲選択の背景
 constexpr Color kCompositionBg = Rgb(24, 40, 64);        // IME の変換中の文字列の背景(薄い青)
 constexpr Color kCompositionTargetBg = Rgb(60, 116, 172); // そのうち変換中の文節の背景(範囲選択より明るい青)
 constexpr Color kImeCursorColor = Rgb(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル
+constexpr float kBarBright = 3.0f;   // 合字の途中の縦棒のカーソルの明るさ(ブロックの何倍か。細い分、明るくする)
 
 // 太字(SGR 1)の表し方。Light: 線を太くせず、セルの背景との明るさの差を強める(AHRT の表し方)。
 // Heavy: フォントの太字で描く。Bright: 基本の8色(30〜37)を明るい8色(90〜97)にするだけ(Windows Terminal の既定)

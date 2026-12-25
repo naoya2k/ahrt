@@ -2432,6 +2432,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     const float cursorH = cell_.height - cursorBottomCut;
     // 明滅の小さな矩形: 大きな矩形より左右 1px、上下 3px 内側(既定のセルで)
     const float smallInsetX = Px(1.0f), smallInsetY = Px(3.0f);
+    // 縦棒のカーソルは、見つけやすいように上下の行へ少しはみ出させる(加算で重ねるので、隣の行の文字は隠れない)
+    const float barTop = Px(3.0f), barBottom = cell_.height + Px(3.0f);   // セルの上端から上へ、下へ
     const Color cursorColor = imeOn ? kImeCursorColor : kSelectionBg;
 
     // IME の変換中の文字列(on-the-spot): カーソルの位置から重ねる(後ろの端末の文字は押しのけてある)。
@@ -2535,7 +2537,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     // IME で文字を作るモード(ひらがななど)の間は、暖かい色にする。
     // 変換中は、上で文字の後ろに描いたので、ここでは描かない
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-    float cursorW = (float)(visual.CursorCells() * cell_.width);
+    const float cursorW = visual.CursorDrawWidth();   // 合字の途中では細い縦棒
     // 影のカーソル: 落ち着き待ちの間、いまのカーソル位置に出す。押しっぱなしの矢印キーでは本物は止まっていて、
     // 位置を示すのは影だけなので、中身も暗くせず、本物より少し明るい(kGhostBright 倍の)枠と中身で描く
     // (中身を暗くすると、下の文字と見分けにくかった)。本物は枠が無いので、枠で見分ける。
@@ -2545,15 +2547,25 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         float k = std::clamp(visual.GhostAlpha(), 0.0f, 1.0f);
         float gx = std::floor(visual.GhostDrawX() + 0.5f), gy = std::floor(visual.GhostDrawY() + 0.5f);
         float gw = (float)(visual.GhostCells() * cell_.width), gh = cursorH;
+        const bool bar = visual.GhostBar();   // 縦棒は細くて枠と中身を分けられないので、枠の明るさで塗る
+        if(bar) {
+            gw = visual.CursorBarWidth();
+            gx -= std::floor(gw * 0.5f);
+        }
         float edge = std::max(1.0f, std::round(2.0f * cell_.Scale()));   // 枠の太さ(既定のセルで 2px)
-        brush_->SetColor(Col(cursorColor, cursorIntensity * kGhostBright));
-        brush_->SetOpacity(k * kGhostFill);
-        dc_->FillRectangle(D2D1::RectF(gx + edge, gy + edge, gx + gw - edge, gy + gh - edge), brush_);
-        brush_->SetOpacity(k);
-        dc_->FillRectangle(D2D1::RectF(gx, gy, gx + gw, gy + edge), brush_);                     // 上
-        dc_->FillRectangle(D2D1::RectF(gx, gy + gh - edge, gx + gw, gy + gh), brush_);           // 下
-        dc_->FillRectangle(D2D1::RectF(gx, gy + edge, gx + edge, gy + gh - edge), brush_);       // 左
-        dc_->FillRectangle(D2D1::RectF(gx + gw - edge, gy + edge, gx + gw, gy + gh - edge), brush_);   // 右
+        brush_->SetColor(Col(cursorColor, cursorIntensity * kGhostBright * (bar ? kBarBright : 1.0f)));
+        if(bar) {
+            brush_->SetOpacity(k);
+            dc_->FillRectangle(D2D1::RectF(gx, gy - barTop, gx + gw, gy + barBottom), brush_);
+        } else {
+            brush_->SetOpacity(k * kGhostFill);
+            dc_->FillRectangle(D2D1::RectF(gx + edge, gy + edge, gx + gw - edge, gy + gh - edge), brush_);
+            brush_->SetOpacity(k);
+            dc_->FillRectangle(D2D1::RectF(gx, gy, gx + gw, gy + edge), brush_);                     // 上
+            dc_->FillRectangle(D2D1::RectF(gx, gy + gh - edge, gx + gw, gy + gh), brush_);           // 下
+            dc_->FillRectangle(D2D1::RectF(gx, gy + edge, gx + edge, gy + gh - edge), brush_);       // 左
+            dc_->FillRectangle(D2D1::RectF(gx + gw - edge, gy + edge, gx + gw, gy + gh - edge), brush_);   // 右
+        }
     }
     // 明るさを測る「見ている所」の中心: カーソルの中心(変換中は変換中の文字列のカーソル)
     around_ = false;
@@ -2564,16 +2576,21 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         aroundY_ = (c.row + 0.5f) * cell_.height - lift;
     } else if(!composing && visual.CursorDrawn()) {
         around_ = true;
-        aroundX_ = visual.CursorDrawX() + cursorW * 0.5f;
+        aroundX_ = visual.CursorDrawLeft() + cursorW * 0.5f;
         aroundY_ = visual.CursorDrawY() + cell_.height * 0.5f - lift;
     }
     if(!composing && visual.CursorDrawn()) {
-        float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
-        float insetX = visual.CursorLarge() ? 0.0f : smallInsetX;
+        float cx = std::floor(visual.CursorDrawLeft() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
+        // 縦棒は細いので、明滅の小さな矩形でも左右は削らない。細い分、明るくして見つけやすくする
+        const float bar = visual.CursorBar();
+        float insetX = visual.CursorLarge() ? 0.0f : smallInsetX * (1.0f - bar);
         float insetY = visual.CursorLarge() ? 0.0f : smallInsetY;
-        brush_->SetColor(Col(cursorColor, cursorIntensity));
+        brush_->SetColor(Col(cursorColor, cursorIntensity * (1.0f + (kBarBright - 1.0f) * bar * bar)));
         brush_->SetOpacity(1.0f);
-        dc_->FillRectangle(D2D1::RectF(cx + insetX, cy + insetY, cx + cursorW - insetX, cy + cursorH - insetY),
+        const float stretch = visual.CursorStretch();   // 縦棒になる瞬間は、上下へ大きく伸びる
+        const float top = cy - barTop * bar - stretch;
+        const float bottom = cy + cursorH + (barBottom - cursorH) * bar + stretch;
+        dc_->FillRectangle(D2D1::RectF(cx + insetX, top + insetY, cx + cursorW - insetX, bottom - insetY),
                            brush_);
     }
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);

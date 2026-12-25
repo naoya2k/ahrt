@@ -1017,6 +1017,106 @@ int main() {
             CHECK(vk.stats.ligatures == 0 && vk.seamsX.empty());
         }
 
+        // カーソル: 合字の途中(2文字の間)では細い縦棒、合字の先頭・後ろ・合字の境目ではブロック
+        for(int effects = 0; effects < 2; ++effects) {
+            Term tc;
+            VisualTerminal vc;
+            vc.shapeRun = v.shapeRun;
+            if(!effects) {   // 合字の効果を全部切っても、形は同じように変わる
+                LigatureConfig& lc = vc.config.ligature;
+                lc.popScale = lc.split.popScale = lc.glowIntensity = lc.split.glowIntensity = 0;
+                lc.rainbow = lc.split.rainbow = 0;
+                lc.sparks = lc.split.sparks = 0;
+            }
+            auto barAt = [&](const char* move) {
+                tc.Feed(move);
+                for(int i = 0; i < 200; ++i) vc.Tick(tc.screen, 4);
+                return vc.CursorBar();
+            };
+            CHECK(barAt("a->b") == 0.0f);
+            CHECK(barAt("\x1b[1;2H") == 0.0f && vc.CursorDrawWidth() == (float)kCellWidth);   // 「-」の上(合字の先頭)
+            tc.Feed("\x1b[1;3H");                                                              // 「-」と「>」の間
+            vc.Tick(tc.screen, 4);
+            CHECK(vc.GhostAlpha() < 1.0f);              // 1回動いただけなら、影は出さない(形の変化を隠すので)
+            float last = 0.0f, longest = 0.0f;
+            int between = 0;                            // 縦棒へは、何コマもかけて、戻らずに変わる
+            for(int i = 0; i < 60; ++i) {
+                vc.Tick(tc.screen, 4);
+                CHECK(vc.CursorBar() >= last && vc.GhostAlpha() < 1.0f);
+                last = vc.CursorBar();
+                longest = std::max(longest, vc.CursorStretch());
+                if(last > 0.0f && last < 1.0f) ++between;
+            }
+            CHECK(last == 1.0f && between >= 6);
+            CHECK(longest > 5.0f && vc.CursorStretch() == 0.0f);   // いったん伸びて、静止時の長さに戻る
+            CHECK(vc.CursorDrawWidth() == vc.CursorBarWidth());
+            CHECK(vc.CursorDrawWidth() == vc.CursorBarWidth() && vc.CursorDrawWidth() < kCellWidth * 0.5f);
+            CHECK(std::fabs(vc.CursorDrawLeft() + vc.CursorDrawWidth() * 0.5f - 2 * kCellWidth) <= 1.0f);
+            CHECK(barAt("\x1b[1;4H") == 0.0f);          // 「b」の上(合字の後ろ)
+            // 離れた所から来るときは、落ち着くのを待つ。その間も動き続けていれば影が出て、合字の途中では縦棒になる
+            barAt("\x1b[1;12H");
+            tc.Feed("\x1b[1;11H");
+            vc.Tick(tc.screen, 4);
+            tc.Feed("\x1b[1;3H");
+            vc.Tick(tc.screen, 4);
+            CHECK(vc.GhostAlpha() == 1.0f && vc.GhostBar());
+        }
+        // カーソル: 縦棒の居る合字に空白を打って切ったら、離れる動きの間は縦棒のまま。済んだらブロックへ戻る
+        {
+            Term ts;
+            VisualTerminal vs;
+            vs.shapeRun = [](const char32_t* text, int n, int, uint16_t* forms) {
+                auto dash = [&](int i) { return i >= 0 && i < n && text[i] == U'-'; };
+                for(int i = 0; i < n; ++i)
+                    forms[i] = dash(i) ? (dash(i - 1) && dash(i + 1) ? 501 : dash(i + 1) ? 500 : dash(i - 1) ? 502 : 0) : 0;
+            };
+            ts.Feed("------\x1b[1;4H");
+            for(int i = 0; i < 200; ++i) vs.Tick(ts.screen, 4);
+            CHECK(vs.CursorBar() == 1.0f);
+            ts.Feed(" ---\b\b\b");   // 真ん中に空白を入れる(readline の挿入と同じ)
+            const int hold = (int)(vs.config.ligature.split.glowTicks / 4);
+            for(int i = 0; i < hold; ++i) {
+                vs.Tick(ts.screen, 4);
+                if(i == 0) {
+                    CHECK(vs.stats.ligatureSplits > 0);
+                    // 分かれた左右とも、切れた扱い(同じ文字の取り違えで、つながったと判定しない)
+                    for(int col : {0, 1, 2, 4, 5, 6}) {
+                        const AnimState& a = vs.Find(ts.screen.CellAt(col, 0).id)->Anim(AnimKind::Ligature);
+                        CHECK(!a.active || a.split);
+                        CHECK(!a.active || (col < 3 ? a.spread < 0.0f : a.spread > 0.0f));   // 隙間は、空白を打った所に開く
+                        CHECK(!a.active || std::fabs(col * kCellWidth + a.fromX - 3.5f * kCellWidth) < 1e-3f);   // ふくらむ支点も
+                    }
+                    CHECK(vs.seamsX.size() == 1 && std::fabs(vs.seamsX[0] - 3.5f * kCellWidth) < 1e-3f);
+                }
+                CHECK(vs.CursorBar() == 1.0f && vs.GhostAlpha() == 0.0f && vs.CursorStretch() == 0.0f);
+            }
+            CHECK(vs.CursorDrawX() == 4 * kCellWidth);
+            bool animating = true;
+            int frames = 0;
+            while(animating && frames < 500) { animating = vs.Tick(ts.screen, 4); ++frames; }
+            CHECK(vs.CursorBar() == 0.0f && !animating);
+        }
+        // カーソル: 長い合字(「--------」)の中を押しっぱなしで動くとき、影は出ず、縦棒が止まらずに進む
+        {
+            Term tl;
+            VisualTerminal vl;
+            vl.shapeRun = [](const char32_t* text, int n, int, uint16_t* forms) {
+                for(int i = 0; i < n; ++i) forms[i] = text[i] == U'-' ? 500 : 0;
+            };
+            tl.Feed("--------\x1b[1;2H");
+            for(int i = 0; i < 200; ++i) vl.Tick(tl.screen, 4);
+            CHECK(vl.CursorBar() == 1.0f);
+            float x = vl.CursorDrawX();
+            for(int key = 0; key < 5; ++key) {
+                tl.Feed("\x1b[C");
+                for(int i = 0; i < 2; ++i) {   // 33ms ごとに1セル
+                    vl.Tick(tl.screen, 4);
+                    CHECK(vl.CursorDrawX() > x + 0.5f && vl.CursorDrawX() < x + kCellWidth * 0.75f);
+                    CHECK(vl.GhostAlpha() == 0.0f && vl.CursorBar() == 1.0f && vl.CursorStretch() == 0.0f);
+                    x = vl.CursorDrawX();
+                }
+            }
+        }
         // 一度に出た合字(cat の出力など)は光らない
         Term t2;
         VisualTerminal v2;

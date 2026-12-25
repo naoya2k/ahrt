@@ -1662,6 +1662,13 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 
     // 合字の形を決め直す(文字の状態の入れ替えが済んだ後に見る)
     UpdateForms(screen, appear != AnimKind::Bulk);
+    // 縦棒の居る合字が切れた(「-----」の途中に空白を打ったなど)ら、離れる動きと光が済むまでは縦棒のままにする。
+    // すぐブロックに戻すと、離れていく文字の上に重なって、分かれる様子が見えにくい
+    if(barHold_ > 0.0f) barHold_ -= dt;
+    if(barWanted_ && stats.ligatureSplits > 0) {
+        const LigatureConfig::Split& sp = config.ligature.split;
+        barHold_ = std::max(sp.separate > 0.0f ? sp.settleTicks : 0.0f, sp.glowTicks);
+    }
 
     // 待っていた合字の火花のうち、時刻が来たものを出す(文字が合体した瞬間)
     for(size_t i = 0; i < pendingSparks_.size();) {
@@ -1876,11 +1883,18 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         } else {
             candAge_ += dt;
         }
+        // 合字の途中への、または途中からの、すぐ隣への移動は、落ち着くのを待たない。待つと、影の縦棒が先に次の境目へ
+        // 跳び、本物が後から追いかけて、動きが途切れて見える(「-----」の中を矢印キーで動くとき)。
+        // 待つのは、更新の途中の一瞬の移動(モードラインなど、離れた所へ動く)を無視するためなので、隣なら困らない
+        const bool nearby = candRow_ == targetRow_ && std::abs(candCol_ - targetCol_) <= 2 &&
+            (barHold_ > 0.0f || InsideLigature(screen, candCol_, candRow_) ||
+             InsideLigature(screen, targetCol_, targetRow_));
         if((candCol_ != targetCol_ || candRow_ != targetRow_) &&
-           candAge_ >= config.cursorSettleTicks) {
+           (nearby || candAge_ >= config.cursorSettleTicks)) {
             // 目標が動いたら(距離にかかわらず)、滑っていく間、軌跡に火花を撒く。
             // 撒く数は通った長さに比例するので、1セルの移動なら数粒だけ
             cursorTrail_ = true;
+            if(!nearby) barHold_ = 0.0f;   // 離れた所へ移ったら、切れた合字とはもう関係ない
             targetCol_ = candCol_;
             targetRow_ = candRow_;
             blinkT_ = 0;   // 動いたら明滅をやり直す
@@ -1898,6 +1912,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         const TerminalCell& under = screen.CellAt(targetCol_, targetRow_);
         if(under.width == 2 && targetCol_ + 1 < screen.Columns()) cursorCells_ = 2;
     }
+    const float barGoal = barHold_ > 0.0f || InsideLigature(screen, targetCol_, targetRow_) ? 1.0f : 0.0f;
     // 明滅(大きな矩形と少し小さな矩形の交互)は実時間で進める。決まった回数で止まる
     if(cursorDrawn_ && CursorBlinking()) {
         blinkT_ += realDt;
@@ -1907,8 +1922,11 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // カーソルも滑らかに追従(dt に依存しない指数減衰: 4tickあたり config.follow)
     float cx = (float)(targetCol_ * cell_.width);
     float cy = (float)(targetRow_ * cell_.height);
+    // 縦棒の間と、ブロックとの間で形が変わる間は、少しゆっくり動かす。変わっていく様子が見え、
+    // キーを押しっぱなしにしたときも、1セルごとに止まらず、つながって動いて見える
+    const float followRate = config.follow * (cursorBar_ > 0.0f || barGoal > 0.0f ? 0.65f : 1.0f);
     float cursorFollow = (config.cursorSmooth && config.slideEnabled)
-        ? 1.0f - std::pow(1.0f - config.follow, dt / kTicksPerFrame60)
+        ? 1.0f - std::pow(1.0f - followRate, dt / kTicksPerFrame60)
         : 1.0f;
     float prevX = cursorX_, prevY = cursorY_;
     cursorX_ += (cx - cursorX_) * cursorFollow;
@@ -1916,6 +1934,19 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     if(std::fabs(cx - cursorX_) < 0.3f) cursorX_ = cx;
     if(std::fabs(cy - cursorY_) < 0.3f) cursorY_ = cy;
     if(cursorX_ != cx || cursorY_ != cy) animating = true;
+    // ブロックと縦棒の間も、なめらかに変える。縦棒になるときは位置と同じ速さ、ブロックに戻るときはもっとゆっくり
+    const float barFollow = cursorFollow >= 1.0f ? 1.0f
+        : 1.0f - std::pow(1.0f - config.follow * (barGoal > 0.0f ? 0.65f : 0.4f), dt / kTicksPerFrame60);
+    cursorBar_ += (barGoal - cursorBar_) * barFollow;
+    if(std::fabs(barGoal - cursorBar_) < 0.03f) cursorBar_ = barGoal;
+    if(cursorBar_ != barGoal || barHold_ > 0.0f) animating = true;
+    // 縦棒になり始めたら、伸び縮みを始める(同じ合字の中で境目を移るだけなら、伸ばさない)
+    if(barGoal > 0.0f && !barWanted_ && config.cursorSmooth && config.slideEnabled) stretchT_ = 0.0f;
+    barWanted_ = barGoal > 0.0f;
+    if(stretchT_ < kStretchEndTicks) {
+        stretchT_ += dt;
+        animating = true;
+    }
 
     // 大きく動いている間は、この更新で通った区間に火花を撒く(彗星の尾)。着いたら終わり
     if(cursorTrail_) {
@@ -1933,7 +1964,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         bellActive_ = true;
         bellT_ = 0;
         const float kTowardCenter = 0.3f;
-        float curX = cursorX_ + cursorCells_ * cell_.width * 0.5f;   // ブロックの真ん中
+        float curX = CursorDrawLeft() + CursorDrawWidth() * 0.5f;   // カーソルの真ん中
         float curY = cursorY_ + cell_.height * 0.5f;
         float w = screen.Columns() * (float)cell_.width, h = screen.Rows() * (float)cell_.height;
         float midX = w * 0.5f, midY = h * 0.5f;
@@ -1995,7 +2026,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 一瞬しか居ない位置(emacs がモードラインの行番号を書きに行く間など)でも、そのまま出してよい
     bool away = cursorShown && (candCol_ != targetCol_ || candRow_ != targetRow_);
     const float ghostOpacity = 1.0f;   // 描き方(枠は本物と同じ明るさ、中は暗く)は描画の層が決める
-    if(away) {
+    // ただし、ブロックと縦棒の間で形が変わる移動では、1回動いただけなら出さない。影が先に変わった後の形を
+    // 見せてしまい、本物の形がなめらかに変わる様子が隠れるため。離れたまま動き続けていれば(押しっぱなし)出す
+    awayT_ = away ? awayT_ + dt : -dt;
+    const bool movedAgain = awayT_ > candAge_ + 0.01f;
+    const bool reshapes = away && InsideLigature(screen, candCol_, candRow_) != (barGoal > 0.0f);
+    if(away && (!reshapes || movedAgain || ghostAlpha_ >= ghostOpacity)) {
         ghostAlpha_ = ghostOpacity;
         ghostX_ = (float)(candCol_ * cell_.width);
         ghostY_ = (float)(candRow_ * cell_.height);
@@ -2003,6 +2039,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         ghostCells_ = 1;
         if(candRow_ >= 0 && candRow_ < screen.Rows() && candCol_ >= 0 && candCol_ + 1 < screen.Columns() &&
            screen.CellAt(candCol_, candRow_).width == 2) ghostCells_ = 2;
+        ghostBar_ = InsideLigature(screen, candCol_, candRow_);
     } else if(ghostAlpha_ > 0.0f) {
         // 薄れて消える間は、最後に居たセルのまま
         ghostAlpha_ = std::max(0.0f, ghostAlpha_ - ghostOpacity * dt / 24.0f);   // 24tick(100ms)で消える
@@ -2256,6 +2293,17 @@ void VisualTerminal::ResetForms() {
     }
 }
 
+bool VisualTerminal::InsideLigature(const TerminalScreen& screen, int col, int row) const {
+    if(!shapeRun || row < 0 || row >= screen.Rows() || col < 1 || col >= screen.Columns()) return false;
+    const GlyphId left = screen.CellAt(col - 1, row).id, right = screen.CellAt(col, row).id;
+    if(!left || !right) return false;
+    auto l = glyphs_.find(left), r = glyphs_.find(right);
+    if(l == glyphs_.end() || r == glyphs_.end()) return false;
+    if(formCacheJoins_) return l->second.joinRight == right;
+    // 合字の効果を全部切っているときは、つながりを確かめていない。両方とも置き換わった形なら、つながっているとみなす
+    return l->second.form && r->second.form;
+}
+
 // animate: 形の変化を合字の出来事として光らせるか。2行以上の書き直し(bulk。emacs のページ送りなど)では光らせない。
 // ConPTY は行の書き直しで、前と同じ文字をその場に残すので、残った文字の隣が変わって形が変わる。
 // それは打っている途中の合字ではない(画面が入れ替わっただけ)
@@ -2444,6 +2492,38 @@ void VisualTerminal::UpdateForms(const TerminalScreen& screen, bool animate) {
                     if(g.joinLeft && g.joinLeft != newLeft && indexOf(g.joinLeft) < 0)    // 左の相手が消えた
                         addSeam((start + i) * w, true, i);
                 }
+                // 同じ文字の続き(「-------」)の途中に空白を入れると、どの「-」がどこへ動いたかを取り違えて、隣の相手が
+                // 入れ替わって見えることがある。すると、切れただけなのに「つながった」継ぎ目も見つかる。
+                // 合字に新しい文字が無く、並びの中のつながりの数が減ったなら、起きたのは切れたことだけとみなす
+                int linksBefore = 0, linksAfter = 0;
+                bool fresh = false;
+                for(int i = 0; i < n; ++i) {
+                    if(!ids[i]) continue;
+                    if(forms[i] && !known[i]) fresh = true;
+                    if(glyphs_[ids[i]].joinRight) ++linksBefore;
+                    if(joined(i)) ++linksAfter;
+                }
+                const bool onlySplit = !fresh && linksAfter < linksBefore;
+                if(onlySplit) {
+                    // 切れた所も、入れ替わった相手からではなく、並びから求め直す: 右につながっていた文字と、その次に来る、
+                    // 左につながっていた文字が、いまはつながっていない所(見つからなければ、相手から求めたものを使う)
+                    std::vector<Seam> found;
+                    found.swap(seams);
+                    for(int i = 0; i < n; ++i) {
+                        if(!ids[i] || joined(i) || !glyphs_[ids[i]].joinRight) continue;
+                        for(int k = i + 1; k < n; ++k) {
+                            if(!ids[k]) continue;
+                            const VisualGlyph& r = glyphs_[ids[k]];
+                            if(!r.joinLeft && !r.joinRight) continue;   // 間に入った空白や文字
+                            if(r.joinLeft) addSeam(((start + i + 1) + (start + k)) * w * 0.5f, true, i);
+                            break;
+                        }
+                    }
+                    if(seams.empty()) {
+                        seams.swap(found);
+                        std::erase_if(seams, [](const Seam& sm) { return !sm.split; });
+                    }
+                }
                 // 合字ごとに、つながったのか切れたのかを決める(つながった継ぎ目が1つでもあれば、つながった)。
                 // 継ぎ目が見つからなかった合字は、今も置き換わった形の文字があればつながった扱いで、真ん中から
                 const float cy = (float)(y * cell_.height) + cell_.height * 0.5f;
@@ -2451,7 +2531,7 @@ void VisualTerminal::UpdateForms(const TerminalScreen& screen, bool animate) {
                     bool join = false, split = false;
                     for(const Seam& sm : seams)
                         if(sm.x >= gr.left - w * 0.5f && sm.x <= gr.right + w * 0.5f) (sm.split ? split : join) = true;
-                    if(!join && !split) {
+                    if(!join && !split && !onlySplit) {
                         for(int j = gr.a; j <= gr.b; ++j)
                             if(forms[j]) join = true;
                         addSeam((gr.left + gr.right) * 0.5f, !join, gr.a);
@@ -2476,6 +2556,9 @@ void VisualTerminal::UpdateForms(const TerminalScreen& screen, bool animate) {
                         for(const Seam& sm : seams)
                             if(sm.split && sm.x >= gr.left - w * 0.5f && sm.x <= gr.right + w * 0.5f) { sum += sm.x; ++count; }
                         if(count > 0) spreadCenter = sum / count;
+                        // 2文字以上のかたまりが残ったら、ふくらむ支点も切れ目にする。真ん中を支点にすると、
+                        // 切れ目の側へもふくらんで、開くはずの隙間を埋めてしまう
+                        if(count > 0 && gr.b > gr.a) center = spreadCenter;
                     }
                     const float merge = config.ligature.MergeTicks();
                     for(int j = gr.a; j <= gr.b; ++j) {
