@@ -487,7 +487,7 @@ int main() {
         CHECK(bornOf(0, 1) == AnimKind::Burst && bornOf(0, 2) == AnimKind::Burst);
         t.Feed("\r\n" + std::string(20, 'p') + "\r\n" + std::string(20, 'q'));   // 40文字 → 2行以上
         v.Tick(t.screen, 4);
-        CHECK(bornOf(0, 3) == AnimKind::Bulk && bornOf(0, 4) == AnimKind::Bulk);
+        CHECK(bornOf(0, 3) == AnimKind::Bulk && bornOf(0, 4) == AnimKind::Burst);   // 最後のカーソルの行だけは数文字
         t.Feed("\x1b[3;2H");                                 // カーソルを3行目の z の右へ戻す
         t.Feed("あ");                                        // 全角1文字も1文字
         v.Tick(t.screen, 4);
@@ -3260,6 +3260,59 @@ int main() {
             compose(app2, U"\u3042");
             run(app2, 30);
             CHECK(app2.visual.LiftPx() == 0);
+        }
+    }
+    Test("出現: 先に届いた1行目は続きの Bulk にまとめ、最後のプロンプトの行は Burst にする");
+    {
+        struct Scene {
+            NullDisplay display;
+            App app;
+            Scene() {
+                app.display = &display;
+                app.settings.columns = 40;
+                app.screen.Resize(40, 10);
+                app.UseVirtualClock();
+                app.Start();
+            }
+            void Frames(int n) { while(n-- > 0) { app.AdvanceVirtualClock(1.0 / 60); app.NeedsDraw(); app.Frame(true); } }
+            const VisualGlyph& At(int col, int row) { return *app.visual.Find(app.screen.CellAt(col, row).id); }
+        };
+        const std::string rest = "second line of the output\r\nthird line of the output\r\n";
+        {   // 1行目だけが1フレーム早く届く。プロンプトは続きと同じ更新で届く
+            Scene s;
+            s.app.OnOutput("first line of the output\r\n");
+            s.Frames(1);
+            CHECK(s.At(0, 0).born == AnimKind::Burst && s.At(0, 0).fireAtStart);
+            s.app.OnOutput(rest + "$ prompt> ");
+            s.Frames(1);
+            CHECK(s.app.visual.stats.joinedBulk == 20);
+            CHECK(s.At(0, 0).born == AnimKind::Bulk && !s.At(0, 0).fireAtStart && s.At(23, 0).born == AnimKind::Bulk);
+            CHECK(!s.At(0, 0).Anim(AnimKind::Burst).active);
+            CHECK(s.At(0, 1).born == AnimKind::Bulk && s.At(0, 2).born == AnimKind::Bulk);
+            CHECK(s.At(0, 3).born == AnimKind::Burst && s.At(0, 3).fireAtStart);
+            CHECK(s.app.visual.stats.fireworks == 2);   // すぐ出るのは、出力のいちばん下の行の両端だけ
+        }
+        {   // 1行目の効果が始まった後に届いた続きとは、まとめない
+            Scene s;
+            s.app.OnOutput("first line of the output\r\n");
+            s.Frames(12);
+            s.app.OnOutput(rest);
+            s.Frames(1);
+            CHECK(s.At(0, 0).born == AnimKind::Burst && s.app.visual.stats.joinedBulk == 0);
+        }
+        {   // 間に空いた行があれば、まとめない
+            Scene s;
+            s.app.OnOutput("first line of the output\r\n");
+            s.Frames(1);
+            s.app.OnOutput("\r\n" + rest);
+            s.Frames(1);
+            CHECK(s.At(0, 0).born == AnimKind::Burst);
+        }
+        {   // 代替画面では、カーソルの行も Bulk のまま
+            Scene s;
+            s.app.OnOutput("\x1b[?1049h\x1b[H" + rest + "status line of the app");
+            s.Frames(1);
+            CHECK(s.At(0, 2).born == AnimKind::Bulk);
         }
     }
     Test("スクロール: 同じ文字ばかりの行が並んでいても、動いた範囲を狭く取り違えない");

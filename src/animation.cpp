@@ -1483,9 +1483,9 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 新しく書かれた文字の量で、出現の種別を決める(1文字 / 1行の数文字 / 2行以上)。
     // 行が続いているか(いちばん上からいちばん下までの行が全部ある)も見る
     bool rowsContiguous = true;
+    int top = INT_MAX, bottom = INT_MIN;   // 書かれた、いちばん上の行と、いちばん下の行
     if(writtenRows >= 2) {
         std::unordered_set<int> rows;
-        int top = INT_MAX, bottom = INT_MIN;
         for(GlyphId id : written) {
             int r = (int)std::lround(glyphs_[id].y / cell_.height);
             rows.insert(r);
@@ -1499,12 +1499,50 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // 花火は全部の文字からではなく、選んだ文字(burstFire)からだけ出す
     std::unordered_set<GlyphId> burstFire;
     if(appear == AnimKind::Burst) sweepRows(written, config.burst.startDelayTicks, &burstFire);
+    // 2行以上の出現でも、いちばん下の行がカーソルの行(次のプロンプト)なら、その行だけは Burst にする。
+    // プロンプトが出力と同じ更新で届くか、後から1行だけで届くかは ConPTY の都合で変わるので、どちらでも同じに見せる。
+    // 代替画面(emacs、less など)のカーソルの行は、プロンプトではないので分けない
+    std::unordered_set<GlyphId> promptGlyphs;
+    if(appear == AnimKind::Bulk) {
+        if(!screen.AlternateScreen() && screen.ViewOffset() == 0 && screen.CursorX() > 0 && screen.CursorY() == bottom) {
+            std::vector<GlyphId> prompt;
+            for(GlyphId id : written)
+                if((int)std::lround(glyphs_[id].y / cell_.height) == bottom) prompt.push_back(id);
+            sweepRows(prompt, config.burst.startDelayTicks, &burstFire);
+            promptGlyphs.insert(prompt.begin(), prompt.end());
+        }
+        // 出力の1行目だけが先に届いて Burst になり、すぐ後に続きの行が届いたとき: 1行目の効果がまだ始まって
+        // いなければ(ひと呼吸おいている間なら)、続きと同じ Bulk に変え、花火も取り消す
+        struct Waiting { std::vector<GlyphId> ids; bool started = false; };
+        std::unordered_map<int, Waiting> waiting;
+        for(auto& kv : glyphs_) {
+            VisualGlyph& g = kv.second;
+            if(!g.seen || g.Dying() || g.born != AnimKind::Burst || !g.Anim(AnimKind::Burst).active) continue;
+            Waiting& w = waiting[(int)std::lround(g.y / cell_.height)];
+            if(g.Anim(AnimKind::Burst).t < 0.0f) w.ids.push_back(kv.first); else w.started = true;
+        }
+        for(int row = top - 1; row >= 0; --row) {
+            auto w = waiting.find(row);
+            if(w == waiting.end() || w->second.started) break;
+            for(GlyphId id : w->second.ids) {
+                VisualGlyph& g = glyphs_[id];
+                g.Anim(AnimKind::Burst) = AnimState{};
+                g.fireAtStart = false;
+                StartAnim(g, AnimKind::Bulk, config);
+                g.born = AnimKind::Bulk;
+                g.bornTick = tickCount_;
+                if(g.lit) g.lightT = 0.0f;
+                ++stats.joinedBulk;
+            }
+        }
+    }
     for(GlyphId id : written) {
         VisualGlyph& g = glyphs_[id];
+        const AnimKind kind = promptGlyphs.count(id) ? AnimKind::Burst : appear;
         auto d = delays.find(id);
-        StartAnim(g, appear, config, 0, 0, d == delays.end() ? 0.0f : d->second);
-        g.Anim(appear).keyword = keywordWritten.count(id) != 0;
-        g.born = appear;
+        StartAnim(g, kind, config, 0, 0, d == delays.end() ? 0.0f : d->second);
+        g.Anim(kind).keyword = keywordWritten.count(id) != 0;
+        g.born = kind;
         g.bornTick = tickCount_;
         // 光る絵文字は、出現の効果が始まるのと同時に光り始める(時間差で始まる文字は、その分遅らせる)
         if(EmojiLightOf(g.ch)) {
@@ -1574,7 +1612,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //     その文字の効果が始まる(t が 0 になる)ときに出す。行の左から順に発火していく
     //   * 2行以上の出現: カーソルのある行を除いて、いちばん下の行の、左端と右端の文字から。
     //     出力は上から順に届き、最後に書かれるのは下の行で、目もカーソルのある下のほうを見ている。
-    //     カーソルの行は、たいてい次のプロンプト(コマンドの出力と同じ更新で届くことが多い)なので外す。
+    //     カーソルの行は、たいてい次のプロンプト(コマンドの出力と同じ更新で届くことが多い)なので外す
+    //     (主画面のプロンプトの行は、上で Burst にしてあり、ここには来ない)。
     //     カーソルの行にしか書かれていなければ、その行から
     //   * カラーの絵文字: 1行の数文字の出現では、全部の絵文字から(間引くと、光る絵文字なのに火花が
     //     出ないものが混ざり、絵文字の色の火花だと気づきにくい)。2行以上の出現では、下の行から順に

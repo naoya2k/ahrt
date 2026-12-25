@@ -526,6 +526,7 @@ public:
         int ligatureQuietTyped = 0; // 合字をつないだので、打った文字の効果(ふくらみ・花火)をやめた文字の数
         int shapedRuns = 0;     // 合字のために新しく並べた(覚えていなかった)文字の並びの数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
+        int joinedBulk = 0;     // 先に届いて Burst を待っていたが、続きの行と同じ Bulk に変えた文字の数
         int liftTraded = 0;     // 画面の持ち上げと引き換えにした、本物のスクロールの行数
         int scrollNarrowed = 0;        // 端末のスクロールの範囲を、実際に動いた行に絞った数(ConPTY が画面全体をスクロールしたとき)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
