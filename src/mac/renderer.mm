@@ -1023,9 +1023,10 @@ void MetalRenderer::PushQuad(Layer& layer, const Corners& p, const float uv[4][2
     if(layer.batches.empty() || layer.batches.back().blend != blend || layer.batches.back().image != image)
         layer.batches.push_back({blend, image, layer.vertices.size(), 0});
     static const int order[6] = {0, 1, 2, 2, 1, 3};
+    const float clipTop = clip.top - lift_, clipBottom = clip.bottom - lift_;
     for(int i : order) {
-        layer.vertices.push_back({p.x[i], p.y[i], uv[i][0], uv[i][1], color.r, color.g, color.b, alpha,
-                                  (float)kind, param, clip.top, clip.bottom, e0, e1, e2, e3});
+        layer.vertices.push_back({p.x[i], p.y[i] - lift_, uv[i][0], uv[i][1], color.r, color.g, color.b, alpha,
+                                  (float)kind, param, clipTop, clipBottom, e0, e1, e2, e3});
     }
     layer.batches.back().count += 6;
 }
@@ -1265,6 +1266,8 @@ void MetalRenderer::DrawUnderlines(const TerminalScreen& screen) {
 
 // HDR の絵に描くもの(win32/renderer.cpp の DrawScene と同じ中身・順番)
 void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection) {
+    const float lift = visual.LiftPx();
+    lift_ = lift;
     // セルの背景と選択
     for(int y = 0; y < screen.Rows(); ++y) {
         for(int x = 0; x < screen.Columns(); ++x) {
@@ -1436,6 +1439,8 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         FillDisc(scene_, p.x, p.y, p.radius, c, std::clamp(p.alpha, 0.0f, 1.0f), p.stretch, p.thin, p.angle);
     }
 
+    lift_ = 0;   // ベルとミニマップは、ウインドウに付いたもの
+
     // ベル
     BellDraw bell = visual.Bell();
     leak_ = LeakParams{};
@@ -1507,6 +1512,8 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         FillRect(scene_, (float)width_ - 5, 0, (float)width_, h, c, 0.15f, kOver);
         FillRect(scene_, (float)width_ - 5, top, (float)width_, std::min(h, bottom), c, 0.7f, kOver);
     }
+
+    lift_ = lift;
 
     // カーソルと IME の飾り
     const float s = cell_.Scale();
@@ -1616,7 +1623,7 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         const CompositionCell& c = compCells_[std::clamp(comp.caret, 0, (int)comp.text.size())];
         around_ = true;
         aroundX_ = (c.col + c.cells * 0.5f) * cell_.width;
-        aroundY_ = (c.row + 0.5f) * cell_.height;
+        aroundY_ = (c.row + 0.5f) * cell_.height - lift;
     } else if(!composing && visual.CursorDrawn()) {
         around_ = true;
         aroundX_ = visual.CursorDrawLeft() + cursorW * 0.5f;
@@ -1633,6 +1640,7 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
         FillRect(scene_, cx + insetX, top + insetY, cx + cursorW - insetX, bottom - insetY,
                  Col(cursorColor, cursorIntensity_ * (1.0f + (kBarBright - 1.0f) * bar * bar)), 1, kAdd);
     }
+    lift_ = 0;
 }
 
 // ---------------------------------------------------------------------------

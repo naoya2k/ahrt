@@ -45,6 +45,7 @@ public:
     void Draw(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection) override;
     void WaitForFrame() override {}
     void ExpectChange() override { settleFrames_ = kReadbackCount + 1; }
+    bool SupportsLift() const override { return true; }
     void SetTimeScale(float scale) override { exposureTimeScale_ = scale; }
     bool CompositionAnimating() const override { return compAnimating_; }
     bool ExposureAdapting() const override {
@@ -115,6 +116,9 @@ private:
     // 四角形の 4 隅(左上・右上・左下・右下の順)と、その uv
     struct Corners { float x[4], y[4]; };
     struct Clip { float top, bottom; };
+    // 画面の持ち上げ(VisualTerminal::LiftPx)。PushQuad が四角形と切り抜きの範囲を、この px だけ上へずらす。
+    // 画面に付いたもの(ベル、ミニマップ)と、シーン以外(HDR の札)を描く間は 0
+    float lift_ = 0;
     static constexpr Clip kNoClip{-1e9f, 1e9f};
     void PushQuad(Layer& layer, const Corners& p, const float uv[4][2], Rgb3 color, float alpha, Kind kind,
                   Blend blend, Image image = kNoImage, float param = 0, Clip clip = kNoClip,
