@@ -1810,13 +1810,40 @@ int main() {
         BellDraw d = v.Bell();
         CHECK(d.active && d.intensity > 1 && d.radius > 0 && d.edge > 0 && d.leak > 0);
         CHECK(d.blobs[0].rx > 0 && d.blobs[1].rx > 0);      // 光漏れの光が2つ
+        {   // 爆風: 縮んだ状態から始まり、0.05 秒で爆発して 0.09 秒までに膨らみきり、後は戻るだけ(行き来しない)。光が消えた後も残り、1 秒でちょうど 0。強さ 0 では出ない
+            float peak = 0, peakAt = 0, last = 0, low = 0;
+            int turns = 0;
+            for(float at = 1; at < 240; at += 1) {
+                BellDraw b;
+                CHECK(BellAt(at, b));
+                b.active = true;
+                ShockWave s = BellShockAt(b, 800, 500, 1, 0.3f, 140, 8);
+                if(s.zoom > peak) { peak = s.zoom; peakAt = at; }
+                if(at > peakAt && last > 0 && s.zoom > last) ++turns;
+                low = std::min(low, s.zoom);
+                last = s.zoom;
+                CHECK(at < 40 || s.zoom >= 0);   // 縮むのは始まりだけ
+                CHECK(BellShockAt(b, 800, 500, 1, 0, 140, 8).zoom == 0);
+            }
+            CHECK(turns == 0);
+            CHECK(peak > 0.2f && peakAt > 18 && peakAt < 26);
+            CHECK(low < -0.05f && low > -0.1f);
+            BellDraw early, late;   // 戻りは、はじめ勢いよく、後はゆっくり
+            CHECK(BellAt(peakAt + 30, early) && early.shock > 0.35f && early.shock < 0.5f);
+            CHECK(BellAt(peakAt + 90, late) && late.shock > 0.03f);
+            BellDraw b;
+            CHECK(BellAt(5, b) && b.shock < 0);
+            CHECK(BellAt(16, b) && b.shock > 0.6f);   // 動き始めがいちばん速い(最初の 1 コマでほとんど膨らむ)
+            CHECK(BellAt(150, b) && b.intensity == 0 && b.edge == 0 && b.leak == 0 && b.shock > 0);   // 光はもう無い
+            CHECK(BellAt(239, b) && b.shock < 0.001f && b.haze < 0.001f && !BellAt(240, b));
+        }
         CHECK(d.cursorX < d.cx && d.cursorY < d.cy);         // カーソルの玉と、中央へ寄った玉
         // 玉はカーソル(左上)から画面の中央へ寄った所
         CHECK(d.cx > kCellWidth * 2 && d.cx < kColumns * kCellWidth * 0.5f &&
               d.cy > kCellHeight && d.cy < kRows * kCellHeight * 0.5f);
         bool animating = true;
         for(int i = 0; i < 100; ++i) v.Tick(t.screen, 4);
-        CHECK(!v.Bell().active);                 // 0.4秒ほどで終わる
+        CHECK(!v.Bell().active);                 // 1秒で終わる
         for(int i = 0; i < 1000 && animating; ++i) animating = v.Tick(t.screen, 4);
         CHECK(!animating);                       // カーソルの明滅も止まれば、アニメーションが止まる
     }

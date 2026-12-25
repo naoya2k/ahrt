@@ -87,6 +87,7 @@ void AppSettings::Load() {
     horizontalScroll = read(L"horizontalScroll", horizontalScroll) != 0;
     sparksEnabled = read(L"sparksEnabled", sparksEnabled) != 0;
     flareEnabled = read(L"flareEnabled", flareEnabled) != 0;
+    bellShock = read(L"bellShock", bellShock) != 0;
     appearEnabled = read(L"appearEnabled", appearEnabled) != 0;
     typedRainbow = read(L"typedRainbow", typedRainbow) != 0;
     modifyOtherKeys = read(L"modifyOtherKeys", modifyOtherKeys) != 0;
@@ -148,6 +149,7 @@ void AppSettings::Save() const {
     write(L"horizontalScroll", horizontalScroll ? 1 : 0);
     write(L"sparksEnabled", sparksEnabled ? 1 : 0);
     write(L"flareEnabled", flareEnabled ? 1 : 0);
+    write(L"bellShock", bellShock ? 1 : 0);
     write(L"appearEnabled", appearEnabled ? 1 : 0);
     write(L"typedRainbow", typedRainbow ? 1 : 0);
     write(L"modifyOtherKeys", modifyOtherKeys ? 1 : 0);

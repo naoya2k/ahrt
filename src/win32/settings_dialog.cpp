@@ -39,6 +39,7 @@ enum : int {
     kIdAppear = 327,
     kIdTypedRainbow = 324,
     kIdConfirmClose = 328,
+    kIdBellShock = 329,
 };
 
 // シェルの候補(一覧から選ぶか、自由に書く)
@@ -208,6 +209,7 @@ void SyncControls() {
     CheckDlgButton(g_dialog.hwnd, kIdHScroll, g_dialog.settings->horizontalScroll ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdSparks, g_dialog.settings->sparksEnabled ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdFlare, g_dialog.settings->flareEnabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_dialog.hwnd, kIdBellShock, g_dialog.settings->bellShock ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_dialog.hwnd, kIdAppear, g_dialog.settings->appearEnabled ? BST_CHECKED : BST_UNCHECKED);
     SyncEnabled();
     CheckDlgButton(g_dialog.hwnd, kIdTypedRainbow, g_dialog.settings->typedRainbow ? BST_CHECKED : BST_UNCHECKED);
@@ -464,6 +466,10 @@ int CreateControls() {
           WS_TABSTOP | BS_AUTOCHECKBOX, kMargin + kEffectWidth, y + 3, checkW - kEffectWidth, 24, kIdTypedRainbow);
     y += 30;
     addTrackRow(kAppearRow, true);
+    Child(L"STATIC", Tr(L"ベル", L"Bell"), SS_LEFT, kMargin, y + 6, kEffectWidth - 6, 20, -1);
+    Child(L"BUTTON", Tr(L"爆風で画面をゆがめる", L"Blast warps the screen"), WS_TABSTOP | BS_AUTOCHECKBOX,
+          kMargin + kEffectWidth, y + 3, checkW - kEffectWidth, 24, kIdBellShock);
+    y += 30;
     Child(L"STATIC", Tr(L"目の慣れ", L"Eye adaptation"), SS_LEFT, kMargin, y + 6, kEffectWidth - 6, 20, -1);
     addTrackRow(kAdaptRow, true);
     addTrackRow(kAdaptRow + 1, true);
@@ -700,6 +706,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
         case kIdSparks:
         case kIdFlare:
         case kIdAppear:
+        case kIdBellShock:
         case kIdLinearLight:
         case kIdModifyOtherKeys:
         case kIdLigatures:
@@ -713,6 +720,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
                 else if(LOWORD(wParam) == kIdTypedRainbow) g_dialog.settings->typedRainbow = on;
                 else if(LOWORD(wParam) == kIdSparks) g_dialog.settings->sparksEnabled = on;
                 else if(LOWORD(wParam) == kIdFlare) g_dialog.settings->flareEnabled = on;
+                else if(LOWORD(wParam) == kIdBellShock) g_dialog.settings->bellShock = on;
                 else if(LOWORD(wParam) == kIdAppear) g_dialog.settings->appearEnabled = on;
                 else if(LOWORD(wParam) == kIdModifyOtherKeys) g_dialog.settings->modifyOtherKeys = on;
                 else if(LOWORD(wParam) == kIdLigatures) g_dialog.settings->ligatures = on;

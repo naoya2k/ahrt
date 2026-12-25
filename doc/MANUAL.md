@@ -61,6 +61,8 @@ The settings window, menus and messages are in English, or in Japanese when Wind
 
 Sparks, lens flare and the new-text effect can each be switched on or off. Speed, brightness, spark brightness, how strongly
 new text changes color, flare strength, exposure, fonts and the startup size are all there too.
+When the bell rings, a blast of air follows the flash: the screen lunges toward you, warped and doubled, then settles back
+(1 second in all). Untick **Blast warps the screen** (`bellShock=0`) to keep only the light.
 
 **Slow motion:** hold Right Ctrl to slow every animation down (to 20 % by default), to see what is going on.
 

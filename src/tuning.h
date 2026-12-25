@@ -46,6 +46,9 @@ struct Tuning {
     float bellRadius;           // 白い玉の半径(px)
     float bellBoost;            // 玉と縁の光の倍率
     float bellLeak;             // 光漏れの芯の明るさ
+    float bellShock;            // 爆風で、画面の中心が手前へ膨らむ量(0.45 で 1.45 倍。0 で無し)
+    float bellShockSize;        // 爆風のゆがみのむらの大きさ(px)
+    float bellDaze;             // 爆風の後、二重に見える離れ(片側。px。0 で無し)
     // ---- 光のにじみ(ブルーム)とレンズフレア、目の慣れ ----
     float glowPeak;             // 粒や玉のまわりの淡い光の、芯の縁での濃さ
     float bloomThreshold;       // これより明るい所がにじむ
@@ -175,6 +178,9 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"bell.radius", &T::bellRadius, 9, 9, 0, 200, "px", 1},
         {"bell.boost", &T::bellBoost, 4, 1, 0, 50, "x", 1},
         {"bell.leak", &T::bellLeak, 2.7f, 2.7f, 0, 50, "x", 1},
+        {"bell.shock", &T::bellShock, 0.45f, 0.45f, 0, 3, "x", 1},
+        {"bell.shockSize", &T::bellShockSize, 100, 100, 1, 2000, "px", 1},
+        {"bell.daze", &T::bellDaze, 8, 8, 0, 200, "px", 1},
         // ブルーム・レンズフレア・目の慣れ
         {"glow.peak", &T::glowPeak, 0.6f, 0.6f, 0, 1, "", 1},
         {"bloom.threshold", &T::bloomThreshold, 1, 1, 0, 10, "", 1},

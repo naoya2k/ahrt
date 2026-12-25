@@ -2057,17 +2057,39 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
 
 // ---------------------------------------------------------------------------
 // ベル: 白い玉がレンズフレアを起こし、画面の縁が光り、隅から光が漏れる(120tick = 0.5秒。玉と縁は 0.4 秒ほどで消え、
-// 光漏れがその後もゆっくり残る)
+// 光漏れがその後もゆっくり残る)。爆風は光より遅れて来て、光が消えた後も画面をゆがませる(全体で 1 秒)
 // ---------------------------------------------------------------------------
 constexpr float kBellLeakBurst = 0.8f;   // 鳴った瞬間の光漏れの広がり(元の広さに足す割合)
 
+constexpr float kBellTicks = 240.0f;     // 全体の長さ(1 秒。後の半分は、爆風が引いていくだけ)
+
 bool BellAt(float t, BellDraw& out, float bellPeak, float bellRadius) {
     out = BellDraw{};
-    const float duration = 120.0f;
-    if(t < 0.0f || t >= duration) return false;
-    out.progress = t / duration;
-    // 縁: 4tick で立ち上がり、すぐ引く
-    out.edge = t < 4.0f ? t / 4.0f : std::exp(-(t - 4.0f) / 14.0f);
+    const float duration = 120.0f;   // 光が消えるまで
+    if(t < 0.0f || t >= kBellTicks) return false;
+    out.progress = std::min(1.0f, t / duration);
+    // 縁: 8tick で立ち上がり、(1 - u)⁴ でゆっくり引く(0.3 秒ほどで見えなくなり、終わりでちょうど 0)
+    const float edgeRise = 8.0f;
+    float e = 1.0f - std::clamp((t - edgeRise) / (duration - edgeRise), 0.0f, 1.0f);
+    out.edge = t < edgeRise ? t / edgeRise : e * e * e * e;
+    // 爆風: 鳴った瞬間に、もう玉へ吸い込まれて縮んだ状態から始め(縮む動きは閃光に隠れる)、0.05 秒で爆発する。
+    // 爆発なので、動き始めがいちばん速い: 最初の 1 コマ(4tick)で 8 割ほど膨らみ、0.04 秒で頂点。
+    // なめらかに動き始めると、ぬるっとして爆発に見えない。
+    // 戻りは 1 本の曲線 (1 - u)⁵: 最大(1.45 倍)から 1.2 倍までは 0.14 秒で勢いよく、だんだんゆっくりになって、
+    // 1 秒の終わりでちょうど 0 になる(膨らんだり縮んだりを繰り返すと、ゴムのようで軽く見える)
+    const float shockBurst = 12.0f, shockTop = 22.0f;
+    const float kPullIn = -0.25f;                                // 縮んでいる量(膨らむ量に対する割合)
+    const float left = 1.0f - t / kBellTicks;
+    if(t < shockBurst) {
+        out.shock = kPullIn;
+    } else {
+        const float a = std::min(1.0f, (t - shockBurst) / (shockTop - shockBurst));
+        out.shock = t < shockTop ? kPullIn + (1.0f - kPullIn) * (1.0f - std::pow(1.0f - a, 3.0f))
+                                 : std::pow((kBellTicks - t) / (kBellTicks - shockTop), 5.0f);
+        out.shockRush = std::min(1.0f, (t - shockBurst) / 2.0f) * std::exp(-(t - shockBurst) / 18.0f) * left;
+    }
+    out.haze = std::min(1.0f, t / shockTop) * left * left * left;
+    out.seconds = t / 240.0f;
     // 光漏れ: 6tick でにじみ込み、終わり(0.5 秒)でちょうど 0 になるよう (1 - u)³ で引く。
     // 指数で引いて終わりで打ち切ると、薄い光が残ったまま急に消えて見えた(光の量の絵では、薄い光もガンマで持ち上がる)
     const float leakRise = 6.0f;
@@ -2079,10 +2101,26 @@ bool BellAt(float t, BellDraw& out, float bellPeak, float bellRadius) {
     // フレアのゴーストがほぼ消えた。フレアを起こすには、小さくまぶしい玉が要る
     // 2tick で立ち上がり、指数で引く(0.3秒ほどでほぼ消える)
     float rise = std::min(1.0f, t / 2.0f);
-    out.intensity = peak * rise * std::exp(-std::max(0.0f, t - 2.0f) / 14.0f);
+    out.intensity = t < duration ? peak * rise * std::exp(-std::max(0.0f, t - 2.0f) / 14.0f) : 0.0f;
     // 芯: ぱっと bellRadius(既定 9px)に開き、引きながら少し縮む
     out.radius = bellRadius * rise * (0.6f + 0.4f * std::exp(-t / 30.0f));
     return true;
+}
+
+ShockWave BellShockAt(const BellDraw& bell, float w, float h, float scale, float zoom, float size, float daze) {
+    ShockWave s;
+    if(!bell.active || bell.shock == 0.0f || zoom <= 0.0f || size <= 0.0f) return s;
+    s.centerX = bell.cx;
+    s.centerY = bell.cy;
+    s.reach = 0.6f * std::max(w, h);
+    s.zoom = zoom * bell.shock;
+    s.size = size * scale;
+    s.warp = s.size * 0.5f * zoom * bell.haze;
+    s.rush = 0.3f * zoom * bell.shockRush;
+    s.daze = std::max(0.0f, daze) * scale * bell.haze;
+    s.seed = bell.blobs[0].seed;
+    s.seconds = bell.seconds;
+    return s;
 }
 
 // ---------------------------------------------------------------------------

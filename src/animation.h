@@ -318,7 +318,9 @@ struct ParticleDraw {
 // ベル(BEL や emacs の visible-bell)の光り方。3つを重ねる:
 //   * 白い玉: カーソルの位置と、そこから画面の中央へ寄った所に、強烈に明るい白い玉が一瞬光る。
 //     玉そのものより、その明るさが起こすレンズフレア(色つきのゴーストとハロー)で光らせる
-//   * 画面の縁: 縁が青白く一瞬光る
+//   * 画面の縁: 縁が青白く光り、0.3 秒ほどで引く
+//   * 爆風: 白い玉が破裂した空気の圧力が、画面からこちらへ飛んでくる。玉を中心に、縮んだ画面が一瞬で手前へ膨らみ(拡大)、むらのある
+//     ゆがみと一緒に、なめらかに戻る(BellShockAt)。空気は光より遅いので、光が消えた後まで続く
 //   * 光漏れ(Light Leak): フィルムカメラの光漏れのように、画面の隅から暖色の大きな光がにじみ込み、
 //     少し流れながら引いていく
 struct LeakBlob {
@@ -338,8 +340,27 @@ struct BellDraw {
     float leak = 0;                 // 光漏れの強さ(0〜1)
     float leakScale = 1;            // 光漏れの広がり(楕円の半径に掛ける)。鳴った瞬間は画面のほとんどを覆い、引きながら縮む
     float progress = 0;             // 始まりから終わりまでの進み(0〜1。光漏れが流れる量)
+    float shock = 0;                // 爆風で画面が手前へ膨らむ量(-0.25(縮んだ状態)から始まり、一瞬で 1 まで上がり、はじめ勢いよく、だんだんゆっくり 0 へ戻る)
+    float shockRush = 0;            // 迫ってくる瞬間の、放射状のぶれの強さ(0〜1)
+    float haze = 0;                 // ゆがみと二重の強さ(0〜1)
+    float seconds = 0;              // 鳴ってからの時間(秒。ゆがみが流れる量)
     LeakBlob blobs[2];
 };
+
+// 爆風で絵をずらす量を決める値(長さは px)。描画は、画面を合成する最後の段で、読み出す位置をこれでずらす
+struct ShockWave {
+    float centerX = 0, centerY = 0; // 膨らむ中心(中央へ寄った玉)
+    float reach = 1;                // 膨らみの広さ。中心から離れるほど、膨らみは弱い
+    float zoom = 0;                 // 中心での拡大(0.45 で 1.45 倍、負なら縮む。0 で爆風は無し)
+    float warp = 0;                 // むらのあるゆがみでずれる量
+    float size = 1;                 // ゆがみのむらの大きさ
+    float rush = 0;                 // 放射状のぶれ(中心からの距離に掛ける割合)
+    float daze = 0;                 // 二重に見える、2 つの絵の離れ(片側)
+    float seed = 0, seconds = 0;    // ノイズの種(鳴るたびに変わる)と、ゆがみの時間
+};
+// 画面の大きさ w×h(px)、セルの倍率 scale のときの爆風。zoom は中心での拡大、size・daze は既定のセルでの px
+// (tuning.h の bell.shock・bell.shockSize・bell.daze)
+ShockWave BellShockAt(const BellDraw& bell, float w, float h, float scale, float zoom, float size, float daze);
 
 // ベルが鳴ってからの時間 t(tick)での光り方(玉・縁・光漏れの強さと進み)。位置と色は Visual層が決める。
 // 戻り値: まだ続いているか(他の効果と同じく時間の関数)

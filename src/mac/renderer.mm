@@ -68,6 +68,9 @@ struct Params {
     float bgR, bgG, bgB, backgroundLuma;
     float aroundX, aroundY, aroundRX, aroundRY;
     float linearLight, darkIntensity, hdrWhite, hdrPeak;
+    float4 shockCenter;
+    float4 shock;
+    float4 shockMisc;
 };
 struct Leak {
     float4 leakShape[2];
@@ -262,12 +265,53 @@ fragment float4 LeakPS(V i [[stage_in]], constant Leak& l [[buffer(1)]]) {
     return float4(sum, 0);
 }
 
+// ベルの爆風: 画素 pos に見える絵を、どれだけずれた所から読むか。玉を中心に画面が手前へ膨らむ(中心へ寄った所を読む = 拡大)。
+// 一様に拡大すると平らな板が動いただけに見えるので、光漏れと同じくノイズをノイズでゆがめて(ドメインワープ)、
+// 空気の塊がぶつかったように、迫り方を場所ごとに変え、向きも崩す
+float2 ShockOffset(float2 pos, constant Params& p) {
+    const float4 shock = p.shock, shockCenter = p.shockCenter;
+    float seed = shockCenter.w, t = shock.w * 0.3;       // ゆがみの形はゆっくり変える(速いと、ちらついて見える)
+    float2 d = pos - shockCenter.xy;
+    float2 q = pos / shock.z;
+    // 細かい波があると水面のように見えるので、ノイズは重ね合わせずに 1 段だけ使い、大きくうねらせる。
+    // 中心(玉のまわり)はむらなく膨らませ、離れるほどうねりを強くする
+    float far2 = dot(d, d) / (shockCenter.z * shockCenter.z);
+    float rough = 1 - exp(-far2 * 5);
+    float2 w = float2(Noise(q * 0.6 + seed + t * 1.3), Noise(q * 0.6 + seed + 9.2 - t * 1.3)) * 0.5;
+    float2 warp = float2(Noise(q + w + seed + 3.1 + float2(0, t * 2)), Noise(q + w + seed + 57.4 - float2(t * 2, 0)));
+    float bulge = 0.35 + 0.65 * exp(-far2);
+    float zoom = shock.x * bulge * max(0.15, 1 + 1.4 * rough * Noise(q * 0.7 + w + seed + 31.7 + t));
+    return d * (zoom / (1 + zoom)) + warp * rough * shock.y;
+}
+
 fragment float4 CompositePS(V i [[stage_in]], texture2d<float> src [[texture(0)]], texture2d<float> extra [[texture(1)]],
                             texture2d<float> flare [[texture(2)]], texture2d<float> dark [[texture(3)]],
                             constant Params& p [[buffer(0)]]) {
-    float3 c = Lit(src.sample(linearClamp, i.uv).rgb, p) + extra.sample(linearClamp, DoubleUv(extra, i.pos.xy)).rgb * p.intensity
+    float2 at = i.pos.xy;
+    float2 apart = 0;
+    float3 base;
+    if(p.shock.x != 0) {
+        float2 o = ShockOffset(at, p);
+        float2 rush = (at - p.shockCenter.xy) * p.shockMisc.x + o * 0.25;
+        float turn = p.shockCenter.w + p.shock.w * 0.4;             // 二重の向き。鳴るたびに違い、ゆっくり回る(行き来はさせない)
+        apart = float2(cos(turn), sin(turn)) * p.shockMisc.y;
+        float jitter = fract(sin(dot(at, float2(12.9898, 78.233))) * 43758.5453);
+        at -= o;
+        base = 0;
+        float3 weight = 0;
+        for(int k = 0; k < 8; ++k) {
+            float x = (k + jitter) / 8;                         // 0 = 手前、1 = 奥
+            float3 c = float3(1.5 - x, 1, 0.5 + x);
+            float2 from = at - rush * (x - 0.5);
+            base += c * (src.sample(linearClamp, (from + apart) * p.texel).rgb + src.sample(linearClamp, (from - apart) * p.texel).rgb) * 0.5;
+            weight += c;
+        }
+        base /= weight;
+    } else base = src.sample(linearClamp, i.uv).rgb;
+    float3 c = Lit(base, p) + (extra.sample(linearClamp, DoubleUv(extra, at + apart)).rgb +
+                             extra.sample(linearClamp, DoubleUv(extra, at - apart)).rgb) * 0.5 * p.intensity
              + flare.sample(linearClamp, i.uv).rgb * p.flareIntensity * p.lightScale;
-    if(p.darkIntensity > 0) c *= exp(-max(dark.sample(linearClamp, DoubleUv(dark, i.pos.xy)).rgb, 0.0) * p.darkIntensity);
+    if(p.darkIntensity > 0) c *= exp(-max(dark.sample(linearClamp, DoubleUv(dark, at)).rgb, 0.0) * p.darkIntensity);
     float3 bg = Background(p);
     c = bg + (c - bg) * p.exposure;
     if(p.hdrWhite > 0) {
@@ -344,6 +388,9 @@ struct PostParams {
     float bgR, bgG, bgB, bgLuma;
     float aroundX, aroundY, aroundRX, aroundRY;
     float linearLight, darkIntensity, hdrWhite, hdrPeak;
+    float shockX, shockY, shockReach, shockSeed;
+    float shockZoom, shockWarp, shockSize, shockSeconds;
+    float shockRush, shockDaze, shockPad[2];
 };
 
 // ---------------------------------------------------------------------------
@@ -1392,6 +1439,8 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
     // ベル
     BellDraw bell = visual.Bell();
     leak_ = LeakParams{};
+    shock_ = BellShockAt(bell, (float)width_, (float)height_, cell_.Scale(), tune_.bellShock, tune_.bellShockSize,
+                          tune_.bellDaze);
     if(bell.active) {
         const float w = (float)width_, h = (float)height_;
         if(bell.leak > 0.0f) {
@@ -1809,6 +1858,16 @@ void MetalRenderer::FullscreenPass(id<MTLCommandBuffer> cb, id<MTLRenderPipeline
     p.darkIntensity = passDark_;
     p.hdrWhite = hdr_ ? hdrWhite_ : 0.0f;
     p.hdrPeak = hdrPeak_;
+    p.shockX = shock_.centerX;
+    p.shockY = shock_.centerY;
+    p.shockReach = shock_.reach;
+    p.shockSeed = shock_.seed;
+    p.shockZoom = shock_.zoom;
+    p.shockWarp = shock_.warp;
+    p.shockSize = shock_.size;
+    p.shockSeconds = shock_.seconds;
+    p.shockRush = shock_.rush;
+    p.shockDaze = shock_.daze;
     p.flareIntensity = flareIntensity_ * std::pow(cell_.Scale(), -tune_.flareAreaExponent) * tune_.flareScale;
     p.ghostDispersal = tune_.flareGhostDispersal;
     p.haloWidth = tune_.flareHaloWidth;

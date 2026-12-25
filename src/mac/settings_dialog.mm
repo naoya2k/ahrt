@@ -57,7 +57,7 @@ int Snap(const TrackRow& r, int v) {
 // チェックボックス(タグで、どの設定かを表す)
 enum Check : NSInteger {
     kAnyKeySlow = 1, kEnterSlow, kHScroll, kTypedRainbow, kSparks, kFlare, kAppear, kLinearLight, kModifyOtherKeys,
-    kClipboardWrite, kYenAsBackslash, kLigatures, kConfirmClose,
+    kClipboardWrite, kYenAsBackslash, kLigatures, kConfirmClose, kBellShock,
 };
 bool AppSettings::*CheckField(NSInteger tag) {
     switch(tag) {
@@ -67,6 +67,7 @@ bool AppSettings::*CheckField(NSInteger tag) {
     case kTypedRainbow: return &AppSettings::typedRainbow;
     case kSparks: return &AppSettings::sparksEnabled;
     case kFlare: return &AppSettings::flareEnabled;
+    case kBellShock: return &AppSettings::bellShock;
     case kAppear: return &AppSettings::appearEnabled;
     case kLinearLight: return &AppSettings::linearLight;
     case kModifyOtherKeys: return &AppSettings::modifyOtherKeys;
@@ -398,6 +399,7 @@ static constexpr CGFloat kLabelColumn = 190;   // 見出しの列の幅
     [self addWide:[self check:Tr(@"打った文字を虹色にする", @"Rainbow on typed text") tag:kTypedRainbow] to:effects];
     [self addNote:Tr(@"外すと、虹色になるのはキーワードを打ち終えたときだけ", @"Untick: only finished keywords turn rainbow")
                to:effects];
+    [self addSectionCheck:Tr(@"ベルの爆風で画面をゆがめる", @"Bell blast warps the screen") tag:kBellShock to:effects];
     [effects columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
     [effects columnAtIndex:0].width = kLabelColumn;   // どのタブでも、つまみの位置をそろえる
 

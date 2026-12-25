@@ -433,6 +433,7 @@ private:
     };
     static_assert(sizeof(LeakParams) == 112, "LeakParams must match the shader's cbuffer Leak");
     LeakParams leak_;
+    ShockWave shock_;       // ベルの爆風(合成のときに絵をずらす)
     ID3D11PixelShader* leakPs_ = nullptr;
     ID3D11Buffer* leakBuffer_ = nullptr;
 

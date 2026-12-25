@@ -591,6 +591,7 @@ void App::ApplySettings() {
     look.linearLight = settings.linearLight;
     look.boldStyle = settings.boldStyle;
     look.tune = tune;
+    if(!settings.bellShock) look.tune.bellShock = 0;
     look.flareIntensity = settings.flareEnabled ? 0.6f * seen(settings.flareStrength) : 0.0f;
     look.cursorIntensity = seen(settings.cursorBrightness);
     // 露出(目の慣れ): 100% で 2.6(最初の 1.3 では暗くなり方が物足りなかったので2倍に)

@@ -256,6 +256,7 @@ private:
     };
     static_assert(sizeof(LeakParams) == 112, "LeakParams must match the shader");
     LeakParams leak_;
+    ShockWave shock_;       // ベルの爆風(合成のときに絵をずらす)
 
     // 露出(目の慣れ)。win32/renderer.h と同じ考え方
     static constexpr int kReadbackCount = 3;

@@ -92,6 +92,9 @@ cbuffer Params : register(b0) {
     float darkIntensity;    // 闇のにじみの強さ(0 で無し)
     float hdrWhite;         // HDR で出すとき: ふつうの白の明るさ(scRGB。1 = 80 nit)。0 なら SDR で出す
     float hdrPeak;          // HDR で出すとき: いちばん明るい光の上限(scRGB)
+    float4 shockCenter;     // ベルの爆風: 膨らむ中心(px)、膨らみの広さ(px)、ノイズの種
+    float4 shock;           // 中心での拡大(0 で爆風は無し)、ゆがみでずれる量(px)、むらの大きさ(px)、時間(秒)
+    float4 shockMisc;       // 放射状のぶれ(中心からの距離に掛ける割合)、二重の離れ(px)。zw は空き
 };
 // ベルの光漏れ(LeakPS)。renderer.h の LeakParams と同じ並び
 cbuffer Leak : register(b1) {
@@ -332,14 +335,57 @@ float4 LeakPS(V i) : SV_Target {
     return float4(sum, 0);
 }
 
+// ベルの爆風: 画素 pos に見える絵を、どれだけずれた所から読むか。玉を中心に画面が手前へ膨らむ(中心へ寄った所を読む = 拡大)。
+// 一様に拡大すると平らな板が動いただけに見えるので、光漏れと同じくノイズをノイズでゆがめて(ドメインワープ)、
+// 空気の塊がぶつかったように、迫り方を場所ごとに変え、向きも崩す
+float2 ShockOffset(float2 pos) {
+    float seed = shockCenter.w, t = shock.w * 0.3;       // ゆがみの形はゆっくり変える(速いと、ちらついて見える)
+    float2 d = pos - shockCenter.xy;
+    float2 q = pos / shock.z;
+    // 細かい波があると水面のように見えるので、ノイズは重ね合わせずに 1 段だけ使い、大きくうねらせる。
+    // 中心(玉のまわり)はむらなく膨らませ、離れるほどうねりを強くする
+    float far2 = dot(d, d) / (shockCenter.z * shockCenter.z);
+    float rough = 1 - exp(-far2 * 5);
+    float2 w = float2(Noise(q * 0.6 + seed + t * 1.3), Noise(q * 0.6 + seed + 9.2 - t * 1.3)) * 0.5;
+    float2 warp = float2(Noise(q + w + seed + 3.1 + float2(0, t * 2)), Noise(q + w + seed + 57.4 - float2(t * 2, 0)));
+    float bulge = 0.35 + 0.65 * exp(-far2);
+    float zoom = shock.x * bulge * max(0.15, 1 + 1.4 * rough * Noise(q * 0.7 + w + seed + 31.7 + t));
+    return d * (zoom / (1 + zoom)) + warp * rough * shock.y;
+}
+
 // 光の強さは、元の絵にかける(ブルームは、もうかけた絵から作っている)。レンズフレアは明るい効果だけから
 // 作るので、ここで同じ倍率をかける(ふつうの文字はゴーストを作らない)
 float4 CompositePS(V i) : SV_Target {
     // 光のにじみ(extra)と闇のにじみ(dark)は、縦横が半分の絵。ちょうど半分の位置を読む
-    float3 c = Lit(src.Sample(linearClamp, i.uv).rgb) + extra.Sample(linearClamp, DoubleUv(extra, i.pos.xy)).rgb * intensity
+    // 爆風: 絵とにじみをずれた位置から読む。迫ってくる瞬間は放射状にぶれ、戻る間は 2 つの絵が近づいて重なる。
+    // ぶれは 8 点の平均で、赤は手前寄り、青は奥寄りの点を多く取って色を割る。点の位置を画素ごとに散らし、段を見えなくする
+    // (レンズフレアはレンズの中の光なので、ずらさない)
+    float2 at = i.pos.xy;
+    float2 apart = 0;
+    float3 base;
+    if(shock.x != 0) {
+        float2 o = ShockOffset(at);
+        float2 rush = (at - shockCenter.xy) * shockMisc.x + o * 0.25;
+        float turn = shockCenter.w + shock.w * 0.4;             // 二重の向き。鳴るたびに違い、ゆっくり回る(行き来はさせない)
+        apart = float2(cos(turn), sin(turn)) * shockMisc.y;
+        float jitter = frac(sin(dot(at, float2(12.9898, 78.233))) * 43758.5453);
+        at -= o;
+        base = 0;
+        float3 weight = 0;
+        [unroll] for(int k = 0; k < 8; ++k) {
+            float x = (k + jitter) / 8;                         // 0 = 手前、1 = 奥
+            float3 c = float3(1.5 - x, 1, 0.5 + x);
+            float2 from = at - rush * (x - 0.5);
+            base += c * (src.SampleLevel(linearClamp, (from + apart) * texel, 0).rgb + src.SampleLevel(linearClamp, (from - apart) * texel, 0).rgb) * 0.5;
+            weight += c;
+        }
+        base /= weight;
+    } else base = src.Sample(linearClamp, i.uv).rgb;
+    float3 c = Lit(base) + (extra.SampleLevel(linearClamp, DoubleUv(extra, at + apart), 0).rgb +
+                             extra.SampleLevel(linearClamp, DoubleUv(extra, at - apart), 0).rgb) * 0.5 * intensity
              + flare.Sample(linearClamp, i.uv).rgb * flareIntensity * lightScale;
     // 闇のにじみ: 光を吸い取る(足し引きでなくかけ算なので、負にならず、背景の色合いを保って暗くなる)
-    if(darkIntensity > 0) c *= exp(-max(dark.Sample(linearClamp, DoubleUv(dark, i.pos.xy)).rgb, 0) * darkIntensity);
+    if(darkIntensity > 0) c *= exp(-max(dark.SampleLevel(linearClamp, DoubleUv(dark, at), 0).rgb, 0) * darkIntensity);
     float3 bg = Background();
     c = bg + (c - bg) * exposure;
     // 光の量の絵は、ここで sRGB のガンマをかけて出す。トーンカーブ(SoftClip)はガンマのかかった値で決めたので、
@@ -367,6 +413,9 @@ struct PostParams {
     float bgR, bgG, bgB, bgLuma;
     float aroundX, aroundY, aroundRX, aroundRY;
     float linearLight, darkIntensity, hdrWhite, hdrPeak;
+    float shockX, shockY, shockReach, shockSeed;
+    float shockZoom, shockWarp, shockSize, shockSeconds;
+    float shockRush, shockDaze, shockPad[2];
 };
 
 D2D1_COLOR_F Renderer::Col(Color c, float intensity) const {
@@ -2340,6 +2389,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     // ベル(すべて加算合成。HDR の明るさで描くので、ブルームで光る)
     BellDraw bell = visual.Bell();
     leak_ = LeakParams{};
+    shock_ = BellShockAt(bell, (float)width_, (float)height_, cell_.Scale(), tune.bellShock, tune.bellShockSize,
+                          tune.bellDaze);
     if(bell.active) {
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
         float w = (float)width_, h = (float)height_;
@@ -2615,6 +2666,16 @@ void Renderer::FullscreenPass(ID3D11PixelShader* ps, ID3D11RenderTargetView* tar
     p.darkIntensity = passDark_;
     p.hdrWhite = hdr_ ? hdrWhite_ : 0.0f;
     p.hdrPeak = hdrPeak_;
+    p.shockX = shock_.centerX;
+    p.shockY = shock_.centerY;
+    p.shockReach = shock_.reach;
+    p.shockSeed = shock_.seed;
+    p.shockZoom = shock_.zoom;
+    p.shockWarp = shock_.warp;
+    p.shockSize = shock_.size;
+    p.shockSeconds = shock_.seconds;
+    p.shockRush = shock_.rush;
+    p.shockDaze = shock_.daze;
     // ゴーストは明るい部分を拡大・縮小して写したものなので、光の量は光源の面積に比例する。
     // 光源(カーソル・花火・ベルの玉)は文字の大きさに比例するので、倍率 s の 2 乗で割って光の量を保つ
     // (ゴーストは大きく、そのぶん薄くなる)

@@ -19,6 +19,7 @@ struct AppSettings {
     // 効果ごとの入・切(設定画面のチェックボックス)。切っても強さの値は残るので、入れ直せば元の強さに戻る
     bool sparksEnabled = true;    // 花火(カーソルの軌跡の火花は含まない)
     bool flareEnabled = true;     // レンズフレア
+    bool bellShock = true;        // ベルの爆風で画面をゆがめる
     bool appearEnabled = true;    // 文字が出たときの拡大・色・光(花火と移動は含まない)
     // 打った文字を虹色に光らせる(AnimationConfig::typedRainbow)。外すと、虹色になるのはキーワードを打ち終えたときだけ
     bool typedRainbow = true;
