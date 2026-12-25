@@ -161,6 +161,12 @@ make install PREFIX="$HOME/Applications/ahrt"   # AHRT.app と、起動用の ah
 - [発明メモ](doc/INVENTIONS.md): 中で使っている工夫の記録
 - [macOS 版の作り](doc/PORTING.md)
 
+## 開発について
+
+AHRT は、実験ではなく、私が毎日の仕事で使うために作っている端末です。コードの多くは AI ツールを使って書き、一部は自分で書き換えています。何を作るか、どう動き、どう見えるべきかは私が決めています。毎日使いながら、違和感のある所を見つけては記録し、しっくりくるまで調整しています。
+
+コードは、脆弱性の確認も含めて一部は見直していますが、全部ではありません。問題を見つけたら、Issue で知らせてください。
+
 ## ライセンス
 
 [Apache License 2.0](LICENSE) です。著作権表示は [`NOTICE`](NOTICE) にあります。ソースの各ファイルの先頭には `SPDX-License-Identifier: Apache-2.0` を入れています。exe に入る MinGW-w64 などのランタイムの著作権表示は [`third_party/`](third_party/README.md) にあります。

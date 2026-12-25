@@ -204,6 +204,12 @@ make install PREFIX="$HOME/Applications/ahrt"   # put AHRT.app and an `ahrt` lau
 - [Tuning values](doc/TUNING.md) (Japanese): every knob of every effect
 - [Invention notes](doc/INVENTIONS.md) (Japanese): the tricks behind it, written up with dates
 
+## Development Note
+
+AHRT is my daily-driver terminal, built for real work rather than as an experiment. Most of the code was written with AI tools, with some edits of my own. I decide what it should do and how it should look and feel, and I refine it by using it every day: finding what feels wrong, recording it, and tuning until it feels right.
+
+I have reviewed parts of the code, including some checks for security problems, but not all of it. If you find a problem, please open an issue.
+
 ## License
 
 [Apache License 2.0](LICENSE). Binary distributions include the MinGW-w64 runtime, winpthreads and the GCC
