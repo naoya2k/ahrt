@@ -177,9 +177,16 @@ public:
     static FILE* AnimLog();
 
 private:
-    void FeedUtf8(const std::string& bytes);
+    void FeedUtf8(const std::string& bytes, std::vector<char32_t>* decoded = nullptr);
     std::string ArrowKey(char dir) const;
     void CompositionOrigin(int& col, int& row) const;
+    // 変換中の文字列(と、押しのけた文字)が画面のいちばん下からあふれる行数(VisualTerminal::SetLift)
+    int LiftRows() const;
+    // 描く変換中の文字列: 確定してまだ送り返されてこない文字列に、変換中の文字列をつないだもの。
+    // 長く打つと、IME は先頭の文節だけを確定して、残りの変換を続ける。残りだけを描くと、送り返されてくるまでの
+    // 間、確定した分だけ手前へ戻って見える
+    CompositionView ShownComposition() const;
+    void ShowComposition();
     // マウスの報告を1つ送る。code: ボタンと動きと修飾を足した番号、release: SGR 形式の「離した」
     void SendMouseReport(int code, int col, int row, bool release);
     int mouseCol_ = -1, mouseRow_ = -1;   // 最後に報告した動きのセル(同じセルの中の動きは送らない)
@@ -197,6 +204,7 @@ private:
     bool exposureDraw_ = false;  // 露出(目の慣れ)が動いている間だけ描き続ける(画面の中身は変わらない)
     Clock::time_point lastTick_{};
     Clock::time_point committedAt_{};
+    int compositionGone_ = 0;   // CompositionView::gone
     Clock::time_point enterAt_{};
     bool enterPressed_ = false;  // Enter を押したことがあるか(enterAt_ が意味を持つか)
     Clock::time_point syncSince_{};   // 同期出力の始まり(h を受けた時刻)

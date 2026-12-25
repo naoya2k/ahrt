@@ -130,7 +130,7 @@ void App::Frame(bool waited) {
     // 確定した文字列が送り返されてこない(アプリが表示しない)ときは、0.2秒で描くのをやめる
     if(committed.active && now - committedAt_ > std::chrono::milliseconds(200)) {
         committed.Clear();
-        if(!ime.active) display->SetComposition(CompositionView{});
+        ShowComposition();
     }
     // アニメーションの時間の進み方: 設定の速さに、ゆっくりにするキーを押している間はその速さを掛ける。
     // 「どのキーでも押している間は 1/2」(設定)と重なったら、遅いほうを使う(掛け合わせない)
@@ -157,6 +157,8 @@ void App::Frame(bool waited) {
     double tickMs = 0;
     if(dirty_ || animating_) {
         const auto tickStart = Clock::now();
+        visual.SetLift(LiftRows());
+        if(committed.active) visual.AwaitLiftScroll();
         animating_ = visual.Tick(screen, dt, realDt);
         tickMs_ = MillisecondsSince(tickStart);
         tickMs = tickMs_;
@@ -173,7 +175,7 @@ void App::Frame(bool waited) {
     exposureDraw_ = display->ExposureAdapting();
 }
 
-void App::FeedUtf8(const std::string& bytes) {
+void App::FeedUtf8(const std::string& bytes, std::vector<char32_t>* decoded) {
     // デバッグ用: 環境変数 AHRT_TRACE にファイル名を入れると、受信した生バイトを追記する
     static FILE* trace = [] {
         const char* path = std::getenv("AHRT_TRACE");
@@ -186,6 +188,7 @@ void App::FeedUtf8(const std::string& bytes) {
     std::vector<char32_t> text;
     utf8_.Feed(bytes, text);
     parser.Feed(text);
+    if(decoded) *decoded = std::move(text);
 }
 
 // 同期出力を待つのは、h を受けてから l を受けるまで(kSyncTimeout で打ち切る)と、l を受けた後の
@@ -214,7 +217,8 @@ void App::OnOutput(const std::string& bytes) {
     // l の後に、次の出力が届いた: ConPTY の描画が追いついたので、もう待たない(この出力も含めて描く)
     syncTail_ = false;
     recorder.Output(bytes);
-    FeedUtf8(bytes);
+    std::vector<char32_t> decoded;
+    FeedUtf8(bytes, committed.active ? &decoded : nullptr);
     // 同期出力: 新しく h を受けたら(続けて受けたときも)、そこから待ち時間を数える。
     // この出力で l を受けたら(h と l が同じ出力に入っていたときも)、ConPTY の次の描画を待ち始める
     if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Now();
@@ -226,10 +230,22 @@ void App::OnOutput(const std::string& bytes) {
     ++packetsSinceTick_;
     bytesSinceTick_ += bytes.size();
     dirty_ = true;   // 描画は次のフレームでまとめて反映する
-    // 確定した文字列は、シェルが送り返してきたら描くのをやめる(本物の文字が出現する)
+    // 確定した文字列は、シェルが送り返してきたら描くのをやめる(本物の文字が出現する)。
+    // 途中までしか届いていなければ、残りは描き続ける(行末では、空白やカーソル移動だけが先に届くこともある)。
+    // 1文字も合わず、別の文字が届いたら、別の形で表示するアプリなのでやめる
     if(committed.active) {
-        committed.Clear();
-        if(!ime.active) display->SetComposition(CompositionView{});
+        bool other = false;
+        const size_t echoed = EchoedCount(committed.text, decoded, other);
+        for(size_t i = 0; i < echoed; ++i) compositionGone_ += std::max(1, CharWidth(committed.text[i]));
+        if((echoed == 0 && other) || echoed == committed.text.size()) {
+            committed.Clear();
+        } else if(echoed > 0) {
+            committed.text.erase(0, echoed);
+            committed.target.assign(committed.text.size(), 0);
+            committed.clauseStart.assign(committed.text.size(), 0);
+            committed.caret = (int)committed.text.size();
+        }
+        ShowComposition();
     }
 }
 
@@ -431,7 +447,7 @@ bool App::MouseMove(int col, int row, int held, KeyModifiers mods) {
 
 void App::CellAt(int x, int y, int& col, int& row) const {
     col = std::clamp(x / cell.width, 0, screen.Columns() - 1);
-    row = std::clamp(y / cell.height, 0, screen.Rows() - 1);
+    row = std::clamp((y + (int)visual.LiftPx()) / cell.height, 0, screen.Rows() - 1);
 }
 
 void App::ClearSelection() {
@@ -623,13 +639,56 @@ void App::CompositionAnchor(int& col, int& row) const {
     int c0, r0;
     CompositionOrigin(c0, r0);
     std::vector<CompositionCell> cells;
-    LayoutComposition(ime, c0, r0, screen.Columns(), cells);
-    size_t at = (size_t)std::clamp(ime.caret, 0, (int)ime.text.size());
-    for(size_t i = 0; i < ime.target.size(); ++i) {
-        if(ime.target[i]) { at = i; break; }
+    const CompositionView comp = ShownComposition();
+    LayoutComposition(comp, c0, r0, screen.Columns(), cells);
+    size_t at = (size_t)std::clamp(comp.caret, 0, (int)comp.text.size());
+    for(size_t i = 0; i < comp.target.size(); ++i) {
+        if(comp.target[i]) { at = i; break; }
     }
     col = cells[at].col;
-    row = cells[at].row;
+    row = cells[at].row - LiftRows();   // 持ち上げが済んだ後の、見えている位置
+}
+
+CompositionView App::ShownComposition() const {
+    CompositionView v = ime.active ? ime : committed;
+    if(ime.active && committed.active) {
+        const size_t n = committed.text.size();
+        v.text.insert(0, committed.text);
+        v.target.insert(v.target.begin(), n, 0);
+        v.clauseStart.insert(v.clauseStart.begin(), n, 0);
+        v.caret += (int)n;
+    }
+    v.gone = compositionGone_;
+    return v;
+}
+
+void App::ShowComposition() {
+    if(display) display->SetComposition(ShownComposition());
+}
+
+int App::LiftRows() const {
+    const CompositionView comp = ShownComposition();
+    if(!display || !display->SupportsLift() || !comp.active || comp.text.empty() || screen.ViewOffset() > 0) return 0;
+    const int columns = screen.Columns(), rows = screen.Rows();
+    int startCol, startRow;
+    CompositionOrigin(startCol, startRow);
+    std::vector<CompositionCell> cells;
+    LayoutComposition(comp, startCol, startRow, columns, cells);
+    const CompositionCell& end = cells[comp.text.size()];
+    const int from = startRow * columns + startCol;
+    const int shift = end.row * columns + end.col - from;
+    // 押しのけた文字(同じ論理行の、カーソルより後ろ)のいちばん後ろが届く行
+    int bottom = startRow;
+    while(bottom + 1 < rows && screen.RowWrapped(bottom)) ++bottom;
+    int reach = end.row;
+    for(int at = (bottom + 1) * columns - 1; at >= from; --at) {
+        if(screen.CellAt(at % columns, at / columns).id == 0) continue;
+        reach = std::max(reach, (at + shift) / columns);
+        break;
+    }
+    // 変換中の文字列の始まりが画面の上へ出るほどは持ち上げない。ただしカーソルの行は必ず見せる
+    const int caret = cells[std::clamp(comp.caret, 0, (int)comp.text.size())].row;
+    return std::max({0, std::min(reach - (rows - 1), startRow), caret - (rows - 1)});
 }
 
 void App::UseVirtualClock() {
@@ -792,13 +851,14 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
         if(!bytes.empty()) {
             recorder.Mark("commit " + bytes);
             WriteToShell(bytes);
-            committed = ime;
-            committed.text = *committedText;
-            committed.target.assign(committedText->size(), 0);
-            committed.clauseStart.assign(committedText->size(), 0);
-            committed.caret = (int)committedText->size();
+            // 前に確定した文字列がまだ送り返されてきていなければ、その後ろにつなぐ
+            committed.text = committed.active ? committed.text + *committedText : *committedText;
+            committed.target.assign(committed.text.size(), 0);
+            committed.clauseStart.assign(committed.text.size(), 0);
+            committed.caret = (int)committed.text.size();
             committed.active = true;
             committedAt_ = Now();
+            visual.AwaitLiftScroll();   // 次のフレームより前に送り返されてくることもあるので、ここで待ち始める
         }
     }
     if(composing) {
@@ -810,8 +870,10 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
             int c0, r0;
             CompositionOrigin(c0, r0);
             std::vector<CompositionCell> cells;
-            LayoutComposition(next, c0, r0, screen.Columns(), cells);
-            const CompositionCell& c = cells[next.caret - 1];
+            CompositionView shown = next;
+            if(committed.active) shown.text.insert(0, committed.text);
+            LayoutComposition(shown, c0, r0, screen.Columns(), cells);
+            const CompositionCell& c = cells[shown.text.size() - next.text.size() + next.caret - 1];
             visual.Spark(next.text[next.caret - 1], c.cells, (float)(c.col * cell.width),
                          (float)(c.row * cell.height));
         }
@@ -820,7 +882,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
     } else if(committedText) {
         ime.Clear();   // 確定だけで、変換中の文字列が残っていない
     }
-    display->SetComposition(ime.active ? ime : committed);
+    ShowComposition();
     visual.RestartCursorBlink();
     dirty_ = true;
     if(invalidate) invalidate();
@@ -829,7 +891,7 @@ void App::UpdateComposition(const std::u32string* committedText, const Compositi
 void App::EndComposition() {
     recorder.Mark("ime-end");
     ime.Clear();
-    display->SetComposition(committed);   // 確定した文字列は、送り返されてくるまで描き続ける
+    ShowComposition();   // 確定した文字列は、送り返されてくるまで描き続ける
     dirty_ = true;
     if(invalidate) invalidate();
 }

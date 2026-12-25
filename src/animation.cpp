@@ -600,6 +600,8 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     //   (文字と幅だけで比べる。空の行と、どちらとも一致する行は数えない)。動いた行の上端と下端から、本当の範囲を
     //   出す(空いた側の |Δ| 行も含める)。範囲の外に動いていない行が1行以上あり、動いた行が無いときだけ絞る
     //   (範囲の外の書き直された行は、その場で書き換わる)
+    //   動いていない行は、スクロールの後に書き直されたはずなので、そのときに書かれた文字がある行だけを数える。
+    //   同じ文字ばかりの行が並んでいると、スクロールで運ばれてきただけの行も、前と同じに見える
     if(screen.ViewOffset() == 0 && prevRowText_.size() == rowText.size()) {
         int rows = screen.Rows();
         for(ScrollRegion& r : scrollRegions) {
@@ -610,10 +612,19 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
                 return from >= r.top && from <= r.bottom && !rowBlank[y] && !prevRowBlank_[from] &&
                        prevRowText_[from] == rowText[y] && prevRowText_[y] != rowText[y];
             };
+            GlyphId scrolledAt = 0;   // これ以降の番号の文字は、スクロールの後に書かれた
+            for(const ScrollEvent& e : scrollBuffer_)
+                if(e.top == r.top && e.bottom == r.bottom) scrolledAt = e.nextId;
+            auto rewritten = [&](int y) {
+                for(int x = 0; x < screen.Columns(); ++x)
+                    if(screen.CellAt(x, y).id >= scrolledAt) return true;
+                return false;
+            };
             auto pinned = [&](int y) {
                 int from = y - d;
                 bool fromSame = from >= r.top && from <= r.bottom && prevRowText_[from] == rowText[y];
-                return !rowBlank[y] && !prevRowBlank_[y] && prevRowText_[y] == rowText[y] && !fromSame;
+                return !rowBlank[y] && !prevRowBlank_[y] && prevRowText_[y] == rowText[y] && !fromSame &&
+                       rewritten(y);
             };
             int firstMoved = -1, lastMoved = -1;
             for(int y = r.top; y <= std::min(r.bottom, rows - 1); ++y)
@@ -1641,6 +1652,30 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
     // この更新で消え始めた文字のうち、読む順でいちばん後ろのもの(消去の花火を出す)
     bool lastFound = false;
     VisualGlyph last;
+    // 画面の持ち上げと、本物のスクロールの引き換え(SetLift): 持ち上げを c 行減らすと、見えている位置は c 行下がる。
+    // スクロールのスライドの始まりを c 行ぶん上へ寄せれば、差し引きで何も動いて見えない
+    float liftPx = 0;
+    if(liftHold_ > 0.0f && liftGoal_ > 0.0f && screen.ViewOffset() == 0) {
+        for(const ScrollRegion& r : scrollRegions) {
+            if(r.delta >= 0 || r.top != 0 || r.bottom < screen.Rows() - 1) continue;   // 画面全体が上へ動いたときだけ
+            const int c = std::min(-r.delta, (int)liftGoal_);
+            liftGoal_ -= c;
+            lift_ -= c;
+            stats.liftTraded += c;
+            liftPx += c * (float)cell_.height;
+        }
+    }
+    if(liftPx > 0.0f) {
+        for(auto& entry : glyphs_) {
+            VisualGlyph& g = entry.second;
+            AnimState& move = g.Anim(AnimKind::Move);
+            if(g.Dying()) g.y -= liftPx;                                   // 消えていく途中の文字は、その場に見えたまま
+            else if(move.active && move.t <= 0.0f) move.fromY -= liftPx;   // この更新で始まったスライド
+        }
+        for(Particle& p : particles_) p.y0 -= liftPx;
+        cursorY_ -= liftPx;
+    }
+
     for(auto it = glyphs_.begin(); it != glyphs_.end();) {
         VisualGlyph& g = it->second;
         auto hLeave = g.seen || g.Dying() ? hLeaving.end() : hLeaving.find(it->first);
@@ -1675,7 +1710,12 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             if(leaving) {
                 g.x = shownX;
                 g.y += leaving->delta * (float)cell_.height;   // 範囲の外の行へ
-                if(StartAnim(g, AnimKind::Move, config, 0, shownY - g.y)) {
+                const bool slides = StartAnim(g, AnimKind::Move, config, 0, shownY - liftPx - g.y);
+                if(!slides && liftPx > 0.0f) {   // 持ち上げている間に、もう画面の外へ出ていた
+                    it = glyphs_.erase(it);
+                    continue;
+                }
+                if(slides) {
                     g.exiting = true;
                     g.clipped = true;
                     g.clipTop = (float)(leaving->top * cell_.height);
@@ -1699,7 +1739,7 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
             }
             // 格子から消えた: 今見えている位置で止め、ほかの効果をやめて消去へ
             g.x = shownX;
-            g.y = shownY;
+            g.y = shownY - liftPx;
             ++stats.vanished;
             if(!lastFound || ReadsAfter(g, last, cell_.height)) {
                 last = g;
@@ -1753,6 +1793,15 @@ bool VisualTerminal::Tick(const TerminalScreen& screen, float dt, float realDt) 
         }
         ++it;
     }
+
+    // 画面の持ち上げを、向かっている行数へ近づける(IME の押しのけと同じ、実時間で時定数 45ms)
+    if(liftHold_ > 0.0f) liftHold_ -= realDt;
+    liftGoal_ = liftHold_ > 0.0f ? std::max(liftGoal_, (float)liftWant_) : (float)liftWant_;
+    if(lift_ != liftGoal_) {
+        lift_ += (liftGoal_ - lift_) * (1.0f - std::exp(-realDt / (0.045f * kTicksPerSecond)));
+        if(!config.slideEnabled || std::fabs(liftGoal_ - lift_) < 0.01f) lift_ = liftGoal_;
+    }
+    if(lift_ != liftGoal_ || liftGoal_ != (float)liftWant_) animating = true;
 
     // 消去の花火: 消えた文字の最後の1つからだけ出す。同時に出ているのは1つだけで、
     // 次の消去の花火が出たら、前の花火の火花は終わりにする(順番に消していくとき)

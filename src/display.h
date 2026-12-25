@@ -51,6 +51,8 @@ public:
     virtual bool ExposureAdapting() const = 0;
     // IME の変換中の文字列(または、確定してシェルへ送った文字列)。空なら描かない
     virtual void SetComposition(const CompositionView& composition) = 0;
+    // 画面の持ち上げ(VisualTerminal::LiftPx)に合わせて描けるか。false なら、App は持ち上げない
+    virtual bool SupportsLift() const { return false; }
     // IME で文字を作るモード(ひらがななど)か。カーソルの色を変える
     virtual void SetImeOn(bool on) = 0;
     virtual bool ImeOn() const = 0;

@@ -1256,10 +1256,15 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
             totalCells += compCells_[i].cells;
         }
         if(!wasComposing_) { compShift_ = 0; underlineEnd_ = 0; glint_ = 0; }
+        else if(comp.gone != lastComp_.gone) {
+            // 先頭の何文字かが本物の文字になり、始まりがその分だけ後ろへ動いた: 見えている位置を変えない
+            const float d = (float)(comp.gone - lastComp_.gone);
+            for(float* v : {&compShift_, &underlineEnd_, &targetStart_, &targetEnd_}) *v = std::max(0.0f, *v - d);
+        }
         if(hasTarget && !hadTarget_) { targetStart_ = targetEnd_ = targetFrom; pulse_ = 0; }
         if(!hasTarget && hadTarget_) glint_ = 0;
         if(!wasComposing_ || comp.text != lastComp_.text || comp.caret != lastComp_.caret ||
-           comp.target != lastComp_.target || comp.clauseStart != lastComp_.clauseStart) {
+           comp.target != lastComp_.target || comp.clauseStart != lastComp_.clauseStart || comp.gone != lastComp_.gone) {
             lastComp_ = comp;
             compIdle_ = 0;
         } else {

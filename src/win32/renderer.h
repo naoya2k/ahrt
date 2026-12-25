@@ -108,6 +108,7 @@ public:
     // 変換中の動き(後ろの文字の押しのけ、下線の伸び、変換中の文節の移り、光の走り)が続いているか。
     // 続いている間は、端末の内容が変わらなくても描き続ける
     bool CompositionAnimating() const override { return compAnimating_; }
+    bool SupportsLift() const override { return true; }
 
     // Display の残り(コアロジックから値を受け取る)
     void SetTimeScale(float scale) override { exposureTimeScale = scale; }
@@ -456,6 +457,7 @@ private:
     // 変換中の動きの状態(実時間で追いかける。単位はセル)
     LARGE_INTEGER lastScene_{};
     bool wasComposing_ = false, hadTarget_ = false, compAnimating_ = false;
+    D2D1::Matrix3x2F view_ = D2D1::Matrix3x2F::Identity();   // 画面の持ち上げ(VisualTerminal::LiftPx)のぶん、上へずらす
     float compShift_ = 0;           // 後ろの文字を押しのけている量
     float underlineEnd_ = 0;        // 細い下線の右端(文字列の先頭から)
     float targetStart_ = 0, targetEnd_ = 0;   // 変換中の文節の背景と太い下線の範囲

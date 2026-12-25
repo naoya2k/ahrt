@@ -2068,7 +2068,7 @@ bool Renderer::DrawGlyphLayer(ID2D1Bitmap1* target, std::vector<DarkGlyph>& list
     if(list.empty()) return false;
     dc_->SetTarget(target);
     dc_->BeginDraw();
-    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->SetTransform(view_);
     dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
     for(const DarkGlyph& g : list) {
         const GlyphDraw& d = g.d;
@@ -2077,9 +2077,9 @@ bool Renderer::DrawGlyphLayer(ID2D1Bitmap1* target, std::vector<DarkGlyph>& list
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
         if(d.clipped) dc_->PushAxisAlignedClip(D2D1::RectF(0, d.clipTop, (float)width_, d.clipBottom),
                                                D2D1_ANTIALIAS_MODE_ALIASED);
-        dc_->SetTransform(ZoomOf(d, shape));
+        dc_->SetTransform(ZoomOf(d, shape) * view_);
         DrawTextLight(shape, d.x, d.y, g.dark, true);
-        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+        dc_->SetTransform(view_);
         if(d.clipped) dc_->PopAxisAlignedClip();
     }
     brush_->SetOpacity(1.0f);
@@ -2093,10 +2093,12 @@ bool Renderer::DrawGlyphLayer(ID2D1Bitmap1* target, std::vector<DarkGlyph>& list
 void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& visual,
                          const Selection& selection) {
     dc_->SetTarget(sceneBitmap_);
+    const float lift = visual.LiftPx();
+    view_ = D2D1::Matrix3x2F::Translation(0, -lift);
     dc_->BeginDraw();
     // 文字の補正: 光の量の絵では補正なし(gamma 1.0)、ガンマのかかった絵ではシステムの既定
     dc_->SetTextRenderingParams(linearLight && linearTextParams_ ? linearTextParams_ : defaultTextParams_);
-    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->SetTransform(view_);
     dc_->Clear(Col(kDefaultBg));
 
     // セルの背景と選択(静的)
@@ -2146,10 +2148,15 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             totalCells += compCells_[i].cells;
         }
         if(!wasComposing_) { compShift_ = 0; underlineEnd_ = 0; glint_ = 0; }
+        else if(comp.gone != lastComp_.gone) {
+            // 先頭の何文字かが本物の文字になり、始まりがその分だけ後ろへ動いた: 見えている位置を変えない
+            const float d = (float)(comp.gone - lastComp_.gone);
+            for(float* v : {&compShift_, &underlineEnd_, &targetStart_, &targetEnd_}) *v = std::max(0.0f, *v - d);
+        }
         if(hasTarget && !hadTarget_) { targetStart_ = targetEnd_ = targetFrom; pulse_ = 0; }
         if(!hasTarget && hadTarget_) glint_ = 0;   // 変換をやめて読みに戻ったら、光は左端から
         if(!wasComposing_ || comp.text != lastComp_.text || comp.caret != lastComp_.caret ||
-           comp.target != lastComp_.target || comp.clauseStart != lastComp_.clauseStart) {
+           comp.target != lastComp_.target || comp.clauseStart != lastComp_.clauseStart || comp.gone != lastComp_.gone) {
             lastComp_ = comp;
             compIdle_ = 0;
         } else {
@@ -2258,11 +2265,11 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         brush_->SetOpacity(std::clamp(d.look.alpha, 0.0f, 1.0f));
         // スクロールで流れ去る・滑り込む文字は、スクロールした範囲で切り抜く(範囲の縁から出入りする)
         if(d.clipped) {
-            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc_->SetTransform(view_);
             dc_->PushAxisAlignedClip(D2D1::RectF(0, d.clipTop, (float)width_, d.clipBottom),
                                      D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        D2D1::Matrix3x2F zoom = ZoomOf(d, shape);
+        D2D1::Matrix3x2F zoom = ZoomOf(d, shape) * view_;
         EmojiSprite* sprite = (colorMatrix_ && d.cells == 2 && IsColorEmoji(d.ch)) ? Sprite(d.ch, d.cells) : nullptr;
         if(sprite) {
             // カラーの絵文字: 絵に、明るさ(HDR の倍率。1 を超えるとブルームとレンズフレアで光る)と
@@ -2288,11 +2295,11 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             DrawTextLight(shape, d.x, d.y, ink, false);
         }
         if(d.clipped) {
-            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc_->SetTransform(view_);
             dc_->PopAxisAlignedClip();
         }
     }
-    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->SetTransform(view_);
     DrawUnderlines(screen);
 
     // パーティクル: 加算合成(重なるほど明るくなり、1.0 を超えて光る)。淡く大きな光と、明るい芯
@@ -2311,7 +2318,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             const float sparkHalo = p.firework ? tune.sparkHalo : 1.0f;
             // 飛ぶ向きに細長く: 中心を支点に、向きへ伸ばして回す(淡い光も芯も同じ形)
             if(p.stretch != 1.0f)
-                dc_->SetTransform(D2D1::Matrix3x2F::Scale(p.stretch, p.thin, c) * D2D1::Matrix3x2F::Rotation(p.angle, c));
+                dc_->SetTransform(D2D1::Matrix3x2F::Scale(p.stretch, p.thin, c) * D2D1::Matrix3x2F::Rotation(p.angle, c) * view_);
             brush_->SetColor(Col(p.color, p.intensity * sparkBoost));
             if(linearLight)
                 StampGlow(c, p.radius, p.radius * p.halo * sparkHalo,
@@ -2323,10 +2330,12 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             }
             brush_->SetOpacity(std::clamp(p.alpha, 0.0f, 1.0f));
             dc_->FillEllipse(D2D1::Ellipse(c, p.radius, p.radius), brush_);
-            if(p.stretch != 1.0f) dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+            if(p.stretch != 1.0f) dc_->SetTransform(view_);
         }
         dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
+
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());   // ベルとミニマップは、ウインドウに付いたもの
 
     // ベル(すべて加算合成。HDR の明るさで描くので、ブルームで光る)
     BellDraw bell = visual.Bell();
@@ -2410,6 +2419,8 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         dc_->FillRectangle(D2D1::RectF((float)width_ - 5, top, (float)width_, std::min(h, bottom)), brush_);
     }
 
+    dc_->SetTransform(view_);
+
     // カーソルと IME の飾りの大きさは、既定のセル(8×22)で決めた px に、セルの倍率 s を掛ける。
     // 線の太さや隙間のように画素にそろえたいものは Px(整数に丸め、1px 未満にしない)、
     // 光の尾の長さのように連続でよいものは s を掛けるだけ
@@ -2460,11 +2471,11 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
             if(shape.layout) {
                 if(shape.fit != 1.0f) {
                     dc_->SetTransform(D2D1::Matrix3x2F::Scale(shape.fit, shape.fit,
-                        D2D1::Point2F(x + shape.inkCX, y + shape.inkCY)));
+                        D2D1::Point2F(x + shape.inkCX, y + shape.inkCY)) * view_);
                 }
                 dc_->DrawTextLayout(D2D1::Point2F(x, y + shape.originY), shape.layout, brush_,
                                     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-                dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+                dc_->SetTransform(view_);
             }
         }
 
@@ -2550,11 +2561,11 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
         const CompositionCell& c = compCells_[std::clamp(comp.caret, 0, (int)comp.text.size())];
         around_ = true;
         aroundX_ = (c.col + c.cells * 0.5f) * cell_.width;
-        aroundY_ = (c.row + 0.5f) * cell_.height;
+        aroundY_ = (c.row + 0.5f) * cell_.height - lift;
     } else if(!composing && visual.CursorDrawn()) {
         around_ = true;
         aroundX_ = visual.CursorDrawX() + cursorW * 0.5f;
-        aroundY_ = visual.CursorDrawY() + cell_.height * 0.5f;
+        aroundY_ = visual.CursorDrawY() + cell_.height * 0.5f - lift;
     }
     if(!composing && visual.CursorDrawn()) {
         float cx = std::floor(visual.CursorDrawX() + 0.5f), cy = std::floor(visual.CursorDrawY() + 0.5f);
@@ -2567,6 +2578,7 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     }
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     dc_->EndDraw();
     dc_->SetTarget(nullptr);   // 後処理で scene をシェーダーから読むので、描画先から外す
 }

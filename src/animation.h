@@ -393,6 +393,16 @@ public:
     // マウスのクリックをアプリへ報告したとき、押した所(px)から小さな火花を出す(届いた手応え)
     void SparkClick(float x, float y);
 
+    // 画面の持ち上げ: IME の変換中の文字列が画面のいちばん下からあふれるとき、あふれた行数だけ、画面全体を
+    // 描くときだけ上へスライドさせる(端末の真実は動かさない)。rows: 持ち上げたい行数(毎フレーム渡す)。
+    void SetLift(int rows) { liftWant_ = rows; }
+    // 確定した文字列をシェルへ送った・送り返されるのを待っている。この間と、そのあと少しの間は、rows が減っても
+    // 下ろさずに、確定で起きる本物のスクロールを待つ。スクロールが来たら、その行数だけ持ち上げを減らし、
+    // スクロールのスライドも同じだけ減らす(差し引きで、見えている画面は動かない)
+    void AwaitLiftScroll() { liftHold_ = kLiftHoldTicks; }
+    // いま持ち上げている高さ(px。整数)。描く位置から引く
+    float LiftPx() const { return std::round(lift_ * (float)cell_.height); }
+
     // カーソルの明滅を始めからやり直す(キーを押したとき。カーソルが動いたときは自分でやり直す)
     void RestartCursorBlink() { blinkT_ = 0; }
 
@@ -516,6 +526,7 @@ public:
         int ligatureQuietTyped = 0; // 合字をつないだので、打った文字の効果(ふくらみ・花火)をやめた文字の数
         int shapedRuns = 0;     // 合字のために新しく並べた(覚えていなかった)文字の並びの数
         int scrollDelta = 0;    // この更新のスクロール(いちばん大きく動いた範囲の行数。マイナスは上へ)
+        int liftTraded = 0;     // 画面の持ち上げと引き換えにした、本物のスクロールの行数
         int scrollNarrowed = 0;        // 端末のスクロールの範囲を、実際に動いた行に絞った数(ConPTY が画面全体をスクロールしたとき)
         bool inferredScroll = false;   // そのスクロールは、書き直しから推定したものか
         bool inferSplit = false;       // 左右に分けた窓の片方だけが書き直されたので、スクロールを推定しなかった
@@ -578,6 +589,11 @@ private:
     std::vector<uint64_t> prevCells_;   // 前回の Tick の、セルごとの文字と幅(横スクロールの推定用)
     int prevCellCols_ = 0;
     std::vector<uint8_t> prevRowBlank_;
+    static constexpr float kLiftHoldTicks = 24.0f;   // 送り返されてきてから、スクロールを待つ時間(100ms)
+    int liftWant_ = 0;                  // 持ち上げたい行数(SetLift)
+    float liftGoal_ = 0;                // 向かっている行数(スクロールを待つ間は liftWant_ より大きいことがある)
+    float lift_ = 0;                    // いまの持ち上げ(行。動きの途中は小数)
+    float liftHold_ = 0;                // スクロールを待つ残りの時間(実時間の tick)
     uint64_t seenScrolls_ = 0;          // 前回の Tick までに読んだスクロールの記録の数
     std::vector<ScrollEvent> scrollBuffer_;
     uint32_t seenBells_ = 0;            // 前回の Tick までに見たベルの数

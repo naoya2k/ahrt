@@ -3150,6 +3150,198 @@ int main() {
         app.AdvancePlayback(0.1);
         CHECK(app.PlaybackEnded() && !app.ime.active);
     }
+    Test("IME: 最下行からあふれたら画面を持ち上げ、確定のスクロールと引き換える");
+    {
+        struct LiftDisplay : NullDisplay { bool SupportsLift() const override { return true; } };
+        auto start = [](App& app, Display& display) {
+            app.display = &display;
+            app.settings.columns = 20;
+            app.screen.Resize(20, 6);
+            app.UseVirtualClock();
+            app.Start();
+            FeedApp(app, "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n$ 45678901234567");   // 最下行の 16 桁目まで
+        };
+        auto run = [](App& app, int frames) {
+            for(int i = 0; i < frames; ++i) { app.AdvanceVirtualClock(1.0 / 60); app.NeedsDraw(); app.Frame(true); }
+        };
+        auto compose = [](App& app, const std::u32string& text) {
+            CompositionView v;
+            v.active = true;
+            v.text = text;
+            v.target.assign(text.size(), 0);
+            v.clauseStart.assign(text.size(), 0);
+            v.caret = (int)text.size();
+            app.StartComposition();
+            app.UpdateComposition(nullptr, &v);
+        };
+        // 1文字目の「o」(1行目)と「five」の「f」(5行目)の、見えている高さ
+        auto shownY = [](App& app, int row, int col) {
+            std::vector<GlyphDraw> list;
+            app.visual.CollectGlyphs(list);
+            GlyphId id = app.screen.CellAt(col, row).id;
+            const VisualGlyph* g = app.visual.Find(id);
+            float y = -1e9f;
+            if(g) for(const GlyphDraw& d : list) if(d.ch == g->ch && std::fabs(d.x - g->x) < 0.5f && std::fabs(d.y - g->y) < 200 ) {
+                if(y < -1e8f || std::fabs(d.y - g->y) < std::fabs(y - g->y)) y = d.y;
+            }
+            return y - app.visual.LiftPx();
+        };
+        const std::u32string text = U"\u3042\u3044\u3046\u3048";   // 8 セル: 16 桁目から次の行へ 4 セルあふれる
+        const std::string bytes = "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88";
+        for(int wait : {2, 0}) {   // 確定: スクロールが来て、見えている行は動かない(次のフレームより前に届いても)
+            App app; LiftDisplay display; start(app, display);
+            run(app, 120);
+            CHECK(app.visual.LiftPx() == 0);
+            compose(app, text);
+            run(app, 60);
+            const float h = (float)app.cell.height;
+            CHECK(app.visual.LiftPx() == h);
+            int col, row;
+            app.CompositionAnchor(col, row);
+            CHECK(row == 5);                         // 候補の窓は、持ち上げた後の行(いちばん下)に出す
+            app.CellAt(0, 0, col, row);
+            CHECK(row == 1);                         // マウスの位置も、見えている行
+            float before = shownY(app, 4, 0);        // 「five」
+            CHECK(std::fabs(before - 3 * h) < 0.5f);
+            app.UpdateComposition(&text, nullptr);
+            app.EndComposition();
+            run(app, wait);
+            CHECK(app.visual.LiftPx() == h);         // 送り返されるのを待つ間は、下ろさない
+            app.OnOutput(bytes);
+            bool still = true;
+            int traded = 0;
+            for(int i = 0; i < 60; ++i) {
+                run(app, 1);
+                traded += app.visual.stats.liftTraded;
+                if(std::fabs(shownY(app, 3, 0) - before) > 0.6f) still = false;   // スクロールして 4 行目になった「five」
+            }
+            CHECK(still);
+            CHECK(traded == 1);
+            CHECK(app.visual.LiftPx() == 0);
+        }
+        {   // 取り消し: すぐに下りる
+            App app; LiftDisplay display; start(app, display);
+            run(app, 60);
+            compose(app, text);
+            run(app, 60);
+            app.EndComposition();
+            run(app, 3);
+            CHECK(app.visual.LiftPx() < app.cell.height);
+            run(app, 60);
+            CHECK(app.visual.LiftPx() == 0);
+        }
+        {   // 確定してもスクロールしなかった(文字を出さないアプリ): 少し待って下りる
+            App app; LiftDisplay display; start(app, display);
+            run(app, 60);
+            compose(app, text);
+            run(app, 60);
+            app.UpdateComposition(&text, nullptr);
+            app.EndComposition();
+            run(app, 120);
+            CHECK(app.visual.LiftPx() == 0);
+        }
+        {   // 変換中に、裏の出力でスクロールしても、引き換えない
+            App app; LiftDisplay display; start(app, display);
+            run(app, 60);
+            compose(app, text);
+            run(app, 60);
+            app.OnOutput("\r\n$ 45678901234567");
+            run(app, 1);
+            CHECK(app.visual.stats.liftTraded == 0);
+            run(app, 60);
+            CHECK(app.visual.LiftPx() == app.cell.height);
+        }
+        {   // 対応していない描画では、持ち上げない。あふれなければ持ち上げない
+            App app; NullDisplay plain; start(app, plain);
+            compose(app, text);
+            run(app, 30);
+            CHECK(app.visual.LiftPx() == 0);
+            App app2; LiftDisplay display; start(app2, display);
+            compose(app2, U"\u3042");
+            run(app2, 30);
+            CHECK(app2.visual.LiftPx() == 0);
+        }
+    }
+    Test("スクロール: 同じ文字ばかりの行が並んでいても、動いた範囲を狭く取り違えない");
+    {
+        NullDisplay display;
+        App app;
+        app.display = &display;
+        app.settings.columns = 10;
+        app.screen.Resize(10, 6);
+        app.UseVirtualClock();
+        app.Start();
+        auto frame = [&] { app.AdvanceVirtualClock(1.0 / 60); app.NeedsDraw(); app.Frame(true); };
+        FeedApp(app, "one\r\ntwo\r\nthree\r\naaaaaaaaaa\r\naaaaaaaaaa\r\naaaaaaa");
+        app.NeedsDraw();
+        for(int i = 0; i < 60; ++i) frame();
+        app.OnOutput("aaa\r\n\x1b[5;10Haaa");   // 行を埋めてからスクロールし、続きを書く(ConPTY と同じ)
+        frame();
+        CHECK(app.visual.stats.scrollDelta == -1);
+        CHECK(app.visual.stats.scrollNarrowed == 0);
+    }
+    Test("IME: 変換を続けたまま先頭だけを確定しても、残りの位置が動かない");
+    {
+        struct KeepDisplay : NullDisplay {
+            CompositionView last;
+            void SetComposition(const CompositionView& v) override { last = v; }
+        } display;
+        App app;
+        app.display = &display;
+        app.settings.columns = 20;
+        app.screen.Resize(20, 6);
+        app.UseVirtualClock();
+        app.Start();
+        auto view = [](const std::u32string& text) {
+            CompositionView v;
+            v.active = true;
+            v.text = text;
+            v.target.assign(text.size(), 0);
+            v.clauseStart.assign(text.size(), 0);
+            v.caret = (int)text.size();
+            return v;
+        };
+        auto endCol = [&] {   // 描いている文字列の終わりの桁
+            std::vector<CompositionCell> cells;
+            LayoutComposition(display.last, app.screen.CursorX(), app.screen.CursorY(), 20, cells);
+            return cells.back().row * 20 + cells.back().col;
+        };
+        app.StartComposition();
+        CompositionView v = view(U"\u3042\u3044\u3046\u3048");
+        app.UpdateComposition(nullptr, &v);
+        CHECK(endCol() == 8);
+        const std::u32string head = U"\u3042\u3044";
+        v = view(U"\u3046\u3048");
+        app.UpdateComposition(&head, &v);          // 先頭の2文字だけ確定
+        CHECK(endCol() == 8 && display.last.text.size() == 4 && display.last.caret == 4);
+        app.OnOutput("\x1b[m\xe3\x81\x82");         // 1文字だけ送り返されてきた
+        CHECK(endCol() == 8 && display.last.text.size() == 3 && display.last.gone == 2);
+        app.OnOutput("\x1b[1;3H \x1b[1;3H");      // 行末などで、空白とカーソル移動だけが届いた
+        CHECK(endCol() == 8 && display.last.text.size() == 3 && display.last.gone == 2);
+        app.OnOutput("\xe3\x81\x84");
+        CHECK(endCol() == 8 && display.last.text == v.text && display.last.gone == 4);
+        const std::u32string one = U"\u3046";      // 送り返される前に、続けて確定
+        v = view(U"\u3048");
+        app.UpdateComposition(&one, &v);
+        const std::u32string two = U"\u3048";
+        v = view(U"\u304a");
+        app.UpdateComposition(&two, &v);
+        CHECK(display.last.text == U"\u3046\u3048\u304a" && endCol() == 10);
+        app.OnOutput("*");                         // 別の形で表示するアプリ
+        CHECK(display.last.text == U"\u304a");
+        app.UpdateComposition(&two, &v);
+        app.AdvanceVirtualClock(0.3);              // 送り返されてこない
+        app.NeedsDraw();
+        app.Frame(true);
+        CHECK(display.last.text == U"\u304a");
+        auto count = [](const char32_t* sent, const std::u32string& out) {
+            bool other;
+            return EchoedCount(sent, std::vector<char32_t>(out.begin(), out.end()), other);
+        };
+        CHECK(count(U"mH", U"\x1b[m\x1b[1Hx") == 0);
+        CHECK(count(U"ab", U"\x1b]0;ab\x07" U"a \x1b[2;3H" U"b") == 2);
+        CHECK(count(U"ab", U"\x1b[") == 0);
+    }
     Test("記録と再生: さかのぼって見る位置(ホイールなど)");
     {
         std::string lines;

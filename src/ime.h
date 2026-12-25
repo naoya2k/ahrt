@@ -14,6 +14,7 @@ struct CompositionView {
     std::vector<uint8_t> target;        // 1 = 変換中の文節(変換の対象として選ばれている所)
     std::vector<uint8_t> clauseStart;   // 1 = 文節の先頭
     int caret = 0;                      // 変換中の文字列の中のカーソルの位置(文字の番号)
+    int gone = 0;                       // 先頭から外れて、本物の文字になったセルの数(通算)。増えたぶん、始まりが後ろへ動いている
 
     void Clear() { *this = CompositionView{}; }
 };
@@ -59,6 +60,30 @@ inline void ShiftCell(float col, float row, float shift, int columns, float& out
     float linear = row * columns + col + shift;
     outRow = std::floor(linear / columns);
     outCol = linear - outRow * columns;
+}
+
+// 確定した文字列 sent のうち、シェルからの出力 output に、先頭から順に出てきた文字の数。
+// 出力は途中で切れて届くことがあり(行末など)、間に空白やカーソル移動が挟まる。エスケープシーケンスの中は数えない。
+// other には、sent に無い文字(空白と制御文字は除く)が出てきたかを入れる
+inline size_t EchoedCount(const std::u32string& sent, const std::vector<char32_t>& output, bool& other) {
+    size_t k = 0;
+    other = false;
+    for(size_t i = 0; i < output.size() && k < sent.size(); ++i) {
+        if(output[i] == 0x1B) {
+            const char32_t kind = i + 1 < output.size() ? output[i + 1] : 0;
+            ++i;
+            if(kind == U'[') {                                 // CSI: 終わりの文字(@〜~)まで
+                do { ++i; } while(i < output.size() && !(output[i] >= 0x40 && output[i] <= 0x7E));
+            } else if(kind == U']') {                          // OSC: BEL か ESC \ まで
+                while(i < output.size() && output[i] != 0x07 && output[i] != 0x1B) ++i;
+                if(i < output.size() && output[i] == 0x1B) ++i;
+            }
+            continue;
+        }
+        if(output[i] == sent[k]) ++k;
+        else if(output[i] > U' ' && output[i] != 0x7F && output[i] != 0x3000) other = true;
+    }
+    return k;
 }
 
 // UTF-16 の文字列を、コードポイントの並びにする。index16[k] は、UTF-16 の k 番目の単位が何文字目に当たるか
