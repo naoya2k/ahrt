@@ -62,7 +62,7 @@ Bulk output flashes white once and settles, with no per-character show, so `ls` 
 
 ### Ligatures
 
-<p align="center"><img src="doc/images/ligature-animation.webp" alt="Typing -> and !=: the characters hold apart for a moment, then snap together into a ligature with sparks and rainbow light" width="288"></p>
+<p align="center"><img src="doc/images/ligature-animation.webp" alt="Typing -> and !=: the characters hold apart for a moment, then snap together into a ligature with sparks and rainbow light; a space between them makes them jump apart" width="396"></p>
 
 With a ligature font such as Cascadia Code or Fira Code, `->`, `=>`, `!=`, `===`, `<=` and friends are drawn
 as joined shapes. When one forms while you type, the pieces hold apart for a moment, then snap together

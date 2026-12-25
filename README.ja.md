@@ -44,7 +44,7 @@ AHRT は、その差分から**実際に何が起きたのか**を推定して�
 
 ### 合字(リガチャ)
 
-<p align="center"><img src="doc/images/ligature-animation.webp" alt="-> や != を打つと、2文字が少し離れて止まり、火花と虹色の光とともに一気にくっついて合字になる" width="288"></p>
+<p align="center"><img src="doc/images/ligature-animation.webp" alt="-> や != を打つと、2文字が少し離れて止まり、火花と虹色の光とともに一気にくっついて合字になる。間に空白を入れると、左右に離れる" width="396"></p>
 
 Cascadia Code や Fira Code のような合字のあるフォントでは、`->` `=>` `!=` `===` `<=` などを、つながった形で描きます。打っている途中で合字ができると、合体アニメーションが表示されます。
 
