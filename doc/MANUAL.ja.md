@@ -23,7 +23,7 @@
 | コピー / 貼り付け | 選ぶとコピー、中クリックで貼り付け。Ctrl+Shift+C / V | Cmd+C / Cmd+V |
 | 文字の大きさ | Ctrl+ホイール | Cmd+ホイール、Cmd++ / Cmd+- |
 | 画面の明るさ | Ctrl+Shift+ホイール | Cmd+Shift+ホイール |
-| さかのぼって見る | ホイール、Shift+PageUp / PageDown | 同じ |
+| さかのぼって見る | ホイール、Shift+PageUp / PageDown | 同じ。ほかに Cmd+↑ / ↓(1 行)、Cmd+PageUp / PageDown(1 画面)、Cmd+Home / End(いちばん上・下) |
 | アニメーションをゆっくりにする | 右 Ctrl を押している間(設定で変えられる) | 同じ |
 | ウインドウの画像を保存する | Ctrl+Shift+F12 | Cmd+Shift+S、Ctrl+Shift+F12 |
 | 設定ファイルを読み直す | Ctrl+Shift+F5 | Cmd+R |

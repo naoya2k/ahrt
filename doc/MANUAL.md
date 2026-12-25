@@ -25,7 +25,7 @@ the design notes ([DESIGN.md](DESIGN.md)) and the list of effect values ([TUNING
 | Copy / paste | Select to copy, middle click to paste; Ctrl+Shift+C / V | Cmd+C / Cmd+V |
 | Font size | Ctrl+wheel | Cmd+wheel, Cmd++ / Cmd+- |
 | Screen brightness | Ctrl+Shift+wheel | Cmd+Shift+wheel |
-| Scroll back | Wheel, Shift+PageUp / PageDown | Same |
+| Scroll back | Wheel, Shift+PageUp / PageDown | Same, and Cmd+↑ / ↓ (a line), Cmd+PageUp / PageDown (a page), Cmd+Home / End (top / bottom) |
 | Slow motion | Hold Right Ctrl (can be changed in Settings) | Same |
 | Save the window as an image | Ctrl+Shift+F12 | Cmd+Shift+S, Ctrl+Shift+F12 |
 | Reload settings.ini | Ctrl+Shift+F5 | Cmd+R |

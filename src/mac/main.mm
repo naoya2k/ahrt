@@ -463,6 +463,30 @@ static char32_t FirstCodepoint(NSString* s) {
     return a;
 }
 
+// Cmd だけを押しながら: スクロールバッファを見る(iTerm2 と同じ割り当て)。シェルへは送らない。
+// ↑↓ で 1 行、PageUp / PageDown(ノートの Mac では Fn+↑↓)で 1 画面、Home / End(Fn+←→)でいちばん上・下。
+// Cmd+Shift+↑↓ は、プロンプトへ飛ぶ機能(OSC 133)のために空けておく
+- (BOOL)scrollKey:(NSEvent*)event {
+    const NSEventModifierFlags f = event.modifierFlags;
+    if(!(f & NSEventModifierFlagCommand) ||
+       (f & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption)))
+        return NO;
+    const int page = std::max(1, g.app.screen.Rows() - 1);
+    int lines;
+    switch(event.keyCode) {
+    case kVK_UpArrow: lines = 1; break;
+    case kVK_DownArrow: lines = -1; break;
+    case kVK_PageUp: lines = page; break;
+    case kVK_PageDown: lines = -page; break;
+    case kVK_Home: lines = INT_MAX / 2; break;                       // ScrollView が履歴の長さに切り詰める
+    case kVK_End: lines = -g.app.screen.ViewOffset(); break;
+    default: return NO;
+    }
+    g.app.ScrollViewBy(lines);   // 代替画面(vim など)では動かない
+    [self wake];
+    return YES;
+}
+
 - (void)keyDown:(NSEvent*)event {
     [_keysDown addObject:@(event.keyCode)];
     _lastKeyCode = event.keyCode;
@@ -478,6 +502,7 @@ static char32_t FirstCodepoint(NSString* s) {
         [self wake];
         return;
     }
+    if([self scrollKey:event]) return;
     KeyModifiers mods = ModifiersOf(f);
     Key key = KeyFromKeyCode(event.keyCode);
     if(key != Key::None && g.app.KeyDown(key, mods)) {
