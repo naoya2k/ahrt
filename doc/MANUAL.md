@@ -26,7 +26,7 @@ the design notes ([DESIGN.md](DESIGN.md)) and the list of effect values ([TUNING
 | Font size | Ctrl+wheel | Cmd+wheel, Cmd++ / Cmd+- |
 | Screen brightness | Ctrl+Shift+wheel | Cmd+Shift+wheel |
 | Scroll back | Wheel, Shift+PageUp / PageDown | Same, and Cmd+↑ / ↓ (a line), Cmd+PageUp / PageDown (a page), Cmd+Home / End (top / bottom) |
-| Slow motion | Hold Right Ctrl (can be changed in Settings) | Same |
+| Slow motion | Hold Right Ctrl (can be changed in Settings) | Same. Built-in Mac keyboards have no Right Control, so choose Left Control for the slow-motion key in the settings |
 | Save the window as an image | Ctrl+Shift+F12 | Cmd+Shift+S, Ctrl+Shift+F12 |
 | Reload settings.ini | Ctrl+Shift+F5 | Cmd+R |
 | Frame graph | Ctrl+Shift+F11 | (not yet) |
@@ -170,6 +170,8 @@ The bundled `jxr2uhdr.exe` converts any HDR `.jxr` (such as an Xbox Game Bar Win
 - The command-line options are the same as on Windows (`--defaults`, `--settings`, `--record`, `--play`, `--export`,
   `--fps`, `--ss`, `--t`, `--capture-dir`); run `bin/AHRT.app/Contents/MacOS/ahrt` with them.
   `--export` draws without a window and writes a `make-mp4.sh` instead of `make-mp4.cmd`.
+  Only on macOS: `--play <file> --capture-at <seconds>,<seconds>,…` saves the window image (as with Cmd+Shift+S) when
+  playback passes each time, and quits after the last one, to check the HDR output of a recording.
 - Settings are saved in `~/Library/Application Support/ahrt/settings.ini` (same format as on Windows).
   **Cmd+,** opens the settings window (also in the right-click menu), and **Cmd+R** reloads the file.
 - Keys: **Option** is Meta (for emacs) by default. In the settings you can make only the left or the right Option Meta,
@@ -181,7 +183,7 @@ The bundled `jxr2uhdr.exe` converts any HDR `.jxr` (such as an Xbox Game Bar Win
 - **Cmd+Shift+S** (or **Ctrl+Shift+F12**) saves the window to `~/Pictures/AHRT`. In HDR it writes `.exr` (the raw HDR values)
   instead of `.jxr`, plus the `-white`, `-peak` and `-nits` PNGs and the `.txt`. Recordings go to `~/Movies/AHRT`
   (Terminal menu → Start Recording).
-- Not on macOS yet: the frame graph.
+- Not on macOS yet: new windows and the frame graph.
 
 The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/naoya2k/homebrew-ahrt) tap;
 `tools/homebrew/ahrt.rb` is a copy of it.
@@ -189,7 +191,7 @@ The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/nao
 ## Terminal features
 
 - ConPTY with bash (Cygwin), PowerShell, cmd or WSL; xterm-256color, 256 colors and true color
-- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.12.0`), so `.bashrc` and other scripts can tell they run inside AHRT
+- The shell gets `TERM_PROGRAM=ahrt` and `TERM_PROGRAM_VERSION` (such as `0.13.0`), so `.bashrc` and other scripts can tell they run inside AHRT
 - Alternate screen, scroll regions, bracketed paste, application cursor keys
 - Mouse reporting for apps that ask for it: clicks, drags, hover and the wheel (`?1000` / `?1002` / `?1003`, SGR `?1006`).
   A click sent to the app throws a few small sparks. Hold Shift to select text instead; nothing is sent while the IME is composing

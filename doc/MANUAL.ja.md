@@ -24,7 +24,7 @@
 | 文字の大きさ | Ctrl+ホイール | Cmd+ホイール、Cmd++ / Cmd+- |
 | 画面の明るさ | Ctrl+Shift+ホイール | Cmd+Shift+ホイール |
 | さかのぼって見る | ホイール、Shift+PageUp / PageDown | 同じ。ほかに Cmd+↑ / ↓(1 行)、Cmd+PageUp / PageDown(1 画面)、Cmd+Home / End(いちばん上・下) |
-| アニメーションをゆっくりにする | 右 Ctrl を押している間(設定で変えられる) | 同じ |
+| アニメーションをゆっくりにする | 右 Ctrl を押している間(設定で変えられる) | 同じ。Mac の内蔵キーボードには右 Control が無いので、設定の「ゆっくりにするキー」で「左 Control」を選ぶ |
 | ウインドウの画像を保存する | Ctrl+Shift+F12 | Cmd+Shift+S、Ctrl+Shift+F12 |
 | 設定ファイルを読み直す | Ctrl+Shift+F5 | Cmd+R |
 | フレームのグラフ | Ctrl+Shift+F11 | (まだ無い) |
@@ -115,18 +115,18 @@ README の「HDR ディスプレイでの表示」の3枚の画像の見方:
 ## macOS での違い
 
 - 起動するのは、アカウントに設定したシェル(`/bin/zsh` など)を、ログインシェルとして起動したものです(Finder から起動しても `PATH` が入るように)。別のシェルにするには、設定画面で選ぶか、引数で指定します(`bin/AHRT.app/Contents/MacOS/ahrt /opt/homebrew/bin/fish`)。
-- 起動時の引数は Windows と同じです(`--defaults`、`--settings`、`--record`、`--play`、`--export`、`--fps`、`--ss`、`--t`、`--capture-dir`)。`bin/AHRT.app/Contents/MacOS/ahrt` に付けて起動します。`--export` はウインドウを出さずに描き、`make-mp4.cmd` の代わりに `make-mp4.sh` を書きます。
+- 起動時の引数は Windows と同じです(`--defaults`、`--settings`、`--record`、`--play`、`--export`、`--fps`、`--ss`、`--t`、`--capture-dir`)。`bin/AHRT.app/Contents/MacOS/ahrt` に付けて起動します。`--export` はウインドウを出さずに描き、`make-mp4.cmd` の代わりに `make-mp4.sh` を書きます。macOS だけの引数として、`--play <ファイル> --capture-at <秒>,<秒>,…` で、再生がその位置を過ぎたときのウインドウの画像を(Cmd+Shift+S と同じく)保存し、最後のを保存したら終わります。記録の HDR の出方を確かめるためのものです。
 - 設定は `~/Library/Application Support/ahrt/settings.ini` に保存します(形は Windows と同じ)。**Cmd+,** で設定画面(右クリックのメニューにもある)、**Cmd+R** で設定ファイルを読み直します。
 - キー: **Option** は、既定で Meta です(emacs 用)。設定で、左だけ・右だけを Meta にしたり、どちらも Meta にせず、macOS のとおり記号の入力(Option+¥ でバックスラッシュなど)に使ったりできます。日本語キーボードの ¥ キーは、バックスラッシュを送ります(これも設定で変えられます)。**Cmd+C / Cmd+V** でコピー・貼り付け、**Cmd+ホイール**(か **Cmd++ / Cmd+-**)で文字の大きさ、**Cmd+Shift+ホイール**で画面の明るさを変えます。文字キーを長押しすると、アクセント付き文字の候補を出さずに、キーをくり返します。
 - 白より明るく出せる画面(EDR。MacBook Pro、Pro Display XDR など)では、自動で HDR で出力します。札とタイトルには、出せる明るさを SDR の白の何倍か(「HDR ×2.0」など)で出します。
 - **Cmd+Shift+S**(か **Ctrl+Shift+F12**)で、ウインドウの画像を `~/Pictures/AHRT` に保存します。HDR のときは `.jxr` の代わりに `.exr`(HDR の値をそのまま)を書き、ほかに `-white`・`-peak`・`-nits` の PNG と `.txt` を書きます。記録は `~/Movies/AHRT` に保存します(「端末」メニューの「記録を始める」)。
-- macOS 版にまだ無いもの: フレームのグラフ。
+- macOS 版にまだ無いもの: 新しいウインドウ、フレームのグラフ。
 
 Homebrew の formula は、tap のリポジトリ [naoya2k/homebrew-ahrt](https://github.com/naoya2k/homebrew-ahrt) にあります。`tools/homebrew/ahrt.rb` はその写しです。
 
 ## 端末機能
 
-- **接続:** ConPTYでCygwin bashを起動します(`TERM=xterm-256color`)。シェルには `TERM_PROGRAM=ahrt` と `TERM_PROGRAM_VERSION`(`0.12.0` など)も渡すので、`.bashrc` などで AHRT の中かどうかを見分けられます。
+- **接続:** ConPTYでCygwin bashを起動します(`TERM=xterm-256color`)。シェルには `TERM_PROGRAM=ahrt` と `TERM_PROGRAM_VERSION`(`0.13.0` など)も渡すので、`.bashrc` などで AHRT の中かどうかを見分けられます。
 - **終了:** bashが終了するとウインドウも自動で閉じます。親のCygwin bashから起動しても、子bashの入出力が親へ漏れません。
 - **画面:** 起動時の大きさは既定で100桁×32行です(設定画面の「起動したときの大きさ」で変えられます)。最右列では折り返しを保留します。
 - **リサイズ:** ウインドウの大きさに合わせて桁数・行数を変え、ConPTY へも伝えます(`ResizePseudoConsole`。bash は `tput cols` などで新しい大きさを知ります)。ドラッグ中の枠はセルの整数倍にそろえ、最小は20桁×5行です。ドラッグ中は、いまの桁数×行数(100 × 32 など)を、ウインドウの中央にツールチップで出します。行が減るときは、カーソルの行が残るように上の行を捨てます(xterm と同じ)。折り返しの組み直しはせず、ConPTY が送ってくる再描画に任せます。リサイズすると範囲選択は解除します。
