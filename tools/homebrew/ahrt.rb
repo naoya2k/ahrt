@@ -13,8 +13,8 @@ class Ahrt < Formula
   license "Apache-2.0"
   head "https://github.com/naoya2k/ahrt.git", branch: "main"
 
-  url "https://github.com/naoya2k/ahrt/archive/refs/tags/v0.12.0.tar.gz"
-  sha256 "8ce6e81950a1dd46ce08b6cdacf7bdbe5eeb54b246214d99fd3f2d26fa3ac8a2"
+  url "https://github.com/naoya2k/ahrt/archive/refs/tags/v0.13.0.tar.gz"
+  sha256 "476fd71cde89b3551280adc260b1741cfa789147cec459dfcdb9386d435dcfaf"
 
   depends_on macos: :sonoma
 
