@@ -57,8 +57,9 @@ Cascadia Code や Fira Code のような合字のあるフォントでは、`->`
 ### ベル
 
 ベルは、カーソルの位置の強い光が起こすレンズフレアと、フィルムカメラのような暖色の光漏れで知らせます。
+続いて爆風が届き、画面が手前へ膨らんでゆがみ、二重にぶれながら元に戻ります(設定でオフにできます)。
 
-<p align="center"><img src="doc/images/bell.gif" alt="ベル: レンズフレアのゴーストと暖色の光漏れ" width="600"></p>
+<p align="center"><img src="doc/images/bell-anime2.webp" alt="ベル: 強い光とレンズフレアの後、爆風で画面がゆがみ、元に戻る" width="600"></p>
 
 ### 光る絵文字
 

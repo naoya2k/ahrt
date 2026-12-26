@@ -81,9 +81,10 @@ when most rows shift by the same number of columns, sideways. Sideways sliding c
 ### The bell
 
 A terminal bell is a burst of light at the cursor that sets off a lens flare, plus a warm,
-film-camera-style light leak from a random corner.
+film-camera-style light leak from a random corner. A blast of air follows: the screen lunges toward you,
+warped and seeing double, then settles back (you can turn this off in Settings).
 
-<p align="center"><img src="doc/images/bell.gif" alt="The bell: lens flare ghosts and a warm light leak" width="600"></p>
+<p align="center"><img src="doc/images/bell-anime2.webp" alt="The bell: a burst of light with lens flares, then a blast warps the screen and it settles back" width="600"></p>
 
 ### Emoji that glow
 
