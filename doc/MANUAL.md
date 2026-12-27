@@ -97,11 +97,8 @@ an orange line that clips to white at its core keeps its orange halo. Moving the
 projector mid-talk is one flick of the wheel, and anti-aliased edges brighten cleanly instead of fattening.
 
 The whole pipeline works in linear light: glyph anti-aliasing, fades, additive sparks and the cursor, bloom,
-lens flare and exposure all mix as light, and sRGB gamma is applied once at the end. Glyphs are rasterized
-with DirectWrite's gamma correction off (gamma 1.0, no contrast boost), because blending is already linear and
-the default correction would thicken every edge a second time. Effect brightness is
-"times the light of that color", so a glowing orange stays orange. Untick *linear light* in the settings to
-compare with the 0.2.0 gamma-space rendering.
+lens flare and exposure all mix as light, and sRGB gamma is applied once at the end. Untick *linear light* in the
+settings to compare with gamma-space rendering.
 **Bold is light, not thicker strokes**: a bold glyph is drawn with three times its contrast against its own cell
 background, so bright bold text glows. Dark bold text on a light background goes below black — negative light —
 and that darkness bleeds out like ink, absorbing the light around it. Some programs never switch bold off
@@ -133,7 +130,7 @@ Untick *Use ligatures* in the settings window (or `ligatures=0`) to turn them of
 
 ## HDR output
 
-On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR automatically. Ordinary text keeps the "SDR content brightness", while the bell, sparks, bold light and bloom cores glow brighter than white. At startup, on a switch and on reload, a badge such as "HDR 591 nit" shows in the top-right corner for a few seconds (in HDR its letters light up from white to the peak brightness), and the title shows it while HDR is on. The `hdr.*` tuning keys set the peak brightness and more.
+On a display with Windows HDR turned on (Win+Alt+B toggles it), AHRT outputs HDR automatically. Ordinary text keeps the "SDR content brightness", while the bell, sparks, bold light and bloom cores glow brighter than white. At startup, on a switch and on reload, a badge such as "HDR 591 nit" shows in the top-right corner for a few seconds, and the title shows it while HDR is on. The `hdr.*` tuning keys set the peak brightness and more.
 
 About the three HDR images in the README:
 The middle image is an Ultra HDR JPEG: open it in Chrome or Edge on an HDR display and the bold text lights
@@ -193,6 +190,8 @@ The bundled `jxr2uhdr.exe` converts any HDR `.jxr` (such as an Xbox Game Bar Win
 - **Cmd+Shift+S** (or **Ctrl+Shift+F12**) saves the window to `~/Pictures/AHRT`. In HDR it writes `.exr` (the raw HDR values)
   instead of `.jxr`, plus the `-white`, `-peak` and `-nits` PNGs and the `.txt`. Recordings go to `~/Movies/AHRT`
   (Terminal menu → Start Recording).
+- The language follows the macOS language. When *Language* in the settings is set to Japanese or English, the menus
+  macOS adds itself (tabs, window tiling) follow it too, from the next start.
 - Not on macOS yet: the frame graph.
 
 The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/naoya2k/homebrew-ahrt) tap;
