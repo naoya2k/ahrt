@@ -45,6 +45,8 @@ OS の層 ──(キー・マウス・IME・シェルの出力)──▶ App ─
 - **キー:** Option は、設定の `optionMeta` で Meta(`TypeAltChar`)にします(左右とも・左だけ・右だけ・しない。左右は修飾キーの機種ごとの印で見分ける)。Meta にしない Option は修飾に数えず、macOS のとおり記号の入力に使います。日本語キーボードの ¥ キーで打った ¥ は、`yenAsBackslash` でバックスラッシュにします。この 2 つは `AppSettings` にありますが、使って保存するのは macOS の層だけです。Cmd はメニューに使い、シェルへは送りません。文字キーの長押しでアクセント付き文字の候補を出さず、キーをくり返します(`ApplePressAndHoldEnabled` を AHRT の中だけ NO に)。
 - **合字(リガチャ):** `Display::ShapeRun` は、文字の並びを CoreText の `CTLine` で並べ(calt・liga は既定でかかる)、文字ごとの字形がその文字だけのときと違えばその番号を返します。半角フォントで並べた所だけを使い、前の文字の字形にまとめられた文字は「何も描かない」(`kHiddenForm`)にします。合字の形は字形の番号から `CTFontDrawGlyphs` で絵にし、効果の拡大は `GlyphDraw::pivot`(合字の全体の真ん中)を支点にします。Windows の DirectWrite と同じ考え方です。
 - **設定画面:** タブは 3 枚(端末、光とアニメーション、効果)です。Windows はまだ 2 枚です。
+- **ウインドウとタブ:** Windows は新しいウインドウを別のプロセスで開きますが、macOS は同じプロセスの中に開きます(Dock のアイコンが 1 つ、Cmd+Q で全部、macOS のタブが使える)。`mac/main.mm` の `Term` が 1 枚ぶん(`App`・`UnixPty`・`MetalRenderer`・窓)で、`gTerms` が全部を持ちます。コアロジックは `App` を何個作ってもよいので、変えていません。新しいシェルは、元の窓のシェルの今いるフォルダ(`proc_pidinfo`)で始めます。
+- **設定と窓ごとの値:** 保存する設定は `gSettings` が 1 つ持ち、各窓の `App::settings` はその写しです。Cmd± と Cmd(+Shift)+ホイールの文字の大きさ・明るさは、その窓だけの上書き(`Term::fontSize`・`toneBrightness`)で、保存しません。設定画面で文字の大きさ・明るさを変えるか、設定を読み直すと、上書きを捨てます。Windows 版の Ctrl(+Shift)+ホイールは、今は設定の値を変えます。
 
 ## 版を上げるとき(Homebrew)
 

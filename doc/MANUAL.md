@@ -21,10 +21,10 @@ the design notes ([DESIGN.md](DESIGN.md)) and the list of effect values ([TUNING
 | Action | Windows | macOS |
 |---|---|---|
 | Open the settings window | Alt+Space → Settings, or the right-click menu | Cmd+, or the right-click menu |
-| Open a new window | Ctrl+Shift+N, or the right-click menu | (not yet) |
+| Open a new window | Ctrl+Shift+N, or the right-click menu | Cmd+N (window), Cmd+T (tab) |
 | Copy / paste | Select to copy, middle click to paste; Ctrl+Shift+C / V | Cmd+C / Cmd+V |
-| Font size | Ctrl+wheel | Cmd+wheel, Cmd++ / Cmd+- |
-| Screen brightness | Ctrl+Shift+wheel | Cmd+Shift+wheel |
+| Font size | Ctrl+wheel | Cmd+wheel, Cmd++ / Cmd+- (this window only) |
+| Screen brightness | Ctrl+Shift+wheel | Cmd+Shift+wheel (this window only) |
 | Scroll back | Wheel, Shift+PageUp / PageDown | Same, and Cmd+↑ / ↓ (a line), Cmd+PageUp / PageDown (a page), Cmd+Home / End (top / bottom) |
 | Slow motion | Hold Right Ctrl (can be changed in Settings) | Same. Built-in Mac keyboards have no Right Control, so choose Left Control for the slow-motion key in the settings |
 | Save the window as an image | Ctrl+Shift+F12 | Cmd+Shift+S, Ctrl+Shift+F12 |
@@ -50,6 +50,7 @@ ahrt.exe --settings try.ini           # read and write try.ini instead of the us
   [below](#saving-the-window-as-an-image).
 - New window (Ctrl+Shift+N on Windows) starts another AHRT as a separate process, so one window hanging does not affect
   the other. It reads the saved settings and keeps `--defaults`, `--settings`, `--capture-dir` and the shell given at startup.
+  On macOS, new windows and tabs stay in the same process instead (see [macOS](#macos)).
 
 ## Settings
 
@@ -178,12 +179,21 @@ The bundled `jxr2uhdr.exe` converts any HDR `.jxr` (such as an Xbox Game Bar Win
   or neither, so that Option types symbols as usual on macOS (Option+¥ for a backslash, and so on). The ¥ key on
   Japanese keyboards sends a backslash (also a setting). **Cmd+C / Cmd+V** copy and paste, **Cmd+wheel** (or **Cmd++ / Cmd+-**) changes the
   font size and **Cmd+Shift+wheel** the screen brightness. Holding a letter key repeats it instead of showing the accent menu.
+- **Cmd+N** opens a new window and **Cmd+T** a new tab (macOS tabs: drag a tab out or in, Window → Merge All Windows).
+  **Cmd+1** to **Cmd+8** select that tab, **Cmd+9** the last one, and **Cmd+Shift+]** / **Cmd+Shift+[** the next or
+  previous one.
+  All of them run in one AHRT; the new shell starts in the folder the front window's shell is in, and the shell given at
+  startup is kept. `--record`, `--play` and `--capture-at` apply to the first window only. **Cmd+W** closes one window or
+  tab, and **Cmd+Q** asks once about every program still running in any window.
+- Font size and brightness changed with the keys or the wheel apply to that window only and are not saved, like the
+  window size. The settings window shows and saves the settings new windows start with; changing the font size or the
+  brightness there (or reloading the file) applies it to every window.
 - On a display that can show brighter than white (EDR, such as a MacBook Pro or a Pro Display XDR), AHRT outputs HDR
   automatically. The badge and the title show the headroom as a multiple of SDR white (such as "HDR ×2.0").
 - **Cmd+Shift+S** (or **Ctrl+Shift+F12**) saves the window to `~/Pictures/AHRT`. In HDR it writes `.exr` (the raw HDR values)
   instead of `.jxr`, plus the `-white`, `-peak` and `-nits` PNGs and the `.txt`. Recordings go to `~/Movies/AHRT`
   (Terminal menu → Start Recording).
-- Not on macOS yet: new windows and the frame graph.
+- Not on macOS yet: the frame graph.
 
 The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/naoya2k/homebrew-ahrt) tap;
 `tools/homebrew/ahrt.rb` is a copy of it.

@@ -16,29 +16,42 @@
 
 @class TerminalView;
 
-struct MacState {
-    App app;
-    UnixPty pty;
-    MetalRenderer renderer;
-    NSWindow* window = nil;
-    TerminalView* view = nil;
-    std::wstring shellOverride;   // 起動時の引数で指定したシェル(空なら設定のシェル)
+// 起動の引数(アプリで 1 つ。記録・再生・窓の絵の保存の時刻は、最初の窓だけに効く)
+struct Launch {
+    std::wstring shellOverride;   // 起動時の引数で指定したシェル(空なら設定のシェル)。新しい窓にも引き継ぐ
     std::string recordPath;       // 起動したときから記録するファイル(--record)
     std::string captureDir;       // 窓の絵の保存先(--capture-dir。空ならピクチャ/AHRT)
     std::vector<double> captureAt;   // 再生のこの位置(秒)で窓の絵を保存し、最後のを保存したら終える(--capture-at)
-    size_t captureNext = 0;
     std::string playPath;         // 再生する記録(--play)
     Cast playCast;
     std::string exportDir;        // 書き出し(--export。--play と使う)
     int exportFps = 60;
     int exportFrame = 0, exportTotal = 0, exportPreroll = 0;
     double playStart = 0, playLength = -1;
+} L;
+
+// 保存する設定(設定画面・設定ファイル)。窓ごとの App::settings はこの写しで、
+// 文字の大きさと画面の明るさだけは、窓ごとに変えられる(保存しない。窓の大きさと同じ)
+static AppSettings gSettings;
+
+// 窓 1 枚(タブ 1 つ)ぶんの端末
+struct Term {
+    App app;
+    UnixPty pty;
+    MetalRenderer renderer;
+    NSWindow* window = nil;
+    __weak TerminalView* view = nil;
     double scale = 1;             // 窓のある画面の拡大率(Retina は 2)
     bool selecting = false;
     bool minimapDragging = false;
     int reportedButtons = 0;
-    bool closeConfirmed = false;  // 閉じてよいと分かっている(確かめた、シェルが終わった)。終わるときに、もう一度は聞かない
-} g;
+    bool closeConfirmed = false;  // 閉じてよいと分かっている(確かめた、シェルが終わった)。もう一度は聞かない
+    int fontSize = 0;             // この窓だけの文字の大きさ(0: 設定のとおり)
+    int toneBrightness = -1;      // この窓だけの画面の明るさ(-1: 設定のとおり)
+    std::vector<double> captureAt;   // --capture-at(最初の窓だけ)
+    size_t captureNext = 0;
+};
+static std::vector<std::unique_ptr<Term>> gTerms;   // 開いている窓。閉じたら取り除く
 
 static NSString* ToNS(const std::wstring& s) {
     return [[NSString alloc] initWithBytes:s.data() length:s.size() * sizeof(wchar_t)
@@ -64,28 +77,32 @@ static std::wstring Utf16Units(NSString* s) {
 }
 
 // 設定のフォントから、セルの大きさを測る(設定の文字の大きさと行間は 100% のときの px。画面の拡大率を掛ける)
-static CellMetrics CellFromSettings(double scale) {
-    const AppSettings& s = g.app.settings;
+static CellMetrics CellFromSettings(const AppSettings& s, double scale) {
     return MetalRenderer::MeasureCell(s.fontName, s.wideFontName, (int)std::lround(s.fontSize * scale),
                                       (int)std::lround(s.lineGap * scale));
 }
 
-static void UpdateTitle();
-static void ShowTip(NSString* text);
-static void RefreshHdr();
+static void UpdateTitle(Term& t);
+static void RefreshHdr(Term& t);
 static void BuildMenu();
-static void Capture();
+static void Capture(Term& t);
+static void StartRecording(Term& t, std::string path);
+static void ApplySettings(Term& t);
 
 // ---------------------------------------------------------------------------
 // 端末の窓の中身
 // ---------------------------------------------------------------------------
 @interface TerminalView : NSView <NSTextInputClient>
+- (instancetype)initWithFrame:(NSRect)frame term:(Term*)term;
 - (void)wake;
+- (void)shutdown;
+- (void)showTip:(NSString*)text;
 - (void)applyFont;
 - (void)fitGridColumns:(int)columns rows:(int)rows;
 @end
 
 @implementation TerminalView {
+    Term* _t;             // この窓の端末(gTerms が持つ。窓を閉じたら shutdown の後で消える)
     CADisplayLink* _link;
     NSMutableAttributedString* _marked;
     NSTrackingArea* _tracking;
@@ -97,8 +114,9 @@ static void Capture();
     NSTimer* _tipTimer;
 }
 
-- (instancetype)initWithFrame:(NSRect)frame {
+- (instancetype)initWithFrame:(NSRect)frame term:(Term*)term {
     if((self = [super initWithFrame:frame])) {
+        _t = term;
         self.wantsLayer = YES;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
         _marked = [NSMutableAttributedString new];
@@ -133,23 +151,33 @@ static void Capture();
     _link.paused = NO;
 }
 
+// 窓を閉じる: 合図とタイマーを止める(このあと _t は消える)
+- (void)shutdown {
+    [_link invalidate];
+    _link = nil;
+    [_syncTimer invalidate];
+    [_tipTimer invalidate];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    _t = nullptr;
+}
+
 // 画面の更新ごと: 描くものがあれば 1 フレーム描く。無ければ合図を止めて、CPU を使わずに待つ
 - (void)tick:(CADisplayLink*)link {
-    if(!g.app.display) return;
-    RefreshHdr();   // 画面の明るさを変えると、出せる光の上限も変わる
+    if(!_t || !_t->app.display) return;
+    RefreshHdr(*_t);   // 画面の明るさを変えると、出せる光の上限も変わる
     // --capture-at: 再生がその位置を過ぎたら、次に描くフレームを保存する
-    if(g.captureNext < g.captureAt.size() && g.app.Playing() &&
-       (g.app.PlaybackPosition() >= g.captureAt[g.captureNext] || g.app.PlaybackEnded())) {
-        ++g.captureNext;
-        Capture();
+    if(_t->captureNext < _t->captureAt.size() && _t->app.Playing() &&
+       (_t->app.PlaybackPosition() >= _t->captureAt[_t->captureNext] || _t->app.PlaybackEnded())) {
+        ++_t->captureNext;
+        Capture(*_t);
     }
-    if(g.app.WantsFrame()) {
-        g.app.Frame(true);
+    if(_t->app.WantsFrame()) {
+        _t->app.Frame(true);
         return;
     }
     _link.paused = YES;
     // 同期出力を待っている: l が来ないまま待ち時間が切れたら起きて描く
-    int wait = g.app.SyncWaitMs();
+    int wait = _t->app.SyncWaitMs();
     if(wait >= 0) {
         [_syncTimer invalidate];
         _syncTimer = [NSTimer scheduledTimerWithTimeInterval:wait / 1000.0 repeats:NO block:^(NSTimer*) {
@@ -158,7 +186,7 @@ static void Capture();
     }
 }
 
-- (double)scale { return self.window ? self.window.backingScaleFactor : g.scale; }
+- (double)scale { return self.window ? self.window.backingScaleFactor : _t->scale; }
 
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
@@ -166,21 +194,21 @@ static void Capture();
 }
 
 - (void)resized {
-    if(!g.app.display) return;
+    if(!_t || !_t->app.display) return;
     double s = [self scale];
     int w = (int)std::lround(self.bounds.size.width * s), h = (int)std::lround(self.bounds.size.height * s);
     ((CAMetalLayer*)self.layer).contentsScale = s;
-    g.renderer.Resize(w, h);
-    g.app.ResizeToClient(w, h);
-    g.app.NeedsDraw();
+    _t->renderer.Resize(w, h);
+    _t->app.ResizeToClient(w, h);
+    _t->app.NeedsDraw();
     [self wake];
 }
 
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
-    if(!g.app.display || !self.window) return;
-    if(std::fabs(self.window.backingScaleFactor - g.scale) > 1e-3) {
-        g.scale = self.window.backingScaleFactor;
+    if(!_t || !_t->app.display || !self.window) return;
+    if(std::fabs(self.window.backingScaleFactor - _t->scale) > 1e-3) {
+        _t->scale = self.window.backingScaleFactor;
         [self applyFont];
     }
     [self resized];
@@ -188,9 +216,9 @@ static void Capture();
 
 // 設定のフォント(または画面の拡大率)が変わっていたら描画・表示に渡し、桁数・行数はそのままで窓の大きさを変える
 - (void)applyFont {
-    int cols = g.app.screen.Columns(), rows = g.app.screen.Rows();
-    if(!g.app.SetCell(CellFromSettings(g.scale))) return;
-    g.pty.SetCellPixels(g.app.cell.width, g.app.cell.height);
+    int cols = _t->app.screen.Columns(), rows = _t->app.screen.Rows();
+    if(!_t->app.SetCell(CellFromSettings(_t->app.settings, _t->scale))) return;
+    _t->pty.SetCellPixels(_t->app.cell.width, _t->app.cell.height);
     [self fitGridColumns:cols rows:rows];
     [self resized];
 }
@@ -199,8 +227,8 @@ static void Capture();
 - (void)fitGridColumns:(int)columns rows:(int)rows {
     NSWindow* w = self.window;
     if(!w) return;
-    const double s = g.scale;
-    const CellMetrics& cell = g.app.cell;
+    const double s = _t->scale;
+    const CellMetrics& cell = _t->app.cell;
     w.contentResizeIncrements = NSMakeSize(cell.width / s, cell.height / s);
     w.contentMinSize = NSMakeSize(App::kMinColumns * cell.width / s, App::kMinRows * cell.height / s);
     if(w.styleMask & NSWindowStyleMaskFullScreen) return;
@@ -231,10 +259,10 @@ static void Capture();
 }
 
 // 押している Option キーを Meta として使うか(設定の optionMeta。左右は、機種による修飾キーの印で見分ける)
-static bool OptionIsMeta(NSEventModifierFlags f) {
+static bool OptionIsMeta(NSEventModifierFlags f, const AppSettings& settings) {
     if(!(f & NSEventModifierFlagOption)) return false;
     const bool left = (f & 0x20) != 0, right = (f & 0x40) != 0;   // NX_DEVICELALTKEYMASK / NX_DEVICERALTKEYMASK
-    switch(g.app.settings.optionMeta) {
+    switch(settings.optionMeta) {
     case OptionMeta::Both: return true;
     case OptionMeta::Left: return left;
     case OptionMeta::Right: return right;
@@ -243,26 +271,26 @@ static bool OptionIsMeta(NSEventModifierFlags f) {
 }
 
 // Meta として使わない Option は、修飾に数えない(記号の入力に使う)
-static KeyModifiers ModifiersOf(NSEventModifierFlags f) {
+static KeyModifiers ModifiersOf(NSEventModifierFlags f, const AppSettings& settings) {
     KeyModifiers mods;
     mods.shift = (f & NSEventModifierFlagShift) != 0;
     mods.control = (f & NSEventModifierFlagControl) != 0;
-    mods.alt = OptionIsMeta(f);
+    mods.alt = OptionIsMeta(f, settings);
     return mods;
 }
 
 // 日本語キーボードの ¥ キーで打った ¥ を、設定によりバックスラッシュにする
-static char32_t YenKey(char32_t ch, unsigned short keyCode) {
-    return ch == 0xA5 && keyCode == kVK_JIS_Yen && g.app.settings.yenAsBackslash ? U'\\' : ch;
+static char32_t YenKey(char32_t ch, unsigned short keyCode, const AppSettings& settings) {
+    return ch == 0xA5 && keyCode == kVK_JIS_Yen && settings.yenAsBackslash ? U'\\' : ch;
 }
 
 - (BOOL)minimapAt:(NSPoint)p dragging:(bool)dragging {
     int line;
-    if(!g.renderer.MinimapLineAt((int)p.x, (int)p.y, dragging, line)) return NO;
-    TerminalScreen& screen = g.app.screen;
+    if(!_t->renderer.MinimapLineAt((int)p.x, (int)p.y, dragging, line)) return NO;
+    TerminalScreen& screen = _t->app.screen;
     int top = line - screen.Rows() / 2;
     int offset = std::clamp(screen.HistorySize() - top, 1, screen.HistorySize());
-    g.app.ScrollViewBy(offset - screen.ViewOffset());
+    _t->app.ScrollViewBy(offset - screen.ViewOffset());
     [self wake];
     return YES;
 }
@@ -271,19 +299,19 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode) {
 - (BOOL)report:(int)button down:(bool)down event:(NSEvent*)event {
     NSPoint p = [self pixelOf:event];
     int col, row;
-    g.app.CellAt((int)p.x, (int)p.y, col, row);
-    KeyModifiers mods = ModifiersOf(event.modifierFlags);
+    _t->app.CellAt((int)p.x, (int)p.y, col, row);
+    KeyModifiers mods = ModifiersOf(event.modifierFlags, _t->app.settings);
     int bit = 1 << button;
     if(!down) {
-        if(!(g.reportedButtons & bit)) return NO;
-        g.reportedButtons &= ~bit;
+        if(!(_t->reportedButtons & bit)) return NO;
+        _t->reportedButtons &= ~bit;
         mods.shift = false;
-        g.app.MouseButton(button, false, col, row, mods, (int)p.x, (int)p.y);
+        _t->app.MouseButton(button, false, col, row, mods, (int)p.x, (int)p.y);
         [self wake];
         return YES;
     }
-    if(!g.app.MouseButton(button, true, col, row, mods, (int)p.x, (int)p.y)) return NO;
-    g.reportedButtons |= bit;
+    if(!_t->app.MouseButton(button, true, col, row, mods, (int)p.x, (int)p.y)) return NO;
+    _t->reportedButtons |= bit;
     [self wake];
     return YES;
 }
@@ -291,45 +319,45 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode) {
 - (void)mouseDown:(NSEvent*)event {
     NSPoint p = [self pixelOf:event];
     if([self minimapAt:p dragging:false]) {
-        g.minimapDragging = true;
-        g.renderer.SetMinimapDragging(true);
+        _t->minimapDragging = true;
+        _t->renderer.SetMinimapDragging(true);
         return;
     }
     if([self report:0 down:true event:event]) return;
     int col, row;
-    g.app.CellAt((int)p.x, (int)p.y, col, row);
+    _t->app.CellAt((int)p.x, (int)p.y, col, row);
     if(event.clickCount == 2) {
-        SelectWordAt(g.app.screen, col, row, g.app.selection);
+        SelectWordAt(_t->app.screen, col, row, _t->app.selection);
     } else if(event.clickCount >= 3) {
-        g.app.SelectLine(row);
-    } else if(g.app.selection.active && (event.modifierFlags & NSEventModifierFlagShift)) {
-        g.app.selection.Update(col, row);
-        g.app.selection.dragging = true;
+        _t->app.SelectLine(row);
+    } else if(_t->app.selection.active && (event.modifierFlags & NSEventModifierFlagShift)) {
+        _t->app.selection.Update(col, row);
+        _t->app.selection.dragging = true;
     } else {
-        g.app.selection.Begin(col, row);
+        _t->app.selection.Begin(col, row);
     }
-    g.selecting = true;
-    g.app.NeedsDraw();
+    _t->selecting = true;
+    _t->app.NeedsDraw();
     [self wake];
 }
 
 - (void)mouseDragged:(NSEvent*)event {
     NSPoint p = [self pixelOf:event];
-    if(g.minimapDragging) {
+    if(_t->minimapDragging) {
         [self minimapAt:p dragging:true];
         return;
     }
     int col, row;
-    g.app.CellAt((int)p.x, (int)p.y, col, row);
-    if(!g.app.selection.dragging) {
-        int held = (g.reportedButtons & 1) ? 0 : (g.reportedButtons & 2) ? 1 : (g.reportedButtons & 4) ? 2 : -1;
-        KeyModifiers mods = ModifiersOf(event.modifierFlags);
+    _t->app.CellAt((int)p.x, (int)p.y, col, row);
+    if(!_t->app.selection.dragging) {
+        int held = (_t->reportedButtons & 1) ? 0 : (_t->reportedButtons & 2) ? 1 : (_t->reportedButtons & 4) ? 2 : -1;
+        KeyModifiers mods = ModifiersOf(event.modifierFlags, _t->app.settings);
         if(held >= 0) mods.shift = false;
-        if(g.app.MouseMove(col, row, held, mods)) { [self wake]; return; }
+        if(_t->app.MouseMove(col, row, held, mods)) { [self wake]; return; }
     }
-    if(g.app.selection.dragging) {
-        g.app.selection.Update(col, row);
-        g.app.NeedsDraw();
+    if(_t->app.selection.dragging) {
+        _t->app.selection.Update(col, row);
+        _t->app.NeedsDraw();
         [self wake];
     }
 }
@@ -337,22 +365,22 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode) {
 - (void)mouseMoved:(NSEvent*)event {
     NSPoint p = [self pixelOf:event];
     int col, row;
-    g.app.CellAt((int)p.x, (int)p.y, col, row);
-    if(g.app.MouseMove(col, row, -1, ModifiersOf(event.modifierFlags))) [self wake];
+    _t->app.CellAt((int)p.x, (int)p.y, col, row);
+    if(_t->app.MouseMove(col, row, -1, ModifiersOf(event.modifierFlags, _t->app.settings))) [self wake];
 }
 
 - (void)mouseUp:(NSEvent*)event {
     if([self report:0 down:false event:event]) return;
-    if(g.minimapDragging) {
-        g.minimapDragging = false;
-        g.renderer.SetMinimapDragging(false);
-        g.app.NeedsDraw();
+    if(_t->minimapDragging) {
+        _t->minimapDragging = false;
+        _t->renderer.SetMinimapDragging(false);
+        _t->app.NeedsDraw();
         [self wake];
         return;
     }
-    g.app.selection.dragging = false;
-    if(g.selecting && g.app.selection.active) [self copy:nil];   // 選んだ範囲をコピーする(選択は残す)
-    g.selecting = false;
+    _t->app.selection.dragging = false;
+    if(_t->selecting && _t->app.selection.active) [self copy:nil];   // 選んだ範囲をコピーする(選択は残す)
+    _t->selecting = false;
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
@@ -386,37 +414,23 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode) {
 - (void)scrollWheel:(NSEvent*)event {
     CGFloat dy = event.scrollingDeltaY;
     // トラックパッドなどの細かい回転は px で来る。1 行ぶん(セルの高さ)溜まるごとに 1 段とする
-    if(event.hasPreciseScrollingDeltas) dy /= std::max(1.0, g.app.cell.height / g.scale);
+    if(event.hasPreciseScrollingDeltas) dy /= std::max(1.0, _t->app.cell.height / _t->scale);
     if(event.momentumPhase != NSEventPhaseNone && event.hasPreciseScrollingDeltas) dy *= 0.5;
     _wheel += dy;
     int notches = (int)_wheel;
     if(notches == 0) return;
     _wheel -= notches;
     NSEventModifierFlags f = event.modifierFlags;
-    // Cmd+Shift+ホイール: 画面の明るさ。Cmd+ホイール: 文字の大きさ(この起動の間だけ)
+    // Cmd+Shift+ホイール: 画面の明るさ。Cmd+ホイール: 文字の大きさ(どちらもこの窓だけ。保存しない)
     if(f & NSEventModifierFlagCommand) {
-        AppSettings& s = g.app.settings;
-        if(f & NSEventModifierFlagShift) {
-            s.toneBrightness += notches * AppSettings::kToneStep;
-            s.Clamp();
-            g.app.ApplySettings();
-            ShowTip([NSString stringWithFormat:Tr(@"画面の明るさ %d%%", @"Brightness %d%%"), s.toneBrightness]);
-            RefreshSettingsDialog();
-        } else {
-            s.fontSize += notches > 0 ? 1 : -1;
-            s.Clamp();
-            [self applyFont];
-            ShowTip([NSString stringWithFormat:Tr(@"文字の大きさ %dpx", @"Font size %dpx"), s.fontSize]);
-            RefreshSettingsDialog();
-        }
-        g.app.NeedsDraw();
-        [self wake];
+        if(f & NSEventModifierFlagShift) [self adjustBrightnessBy:notches];
+        else [self adjustFontBy:notches > 0 ? 1 : -1];
         return;
     }
     NSPoint p = [self pixelOf:event];
     int col, row;
-    g.app.CellAt((int)p.x, (int)p.y, col, row);
-    g.app.Wheel(notches, col, row, (f & NSEventModifierFlagShift) != 0, (f & NSEventModifierFlagControl) != 0);
+    _t->app.CellAt((int)p.x, (int)p.y, col, row);
+    _t->app.Wheel(notches, col, row, (f & NSEventModifierFlagShift) != 0, (f & NSEventModifierFlagControl) != 0);
     [self wake];
 }
 
@@ -471,7 +485,7 @@ static char32_t FirstCodepoint(NSString* s) {
     if(!(f & NSEventModifierFlagCommand) ||
        (f & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption)))
         return NO;
-    const int page = std::max(1, g.app.screen.Rows() - 1);
+    const int page = std::max(1, _t->app.screen.Rows() - 1);
     int lines;
     switch(event.keyCode) {
     case kVK_UpArrow: lines = 1; break;
@@ -479,11 +493,37 @@ static char32_t FirstCodepoint(NSString* s) {
     case kVK_PageUp: lines = page; break;
     case kVK_PageDown: lines = -page; break;
     case kVK_Home: lines = INT_MAX / 2; break;                       // ScrollView が履歴の長さに切り詰める
-    case kVK_End: lines = -g.app.screen.ViewOffset(); break;
+    case kVK_End: lines = -_t->app.screen.ViewOffset(); break;
     default: return NO;
     }
-    g.app.ScrollViewBy(lines);   // 代替画面(vim など)では動かない
+    _t->app.ScrollViewBy(lines);   // 代替画面(vim など)では動かない
     [self wake];
+    return YES;
+}
+
+// Cmd+1〜8: その番目のタブへ。Cmd+9: いちばん右のタブへ(Safari・iTerm2 と同じ)。
+// Cmd+Shift+] / [: 次・前のタブへ(Terminal.app と同じ。端まで行ったら反対の端へ)。どれもシェルへは送らない
+- (BOOL)tabKey:(NSEvent*)event {
+    const NSEventModifierFlags f = event.modifierFlags;
+    if(!(f & NSEventModifierFlagCommand) || (f & (NSEventModifierFlagControl | NSEventModifierFlagOption))) return NO;
+    NSString* key = event.charactersIgnoringModifiers;
+    if(key.length != 1) return NO;
+    unichar c = [key characterAtIndex:0];
+    if(f & NSEventModifierFlagShift) {   // Shift をかけた文字は配列で違うので、かける前とかけた後の両方を見る
+        const bool next = c == ']' || c == '}', previous = c == '[' || c == '{';
+        if(!next && !previous) return NO;
+        if(self.window.tabbedWindows.count > 1) {
+            if(next) [self.window selectNextTab:nil];
+            else [self.window selectPreviousTab:nil];
+        }
+        return YES;
+    }
+    if(c < '1' || c > '9') return NO;
+    NSArray<NSWindow*>* tabs = self.window.tabbedWindows;
+    if(tabs.count > 0) {
+        NSUInteger n = c == '9' ? tabs.count - 1 : (NSUInteger)(c - '1');
+        if(n < tabs.count) [tabs[n] makeKeyAndOrderFront:nil];
+    }
     return YES;
 }
 
@@ -494,24 +534,25 @@ static char32_t FirstCodepoint(NSString* s) {
     // 変換中は、キーをすべて IME へ(Enter や矢印は IME が使う。シェルへ送らない)
     // Ctrl+Shift+F12: 窓の絵を保存する(Windows と同じキー。メニューの Cmd+Shift+S でも)
     if(event.keyCode == kVK_F12 && (f & NSEventModifierFlagControl) && (f & NSEventModifierFlagShift)) {
-        Capture();
+        Capture(*_t);
         return;
     }
+    if([self tabKey:event]) return;
     if(_marked.length > 0) {
         [self.inputContext handleEvent:event];
         [self wake];
         return;
     }
     if([self scrollKey:event]) return;
-    KeyModifiers mods = ModifiersOf(f);
+    KeyModifiers mods = ModifiersOf(f, _t->app.settings);
     Key key = KeyFromKeyCode(event.keyCode);
-    if(key != Key::None && g.app.KeyDown(key, mods)) {
+    if(key != Key::None && _t->app.KeyDown(key, mods)) {
         [NSCursor setHiddenUntilMouseMoves:YES];
         [self wake];
         return;
     }
     NSString* plain = event.charactersIgnoringModifiers;   // Shift だけをかけた文字
-    char32_t ch = YenKey(FirstCodepoint(plain), event.keyCode);
+    char32_t ch = YenKey(FirstCodepoint(plain), event.keyCode, _t->app.settings);
     if(mods.control && ch) {
         // Ctrl+英字・@[\]^_ など: 制御文字。Ctrl+Option は ESC + 制御文字。それ以外(Ctrl+% など)は KeyWithoutChar
         char32_t control = 0x80;
@@ -520,14 +561,14 @@ static char32_t FirstCodepoint(NSString* s) {
         else if(ch == U' ' || ch == U'2') control = 0;
         else if(ch == U'6') control = 0x1e;
         else if(ch == U'-' || ch == U'/') control = 0x1f;
-        if(control <= 0x1f && !mods.alt) g.app.TypeChar(control == 0 ? U' ' : control, true);
-        else g.app.KeyWithoutChar(ch, mods);
+        if(control <= 0x1f && !mods.alt) _t->app.TypeChar(control == 0 ? U' ' : control, true);
+        else _t->app.KeyWithoutChar(ch, mods);
         [NSCursor setHiddenUntilMouseMoves:YES];
         [self wake];
         return;
     }
     if(mods.alt && ch) {   // Option を Meta として: ESC を前につけて送る
-        g.app.TypeAltChar(ch);
+        _t->app.TypeAltChar(ch);
         [NSCursor setHiddenUntilMouseMoves:YES];
         [self wake];
         return;
@@ -557,12 +598,12 @@ static char32_t FirstCodepoint(NSString* s) {
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
     NSString* text = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
     std::u32string cps = Utf16ToCodepoints(Utf16Units(text));
-    if(_marked.length > 0 || g.app.ime.active) {   // 確定
+    if(_marked.length > 0 || _t->app.ime.active) {   // 確定
         [_marked setAttributedString:[NSAttributedString new]];
-        g.app.UpdateComposition(&cps, nullptr);
-        g.app.EndComposition();
+        _t->app.UpdateComposition(&cps, nullptr);
+        _t->app.EndComposition();
     } else {
-        for(char32_t c : cps) g.app.TypeChar(YenKey(c, _lastKeyCode), false);
+        for(char32_t c : cps) _t->app.TypeChar(YenKey(c, _lastKeyCode, _t->app.settings), false);
     }
     [self wake];
 }
@@ -577,11 +618,11 @@ static char32_t FirstCodepoint(NSString* s) {
     const bool was = _marked.length > 0;
     [_marked setAttributedString:attributed];
     if(attributed.length == 0) {
-        if(was) g.app.EndComposition();
+        if(was) _t->app.EndComposition();
         [self wake];
         return;
     }
-    if(!was) g.app.StartComposition();
+    if(!was) _t->app.StartComposition();
     std::vector<int> index;
     CompositionView next;
     next.text = Utf16ToCodepoints(Utf16Units(attributed.string), &index);
@@ -605,7 +646,7 @@ static char32_t FirstCodepoint(NSString* s) {
         NSUInteger at = selectedRange.location == NSNotFound ? n : std::min(n, selectedRange.location);
         next.caret = index[at];
     }
-    g.app.UpdateComposition(nullptr, &next);
+    _t->app.UpdateComposition(nullptr, &next);
     [self wake];
 }
 
@@ -629,9 +670,9 @@ static char32_t FirstCodepoint(NSString* s) {
 // 候補の窓を出す位置: 変換中の文節の先頭のセル(下に出るよう、そのセルの矩形を返す)
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
     int col, row;
-    g.app.CompositionAnchor(col, row);
+    _t->app.CompositionAnchor(col, row);
     const double s = [self scale];
-    const CellMetrics& cell = g.app.cell;
+    const CellMetrics& cell = _t->app.cell;
     NSRect r = NSMakeRect(col * cell.width / s, row * cell.height / s, cell.width * 2 / s, cell.height / s);
     r = [self convertRect:r toView:nil];
     return [self.window convertRectToScreen:r];
@@ -642,7 +683,7 @@ static char32_t FirstCodepoint(NSString* s) {
     NSString* source = self.inputContext.selectedKeyboardInputSource;
     bool on = source && [source containsString:@"inputmethod"] && ![source hasSuffix:@"Roman"] &&
               ![source hasSuffix:@".ABC"];
-    g.app.SetImeOn(on);
+    _t->app.SetImeOn(on);
     [self wake];
 }
 
@@ -653,7 +694,7 @@ static char32_t FirstCodepoint(NSString* s) {
 
 // ---- 編集のメニュー ------------------------------------------------------------
 - (void)copy:(id)sender {
-    std::wstring text = g.app.SelectedText();
+    std::wstring text = _t->app.SelectedText();
     if(text.empty()) return;
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:ToNS(text) forType:NSPasteboardTypeString];
@@ -662,19 +703,55 @@ static char32_t FirstCodepoint(NSString* s) {
 - (void)paste:(id)sender {
     NSString* text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
     if(!text) return;
-    g.app.Paste(FromNS(text));
+    _t->app.Paste(FromNS(text));
     [self wake];
 }
 
 - (void)resetTerminal:(id)sender {
     if(!ConfirmResetTerminal()) return;
-    g.app.ResetTerminal();
+    _t->app.ResetTerminal();
     [self wake];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
-    if(item.action == @selector(copy:)) return g.app.selection.active;
+    if(!_t) return NO;
+    if(item.action == @selector(copy:)) return _t->app.selection.active;
+    if(item.action == @selector(toggleRecording:))
+        item.title = _t->app.recorder.Active() ? Tr(@"記録を止める", @"Stop Recording")
+                                               : Tr(@"記録を始める", @"Start Recording");
     return YES;
+}
+
+// ---- この窓だけのもの(メニューは、前にある窓に届く) ---------------------------------
+- (void)captureWindow:(id)sender { Capture(*_t); }
+
+- (void)toggleRecording:(id)sender {
+    if(_t->app.recorder.Active()) {
+        _t->app.StopRecording();
+        UpdateTitle(*_t);
+    } else {
+        StartRecording(*_t, "");
+    }
+}
+
+// 文字の大きさ・画面の明るさを、この窓だけ変える(窓の大きさと同じく、保存しない。設定画面にも出さない)
+- (void)biggerFont:(id)sender { [self adjustFontBy:+1]; }
+- (void)smallerFont:(id)sender { [self adjustFontBy:-1]; }
+- (void)adjustFontBy:(int)delta {
+    AppSettings s = _t->app.settings;
+    s.fontSize += delta;
+    s.Clamp();
+    _t->fontSize = s.fontSize;
+    ApplySettings(*_t);
+    [self showTip:[NSString stringWithFormat:Tr(@"文字の大きさ %dpx", @"Font size %dpx"), s.fontSize]];
+}
+- (void)adjustBrightnessBy:(int)notches {
+    AppSettings s = _t->app.settings;
+    s.toneBrightness += notches * AppSettings::kToneStep;
+    s.Clamp();
+    _t->toneBrightness = s.toneBrightness;
+    ApplySettings(*_t);
+    [self showTip:[NSString stringWithFormat:Tr(@"画面の明るさ %d%%", @"Brightness %d%%"), s.toneBrightness]];
 }
 
 // ---- 札(値を変えたときに、窓の中央に少しだけ出す) -----------------------------------
@@ -701,49 +778,70 @@ static char32_t FirstCodepoint(NSString* s) {
 }
 @end
 
-static void ShowTip(NSString* text) { [g.view showTip:text]; }
-
 // HDR で出すかを、窓のある画面の EDR の余裕から決め直す。変わったらタイトルを付け直し、描き直す
-static void RefreshHdr() {
-    NSScreen* screen = g.window.screen ? g.window.screen : NSScreen.mainScreen;
+static void RefreshHdr(Term& t) {
+    NSScreen* screen = t.window.screen ? t.window.screen : NSScreen.mainScreen;
     if(!screen) return;
-    if(g.renderer.RefreshHdr(screen.maximumPotentialExtendedDynamicRangeColorComponentValue,
+    if(t.renderer.RefreshHdr(screen.maximumPotentialExtendedDynamicRangeColorComponentValue,
                              screen.maximumExtendedDynamicRangeColorComponentValue)) {
-        UpdateTitle();
-        g.app.NeedsDraw();
-        [g.view wake];
+        UpdateTitle(t);
+        t.app.NeedsDraw();
+        [t.view wake];
     }
 }
 
 // 窓の絵を保存する(次に描くフレーム。終わったら札で知らせる。capture.h)
-static void Capture() {
-    g.renderer.RequestCapture(DefaultCaptureBase(g.captureDir));
-    g.app.NeedsDraw();
-    [g.view wake];
+static void Capture(Term& t) {
+    t.renderer.RequestCapture(DefaultCaptureBase(L.captureDir));
+    t.app.NeedsDraw();
+    [t.view wake];
+}
+
+// 保存する設定を、この窓に入れ直す(この窓だけの文字の大きさ・明るさは残す)
+static void ApplySettings(Term& t) {
+    t.app.settings = gSettings;
+    if(t.fontSize > 0) t.app.settings.fontSize = t.fontSize;
+    if(t.toneBrightness >= 0) t.app.settings.toneBrightness = t.toneBrightness;
+    t.app.ApplySettings();
+    [t.view applyFont];
+    UpdateTitle(t);
+    t.app.NeedsDraw();
+    [t.view wake];
+}
+
+// 保存する設定が変わった: すべての窓に入れ直す。文字の大きさ・明るさが変わったら、窓ごとの値は捨てて設定に合わせる
+static void ApplySettingsToAll(const AppSettings& before) {
+    const bool fontChanged = before.fontSize != gSettings.fontSize;
+    const bool toneChanged = before.toneBrightness != gSettings.toneBrightness;
+    for(auto& t : gTerms) {
+        if(fontChanged) t->fontSize = 0;
+        if(toneChanged) t->toneBrightness = -1;
+        ApplySettings(*t);
+    }
 }
 
 // ---------------------------------------------------------------------------
 // タイトル・記録
 // ---------------------------------------------------------------------------
-static void UpdateTitle() {
-    if(!g.window) return;
-    const std::wstring& appTitle = g.app.AppTitle();
+static void UpdateTitle(Term& t) {
+    if(!t.window) return;
+    const std::wstring& appTitle = t.app.AppTitle();
     wchar_t size[32];
-    swprintf(size, 32, L"%d×%d", g.app.screen.Columns(), g.app.screen.Rows());
+    swprintf(size, 32, L"%d×%d", t.app.screen.Columns(), t.app.screen.Rows());
     wchar_t hdr[64] = L"";
-    if(g.renderer.HdrActive()) swprintf(hdr, 64, L"  ·  HDR ×%.1f", g.renderer.HdrPeak());
-    std::wstring title = FormatTitle(appTitle.empty() ? g.app.settings.titleFormatEmpty : g.app.settings.titleFormat,
+    if(t.renderer.HdrActive()) swprintf(hdr, 64, L"  ·  HDR ×%.1f", t.renderer.HdrPeak());
+    std::wstring title = FormatTitle(appTitle.empty() ? t.app.settings.titleFormatEmpty : t.app.settings.titleFormat,
                                      {{L"title", appTitle}, {L"size", size}, {L"app", L"AHRT"}, {L"hdr", hdr}});
     if(title.find_first_not_of(L" \t") == std::wstring::npos) title = L"AHRT";
-    NSString* t = ToNS(title);
-    if(g.app.Playing()) {
-        NSString* state = g.app.PlaybackEnded() ? Tr(@"■ 再生終了", @"■ Ended")
-                        : g.app.PlaybackPaused() ? Tr(@"⏸ 一時停止(Space で再開)", @"⏸ Paused (Space to resume)")
+    NSString* text = ToNS(title);
+    if(t.app.Playing()) {
+        NSString* state = t.app.PlaybackEnded() ? Tr(@"■ 再生終了", @"■ Ended")
+                        : t.app.PlaybackPaused() ? Tr(@"⏸ 一時停止(Space で再開)", @"⏸ Paused (Space to resume)")
                                                  : Tr(@"▶ 再生中", @"▶ Playing");
-        t = [NSString stringWithFormat:@"%@  ·  %@", state, t];
+        text = [NSString stringWithFormat:@"%@  ·  %@", state, text];
     }
-    if(g.app.recorder.Active()) t = [NSString stringWithFormat:@"● %@  ·  %@", Tr(@"記録中", @"REC"), t];
-    if(![g.window.title isEqualToString:t]) g.window.title = t;
+    if(t.app.recorder.Active()) text = [NSString stringWithFormat:@"● %@  ·  %@", Tr(@"記録中", @"REC"), text];
+    if(![t.window.title isEqualToString:text]) t.window.title = text;
 }
 
 static std::string DefaultRecordingPath() {
@@ -755,16 +853,165 @@ static std::string DefaultRecordingPath() {
     return std::string([[dir stringByAppendingPathComponent:name] UTF8String]);
 }
 
-static void StartRecording(std::string path) {
+static void StartRecording(Term& t, std::string path) {
     if(path.empty()) path = DefaultRecordingPath();
     FILE* out = fopen(path.c_str(), "wb");
     if(!out) {
-        ShowTip([NSString stringWithFormat:Tr(@"記録を始められませんでした: %s", @"Could not start recording: %s"),
-                                           path.c_str()]);
+        [t.view showTip:[NSString stringWithFormat:Tr(@"記録を始められませんでした: %s", @"Could not start recording: %s"),
+                                                   path.c_str()]];
         return;
     }
-    g.app.StartRecording(out, (long long)time(nullptr));
-    UpdateTitle();
+    t.app.StartRecording(out, (long long)time(nullptr));
+    UpdateTitle(t);
+}
+
+// ---------------------------------------------------------------------------
+// 窓を開く・閉じる
+// ---------------------------------------------------------------------------
+static std::string DefaultLang();
+static void Fail(NSString* message);
+static id<NSWindowDelegate> gWindowDelegate;
+static __weak NSWindow* gLastTermWindow;   // 最後に前にあった端末の窓(設定画面が前にあるときに使う)
+
+static Term* TermOf(NSWindow* window) {
+    for(auto& t : gTerms)
+        if(t->window == window) return t.get();
+    return nullptr;
+}
+
+// 前にある窓の端末(無ければ nullptr)
+static Term* FrontTerm() {
+    if(Term* t = TermOf(NSApp.keyWindow)) return t;
+    if(Term* t = TermOf(NSApp.mainWindow)) return t;
+    return TermOf(gLastTermWindow);
+}
+
+// 窓を 1 枚作って、シェル(または再生)を始める。first: 起動したときの窓(記録・再生などの引数が効く)。
+// from: 新しい窓・タブの元にする窓(そのシェルの今いるフォルダで始め、位置をずらす)。tab: from のタブにする
+static Term* OpenTerm(bool first, Term* from, bool tab) {
+    auto owned = std::make_unique<Term>();
+    Term& t = *owned;
+    App& app = t.app;
+    app.settings = gSettings;
+    t.scale = NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 2.0;
+    app.cell = CellFromSettings(app.settings, t.scale);
+    app.screen.Resize(app.settings.columns, app.settings.rows);
+
+    const double s = t.scale;
+    NSRect content = NSMakeRect(0, 0, app.settings.columns * app.cell.width / s, app.settings.rows * app.cell.height / s);
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:content
+                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                                     backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;   // 窓は Term が持つ
+    window.title = @"AHRT";
+    window.delegate = gWindowDelegate;
+    window.tabbingIdentifier = @"AHRT";   // 同じ印の窓どうしを、タブにまとめられる
+    window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    window.backgroundColor = [NSColor colorWithSRGBRed:RedOf(kDefaultBg) / 255.0 green:GreenOf(kDefaultBg) / 255.0
+                                                  blue:BlueOf(kDefaultBg) / 255.0 alpha:1];
+    t.window = window;
+    TerminalView* view = [[TerminalView alloc] initWithFrame:content term:&t];
+    t.view = view;
+    window.contentView = view;
+    if(from && from->window && !tab) {   // 元の窓から少しずらす
+        NSPoint next = [from->window cascadeTopLeftFromPoint:NSZeroPoint];
+        [window cascadeTopLeftFromPoint:next];
+    } else {
+        [window center];
+    }
+    if(window.backingScaleFactor != s) {   // 主の画面とは拡大率の違う画面に出た
+        t.scale = window.backingScaleFactor;
+        app.cell = CellFromSettings(app.settings, t.scale);
+    }
+    const double ws = t.scale;
+    if(!t.renderer.Init((CAMetalLayer*)view.layer, app.cell, (int)std::lround(content.size.width * ws),
+                        (int)std::lround(content.size.height * ws))) {
+        Fail(Tr(@"Metal を初期化できませんでした。", @"Could not initialize Metal."));
+        [view shutdown];
+        return nullptr;
+    }
+    Term* tp = &t;
+    const bool playing = first && !L.playPath.empty();
+    app.display = &t.renderer;
+    app.pty = playing ? nullptr : &t.pty;
+    if(app.pty) app.screen.SetWidthRule(app.pty->Widths());
+    app.invalidate = [tp] { [tp->view wake]; };
+    app.slowKeyHeld = [](SlowKey key) {
+        NSEventModifierFlags f = NSEvent.modifierFlags;
+        // 左右の Ctrl(NX_DEVICELCTLKEYMASK / NX_DEVICERCTLKEYMASK)
+        if(key == SlowKey::RightCtrl) return (f & 0x2000) != 0;
+        if(key == SlowKey::LeftCtrl) return (f & 0x0001) != 0;
+        return false;
+    };
+    app.anyKeyHeld = [tp] { return (bool)[tp->view anyKeyHeld]; };
+    app.setClipboard = [tp](const std::wstring& text) {
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:ToNS(text) forType:NSPasteboardTypeString];
+        [tp->view showTip:[NSString stringWithFormat:Tr(@"アプリがクリップボードにコピーしました(%zu 文字)",
+                                                         @"App copied to the clipboard (%zu characters)"), text.size()]];
+    };
+    app.titleChanged = [tp] { UpdateTitle(*tp); };
+    app.Start();
+    [view fitGridColumns:app.settings.columns rows:app.settings.rows];
+    if(playing) {
+        app.fitGrid = [tp](int columns, int rows) { [tp->view fitGridColumns:columns rows:rows]; };
+        app.playbackChanged = [tp] { UpdateTitle(*tp); };
+        app.StartPlayback(std::move(L.playCast));
+        app.SeekPlayback(L.playStart);
+        if(L.playLength >= 0) app.SetPlaybackEnd(L.playStart + L.playLength);
+        t.captureAt = L.captureAt;
+    } else {
+        const std::wstring& shell = L.shellOverride.empty() ? app.settings.shell : L.shellOverride;
+        const CellMetrics& cell = app.cell;
+        const std::string cwd = from ? from->pty.CurrentDirectory() : "";
+        bool ok = t.pty.Start(app.screen.Columns(), app.screen.Rows(), app.screen.Columns() * cell.width,
+                              app.screen.Rows() * cell.height, ToUtf8String(shell), DefaultLang(), cwd,
+                              [tp](std::string bytes) {
+                                  tp->app.OnOutput(bytes);
+                                  [tp->view wake];
+                              },
+                              [tp] {   // シェルが終わった: この窓(タブ)を閉じる
+                                  tp->closeConfirmed = true;
+                                  [tp->window close];
+                              });
+        if(!ok) {
+            Fail([NSString stringWithFormat:Tr(@"シェルを起動できませんでした。\n\n%@\n\nコマンドを確かめてください(設定ファイルの shell、または起動時の引数)。",
+                                               @"Could not start the shell.\n\n%@\n\nCheck the command (shell in the settings file, or the command-line argument)."),
+                                            ToNS(shell)]);
+            if(L.shellOverride.empty()) {   // 設定のシェルが悪いと二度と起動できなくなるので、次回は既定に戻す
+                gSettings.shell = AppSettings::DefaultShell();
+                gSettings.Save();
+            }
+            [view shutdown];
+            return nullptr;
+        }
+    }
+    app.ApplySettings();
+    if(first && !L.recordPath.empty()) StartRecording(t, L.recordPath);
+    t.renderer.captured = [tp](bool ok, const std::string& summary) {
+        NSString* text = [NSString stringWithUTF8String:summary.c_str()];
+        [tp->view showTip:[NSString stringWithFormat:@"%@%@", ok ? Tr(@"保存しました: ", @"Saved: ")
+                                                                 : Tr(@"保存できませんでした: ", @"Could not save: "), text]];
+        if(!tp->captureAt.empty()) {   // --capture-at: 標準エラーにも書き、最後のを保存したら終える
+            fprintf(stderr, "ahrt: %s %s\n", ok ? "saved" : "could not save", summary.c_str());
+            if(tp->captureNext >= tp->captureAt.size()) [NSApp terminate:nil];
+        }
+    };
+    gTerms.push_back(std::move(owned));
+    RefreshHdr(t);
+    t.renderer.ShowHdrBadge();   // 開いたときも、HDR か SDR かを数秒出す
+    UpdateTitle(t);
+    if(tab && from && from->window) [from->window addTabbedWindow:window ordered:NSWindowAbove];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+    [view wake];
+    return tp;
+}
+
+// この端末で動いているプログラム(閉じると終わるもの)。確かめが要らなければ空
+static std::wstring ProgramsToAsk(Term& t) {
+    return t.closeConfirmed ? std::wstring() : t.app.ProgramsEndedByClose();
 }
 
 // ---------------------------------------------------------------------------
@@ -775,107 +1022,137 @@ static void StartRecording(std::string path) {
 
 @implementation AppDelegate
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
-// 閉じるボタンと Cmd+W(窓)、Cmd+Q(アプリ)。シェルの中で何か動いていれば、確かめてから閉じる
-- (BOOL)confirmClose {
-    if(g.closeConfirmed) return YES;
-    std::wstring programs = g.app.ProgramsEndedByClose();
-    if(!programs.empty()) {
-        bool ok = ConfirmClose(ToNS(programs));
-        // 聞いている間にシェルが終わって、窓はもう閉じた: 答えにかかわらず、アプリも終える
-        if(g.closeConfirmed) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
-        else if(!ok) return NO;
-    }
-    g.closeConfirmed = true;
-    return YES;
-}
-- (BOOL)windowShouldClose:(NSWindow*)window { return [self confirmClose]; }
-- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
-    return [self confirmClose] ? NSTerminateNow : NSTerminateCancel;
-}
-- (void)applicationWillTerminate:(NSNotification*)note {
-    g.app.StopRecording();
-    g.pty.Stop();
-}
-- (void)windowDidChangeScreen:(NSNotification*)note {
-    [g.view viewDidChangeBackingProperties];
-    RefreshHdr();
-}
-- (void)captureWindow:(id)sender { Capture(); }
 
-- (void)toggleRecording:(id)sender {
-    if(g.app.recorder.Active()) {
-        g.app.StopRecording();
-        UpdateTitle();
-    } else {
-        StartRecording("");
-    }
-}
-- (BOOL)validateMenuItem:(NSMenuItem*)item {
-    if(item.action == @selector(toggleRecording:))
-        item.title = g.app.recorder.Active() ? Tr(@"記録を止める", @"Stop Recording")
-                                             : Tr(@"記録を始める", @"Start Recording");
+// 閉じるボタンと Cmd+W: この窓(タブ)だけ。シェルの中で何か動いていれば、確かめてから閉じる
+- (BOOL)windowShouldClose:(NSWindow*)window {
+    Term* t = TermOf(window);
+    if(!t) return YES;
+    std::wstring programs = ProgramsToAsk(*t);
+    if(programs.empty()) return YES;
+    bool ok = ConfirmClose(ToNS(programs));
+    if(!TermOf(window) || t->closeConfirmed) return NO;   // 聞いている間にシェルが終わって、窓はもう閉じた
+    if(!ok) return NO;
+    t->closeConfirmed = true;
     return YES;
 }
+
+// Cmd+Q: すべての窓で動いているものを、まとめて 1 回だけ確かめる
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
+    std::wstring all;
+    for(auto& t : gTerms) {
+        std::wstring programs = ProgramsToAsk(*t);
+        if(programs.empty()) continue;
+        if(!all.empty()) all += L", ";
+        all += programs;
+    }
+    if(!all.empty() && !ConfirmClose(ToNS(all))) return NSTerminateCancel;
+    for(auto& t : gTerms) t->closeConfirmed = true;
+    return NSTerminateNow;
+}
+
+- (void)applicationWillTerminate:(NSNotification*)note {
+    for(auto& t : gTerms) {
+        t->app.StopRecording();
+        t->pty.Stop();
+    }
+}
+
+// 窓が閉じた: シェルを終え、端末を消す(消すのは、AppKit が窓を閉じ終えてから)
+- (void)windowWillClose:(NSNotification*)note {
+    NSWindow* window = note.object;
+    Term* t = TermOf(window);
+    if(!t) return;
+    t->app.StopRecording();
+    t->pty.Stop();
+    [t->view shutdown];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        std::erase_if(gTerms, [window](const std::unique_ptr<Term>& p) { return p->window == window; });
+    });
+}
+
+- (void)windowDidBecomeKey:(NSNotification*)note {
+    if(TermOf(note.object)) gLastTermWindow = note.object;
+}
+
+- (void)windowDidChangeScreen:(NSNotification*)note {
+    Term* t = TermOf(note.object);
+    if(!t) return;
+    [t->view viewDidChangeBackingProperties];
+    RefreshHdr(*t);
+}
+
+// Cmd+N: 新しい窓。Cmd+T(とタブバーの +): 前の窓に、タブを足す
+- (void)newWindow:(id)sender { OpenTerm(false, FrontTerm(), false); }
+- (void)newTab:(id)sender {
+    Term* from = FrontTerm();
+    OpenTerm(false, from, from != nullptr);
+}
+- (void)newWindowForTab:(id)sender { [self newTab:sender]; }
+
 - (void)reloadSettings:(id)sender {
+    Term* front = FrontTerm();
+    auto tip = [front](NSString* text) { if(front) [front->view showTip:text]; };
     if(!AppSettings::useFile) {
-        ShowTip(Tr(@"既定の設定で起動しているので、読み直す設定ファイルはありません",
-                   @"Started with defaults: there is no settings file to reload"));
+        tip(Tr(@"既定の設定で起動しているので、読み直す設定ファイルはありません",
+               @"Started with defaults: there is no settings file to reload"));
         return;
     }
     if(SettingsDialogOpen()) {   // 保存していない変更を、ファイルの値で上書きしないように
-        ShowTip(Tr(@"設定画面を閉じてから読み直してください", @"Close the settings window to reload"));
+        tip(Tr(@"設定画面を閉じてから読み直してください", @"Close the settings window to reload"));
         return;
     }
     AppSettings fresh;
     fresh.Load();
-    g.app.settings = fresh;
+    gSettings = fresh;
+    const bool languageChanged = g_language != fresh.language;
     g_language = fresh.language;
-    g.app.ApplySettings();
-    [g.view applyFont];
-    UpdateTitle();
-    ShowTip(Tr(@"設定を読み直しました", @"Settings reloaded"));
-    [g.view wake];
+    for(auto& t : gTerms) {   // 読み直したら、窓ごとの文字の大きさ・明るさも設定に戻す
+        t->fontSize = 0;
+        t->toneBrightness = -1;
+        ApplySettings(*t);
+    }
+    if(languageChanged) BuildMenu();
+    tip(Tr(@"設定を読み直しました", @"Settings reloaded"));
 }
 - (void)openSettingsFile:(id)sender {
     if(!AppSettings::useFile) return;
-    g.app.settings.Save();   // まだ無ければ、いまの値で作る
+    gSettings.Save();   // まだ無ければ、いまの値で作る
     NSArray* dirs = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
     NSString* path = AppSettings::filePath.empty()
         ? [dirs[0] stringByAppendingPathComponent:@"ahrt/settings.ini"] : ToNS(AppSettings::filePath);
     [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
 }
-- (void)biggerFont:(id)sender { [self adjustFontBy:+1]; }
-- (void)smallerFont:(id)sender { [self adjustFontBy:-1]; }
-- (void)adjustFontBy:(int)delta {
-    AppSettings& s = g.app.settings;
-    s.fontSize += delta;
-    s.Clamp();
-    [g.view applyFont];
-    ShowTip([NSString stringWithFormat:Tr(@"文字の大きさ %dpx", @"Font size %dpx"), s.fontSize]);
-    RefreshSettingsDialog();
-}
 - (void)showSettings:(id)sender {
+    static AppSettings before;   // 設定画面が変える前の値(文字の大きさ・明るさが変わったかを見る)
+    before = gSettings;
     SettingsDialogHooks hooks;
     hooks.changed = [] {
-        const bool languageChanged = g_language != g.app.settings.language;
-        g_language = g.app.settings.language;
-        g.app.ApplySettings();
-        [g.view applyFont];
-        UpdateTitle();
+        const bool languageChanged = g_language != gSettings.language;
+        g_language = gSettings.language;
+        ApplySettingsToAll(before);
+        before = gSettings;
         if(languageChanged) BuildMenu();
-        g.app.NeedsDraw();
-        [g.view wake];
     };
     hooks.resetTerminal = [] {
-        g.app.ResetTerminal();
-        [g.view wake];
+        if(Term* t = FrontTerm()) {
+            t->app.ResetTerminal();
+            [t->view wake];
+        }
     };
-    hooks.titleFormatChanged = [] { UpdateTitle(); };
+    hooks.titleFormatChanged = [] {
+        for(auto& t : gTerms) {
+            t->app.settings.titleFormat = gSettings.titleFormat;
+            t->app.settings.titleFormatEmpty = gSettings.titleFormatEmpty;
+            UpdateTitle(*t);
+        }
+    };
     hooks.currentSize = [](int& columns, int& rows) {
-        columns = g.app.screen.Columns();
-        rows = g.app.screen.Rows();
+        Term* t = FrontTerm();
+        if(!t && !gTerms.empty()) t = gTerms.front().get();
+        columns = t ? t->app.screen.Columns() : gSettings.columns;
+        rows = t ? t->app.screen.Rows() : gSettings.rows;
     };
-    OpenSettingsDialog(&g.app.settings, hooks);
+    OpenSettingsDialog(&gSettings, hooks);
 }
 @end
 
@@ -898,6 +1175,11 @@ static void BuildMenu() {
     [app addItem:NSMenuItem.separatorItem];
     [app addItemWithTitle:Tr(@"AHRT を隠す", @"Hide AHRT") action:@selector(hide:) keyEquivalent:@"h"];
     [app addItemWithTitle:Tr(@"AHRT を終了", @"Quit AHRT") action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu* file = submenu(Tr(@"ファイル", @"File"));
+    [file addItemWithTitle:Tr(@"新しいウインドウ", @"New Window") action:@selector(newWindow:) keyEquivalent:@"n"];
+    [file addItemWithTitle:Tr(@"新しいタブ", @"New Tab") action:@selector(newTab:) keyEquivalent:@"t"];
+    [file addItem:NSMenuItem.separatorItem];
+    [file addItemWithTitle:Tr(@"閉じる", @"Close") action:@selector(performClose:) keyEquivalent:@"w"];
     NSMenu* edit = submenu(Tr(@"編集", @"Edit"));
     [edit addItemWithTitle:Tr(@"コピー", @"Copy") action:@selector(copy:) keyEquivalent:@"c"];
     [edit addItemWithTitle:Tr(@"貼り付け", @"Paste") action:@selector(paste:) keyEquivalent:@"v"];
@@ -914,7 +1196,6 @@ static void BuildMenu() {
     [term addItemWithTitle:Tr(@"ウインドウの画像を保存", @"Save Window Image") action:@selector(captureWindow:) keyEquivalent:@"S"];
     NSMenu* window = submenu(Tr(@"ウインドウ", @"Window"));
     [window addItemWithTitle:Tr(@"しまう", @"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-    [window addItemWithTitle:Tr(@"閉じる", @"Close") action:@selector(performClose:) keyEquivalent:@"w"];
     NSApp.mainMenu = bar;
     NSApp.windowsMenu = window;
 }
@@ -939,32 +1220,33 @@ static void WriteMp4Script(const std::string& dir, int fps) {
 }
 
 static int RunExport() {
-    App& app = g.app;
-    const double step = 1.0 / g.exportFps;
+    Term& t = *gTerms.front();
+    App& app = t.app;
+    const double step = 1.0 / L.exportFps;
     int after = 0;
     for(;;) {
         @autoreleasepool {
-            if(g.exportPreroll > 0) {
-                --g.exportPreroll;
+            if(L.exportPreroll > 0) {
+                --L.exportPreroll;
                 app.Frame(true);
                 app.AdvanceVirtualClock(step);
                 continue;
             }
             char name[32];
-            snprintf(name, sizeof(name), "/frame%05d.png", g.exportFrame);
-            g.renderer.RequestFramePng(g.exportDir + name);
+            snprintf(name, sizeof(name), "/frame%05d.png", L.exportFrame);
+            t.renderer.RequestFramePng(L.exportDir + name);
             app.Frame(true);
-            if(!g.renderer.LastFrameSaved()) {
-                fprintf(stderr, "ahrt: could not save a frame: %s%s\n", g.exportDir.c_str(), name);
+            if(!t.renderer.LastFrameSaved()) {
+                fprintf(stderr, "ahrt: could not save a frame: %s%s\n", L.exportDir.c_str(), name);
                 return 1;
             }
-            ++g.exportFrame;
-            if(g.exportFrame % g.exportFps == 0) fprintf(stderr, "\rahrt: %d / %d frames", g.exportFrame, g.exportTotal);
-            if(g.playLength >= 0 ? g.exportFrame >= g.exportTotal : (app.PlaybackEnded() && ++after > g.exportFps)) {
-                WriteMp4Script(g.exportDir, g.exportFps);
+            ++L.exportFrame;
+            if(L.exportFrame % L.exportFps == 0) fprintf(stderr, "\rahrt: %d / %d frames", L.exportFrame, L.exportTotal);
+            if(L.playLength >= 0 ? L.exportFrame >= L.exportTotal : (app.PlaybackEnded() && ++after > L.exportFps)) {
+                WriteMp4Script(L.exportDir, L.exportFps);
                 fprintf(stderr, "\rahrt: exported %d frames (%d fps) to %s\n"
                                 "      run make-mp4.sh there to make out.mp4 (needs ffmpeg)\n",
-                        g.exportFrame, g.exportFps, g.exportDir.c_str());
+                        L.exportFrame, L.exportFps, L.exportDir.c_str());
                 return 0;
             }
             app.AdvanceVirtualClock(step);
@@ -1013,7 +1295,7 @@ static std::string DefaultLang() {
 }
 
 static void Fail(NSString* message) {
-    if(!g.exportDir.empty() || !NSApp) {
+    if(!L.exportDir.empty() || !NSApp) {
         fprintf(stderr, "ahrt: %s\n", message.UTF8String);
         return;
     }
@@ -1025,7 +1307,6 @@ static void Fail(NSString* message) {
 
 int main(int argc, const char* argv[]) {
     @autoreleasepool {
-        App& app = g.app;
         // 引数(win32/main.cpp と同じ):
         //   --defaults / --settings <file> / --record <file> / --play <file> / --export <dir> / --fps <n> /
         //   --ss <時刻> / --t <長さ>。残りは起動するシェル(例: ahrt /bin/bash --login)
@@ -1039,89 +1320,93 @@ int main(int argc, const char* argv[]) {
             }
             if(a == "--defaults") AppSettings::useFile = false;
             else if(a == "--settings") { std::string p = AbsolutePath(next()); AppSettings::filePath = std::wstring(p.begin(), p.end()); }
-            else if(a == "--record") g.recordPath = AbsolutePath(next());
-            else if(a == "--play") g.playPath = AbsolutePath(next());
-            else if(a == "--export") g.exportDir = AbsolutePath(next());
-            else if(a == "--capture-dir") g.captureDir = AbsolutePath(next());
+            else if(a == "--record") L.recordPath = AbsolutePath(next());
+            else if(a == "--play") L.playPath = AbsolutePath(next());
+            else if(a == "--export") L.exportDir = AbsolutePath(next());
+            else if(a == "--capture-dir") L.captureDir = AbsolutePath(next());
             else if(a == "--capture-at") {   // 秒をコンマで区切って(--play と使う。調べる・比べるため)
                 std::string list = next();
                 for(size_t k = 0; k <= list.size();) {
                     size_t comma = list.find(',', k);
                     if(comma == std::string::npos) comma = list.size();
                     double t = ParseTimeArg(list.substr(k, comma - k));
-                    if(t >= 0) g.captureAt.push_back(t);
+                    if(t >= 0) L.captureAt.push_back(t);
                     k = comma + 1;
                 }
-                std::sort(g.captureAt.begin(), g.captureAt.end());
+                std::sort(L.captureAt.begin(), L.captureAt.end());
             }
-            else if(a == "--fps") g.exportFps = std::clamp(atoi(next().c_str()), 1, 240);
-            else if(a == "--ss" || a == "-ss") g.playStart = std::max(0.0, ParseTimeArg(next()));
-            else if(a == "--t" || a == "-t") g.playLength = ParseTimeArg(next());
+            else if(a == "--fps") L.exportFps = std::clamp(atoi(next().c_str()), 1, 240);
+            else if(a == "--ss" || a == "-ss") L.playStart = std::max(0.0, ParseTimeArg(next()));
+            else if(a == "--t" || a == "-t") L.playLength = ParseTimeArg(next());
             else if(a.rfind("-psn_", 0) == 0) continue;   // Finder から起動したときの引数
             else break;
         }
         for(std::string rest; i < argc; ++i) {
-            if(!g.shellOverride.empty()) g.shellOverride += L' ';
+            if(!L.shellOverride.empty()) L.shellOverride += L' ';
             Utf8Decoder d;
             std::vector<char32_t> cps;
             d.Feed(argv[i], cps);
-            g.shellOverride.append(cps.begin(), cps.end());
+            L.shellOverride.append(cps.begin(), cps.end());
         }
-        app.settings.Load();
-        g_language = app.settings.language;
+        gSettings.Load();
+        g_language = gSettings.language;
 
-        if(!g.exportDir.empty()) {
-            if(g.playPath.empty()) {
+        if(!L.exportDir.empty()) {
+            if(L.playPath.empty()) {
                 fprintf(stderr, "ahrt: use --export together with --play <recording>\n");
                 return 1;
             }
-            [NSFileManager.defaultManager createDirectoryAtPath:[NSString stringWithUTF8String:g.exportDir.c_str()]
+            [NSFileManager.defaultManager createDirectoryAtPath:[NSString stringWithUTF8String:L.exportDir.c_str()]
                                     withIntermediateDirectories:YES attributes:nil error:nil];
         }
-        if(!g.playPath.empty()) {
+        if(!L.playPath.empty()) {
             std::string text, error;
             bool ok = false;
-            if(FILE* in = fopen(g.playPath.c_str(), "rb")) {
+            if(FILE* in = fopen(L.playPath.c_str(), "rb")) {
                 char buf[65536];
                 for(size_t n; (n = fread(buf, 1, sizeof buf, in)) > 0;) text.append(buf, n);
                 fclose(in);
-                ok = ParseCast(text, g.playCast, error);
+                ok = ParseCast(text, L.playCast, error);
             } else {
                 error = "cannot open the file";
             }
             if(!ok) {
-                fprintf(stderr, "ahrt: could not play the recording: %s: %s\n", g.playPath.c_str(), error.c_str());
+                fprintf(stderr, "ahrt: could not play the recording: %s: %s\n", L.playPath.c_str(), error.c_str());
                 return 1;
             }
         }
 
-        g.scale = NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 2.0;
-        app.cell = CellFromSettings(g.scale);
-        app.screen.Resize(app.settings.columns, app.settings.rows);
-
         // 書き出し: 窓を出さずに描く
-        if(!g.exportDir.empty()) {
-            if(!g.renderer.Init(nil, app.cell, app.settings.columns * app.cell.width,
+        if(!L.exportDir.empty()) {
+            gTerms.push_back(std::make_unique<Term>());
+            Term& t = *gTerms.front();
+            App& app = t.app;
+            app.settings = gSettings;
+            t.scale = NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 2.0;
+            app.cell = CellFromSettings(app.settings, t.scale);
+            app.screen.Resize(app.settings.columns, app.settings.rows);
+            if(!t.renderer.Init(nil, app.cell, app.settings.columns * app.cell.width,
                                 app.settings.rows * app.cell.height)) {
                 fprintf(stderr, "ahrt: could not initialize Metal\n");
                 return 1;
             }
-            g.renderer.exportMode = true;
-            app.display = &g.renderer;
-            app.fitGrid = [](int columns, int rows) {
-                g.renderer.Resize(columns * g.app.cell.width, rows * g.app.cell.height);
+            t.renderer.exportMode = true;
+            app.display = &t.renderer;
+            Term* tp = &t;
+            app.fitGrid = [tp](int columns, int rows) {
+                tp->renderer.Resize(columns * tp->app.cell.width, rows * tp->app.cell.height);
             };
             app.Start();
             app.UseVirtualClock();
-            const Cast& c = g.playCast;
-            double frames = g.playLength >= 0 ? std::max(1.0, std::ceil(g.playLength * g.exportFps))
-                                              : std::ceil(std::max(0.0, c.Length() - g.playStart) * g.exportFps) + 1 + g.exportFps;
-            g.exportTotal = (int)std::min(frames, 2e9);
-            app.StartPlayback(std::move(g.playCast));
-            double preroll = std::min(g.playStart, 2.0);
-            app.SeekPlayback(g.playStart - preroll);
-            g.exportPreroll = (int)std::lround(preroll * g.exportFps);
-            if(g.playLength >= 0) app.SetPlaybackEnd(g.playStart + g.playLength);
+            const Cast& c = L.playCast;
+            double frames = L.playLength >= 0 ? std::max(1.0, std::ceil(L.playLength * L.exportFps))
+                                              : std::ceil(std::max(0.0, c.Length() - L.playStart) * L.exportFps) + 1 + L.exportFps;
+            L.exportTotal = (int)std::min(frames, 2e9);
+            app.StartPlayback(std::move(L.playCast));
+            double preroll = std::min(L.playStart, 2.0);
+            app.SeekPlayback(L.playStart - preroll);
+            L.exportPreroll = (int)std::lround(preroll * L.exportFps);
+            if(L.playLength >= 0) app.SetPlaybackEnd(L.playStart + L.playLength);
             app.ApplySettings();
             return RunExport();
         }
@@ -1132,104 +1417,10 @@ int main(int argc, const char* argv[]) {
         NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         AppDelegate* delegate = [AppDelegate new];
         NSApp.delegate = delegate;
+        gWindowDelegate = delegate;
         BuildMenu();
-
-        const double s = g.scale;
-        NSRect content = NSMakeRect(0, 0, app.settings.columns * app.cell.width / s, app.settings.rows * app.cell.height / s);
-        NSWindow* window = [[NSWindow alloc] initWithContentRect:content
-                                                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                                 NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-                                                         backing:NSBackingStoreBuffered defer:NO];
-        window.title = @"AHRT";
-        window.delegate = delegate;
-        window.tabbingMode = NSWindowTabbingModeDisallowed;
-        window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
-        window.backgroundColor = [NSColor colorWithSRGBRed:RedOf(kDefaultBg) / 255.0 green:GreenOf(kDefaultBg) / 255.0
-                                                      blue:BlueOf(kDefaultBg) / 255.0 alpha:1];
-        g.window = window;
-        TerminalView* view = [[TerminalView alloc] initWithFrame:content];
-        g.view = view;
-        window.contentView = view;
-        [window center];
-        if(window.backingScaleFactor != s) {   // 主の画面とは拡大率の違う画面に出た
-            g.scale = window.backingScaleFactor;
-            app.cell = CellFromSettings(g.scale);
-        }
-        const double ws = g.scale;
-        if(!g.renderer.Init((CAMetalLayer*)view.layer, app.cell, (int)std::lround(content.size.width * ws),
-                            (int)std::lround(content.size.height * ws))) {
-            Fail(Tr(@"Metal を初期化できませんでした。", @"Could not initialize Metal."));
-            return 1;
-        }
-        app.display = &g.renderer;
-        app.pty = g.playPath.empty() ? &g.pty : nullptr;
-        if(app.pty) app.screen.SetWidthRule(app.pty->Widths());
-        app.invalidate = [] { [g.view wake]; };
-        app.slowKeyHeld = [](SlowKey key) {
-            NSEventModifierFlags f = NSEvent.modifierFlags;
-            // 左右の Ctrl(NX_DEVICELCTLKEYMASK / NX_DEVICERCTLKEYMASK)
-            if(key == SlowKey::RightCtrl) return (f & 0x2000) != 0;
-            if(key == SlowKey::LeftCtrl) return (f & 0x0001) != 0;
-            return false;
-        };
-        app.anyKeyHeld = [] { return (bool)[g.view anyKeyHeld]; };
-        app.setClipboard = [](const std::wstring& text) {
-            [NSPasteboard.generalPasteboard clearContents];
-            [NSPasteboard.generalPasteboard setString:ToNS(text) forType:NSPasteboardTypeString];
-            ShowTip([NSString stringWithFormat:Tr(@"アプリがクリップボードにコピーしました(%zu 文字)",
-                                                  @"App copied to the clipboard (%zu characters)"), text.size()]);
-        };
-        app.titleChanged = [] { UpdateTitle(); };
-        app.Start();
-        [view fitGridColumns:app.settings.columns rows:app.settings.rows];
-        if(!g.playPath.empty()) {
-            app.fitGrid = [](int columns, int rows) { [g.view fitGridColumns:columns rows:rows]; };
-            app.playbackChanged = [] { UpdateTitle(); };
-            app.StartPlayback(std::move(g.playCast));
-            app.SeekPlayback(g.playStart);
-            if(g.playLength >= 0) app.SetPlaybackEnd(g.playStart + g.playLength);
-        } else {
-            const std::wstring& shell = g.shellOverride.empty() ? app.settings.shell : g.shellOverride;
-            const CellMetrics& cell = app.cell;
-            bool ok = g.pty.Start(app.screen.Columns(), app.screen.Rows(), app.screen.Columns() * cell.width,
-                                  app.screen.Rows() * cell.height, ToUtf8String(shell), DefaultLang(),
-                                  [](std::string bytes) {
-                                      g.app.OnOutput(bytes);
-                                      [g.view wake];
-                                  },
-                                  [] {
-                                      g.closeConfirmed = true;
-                                      [g.window close];
-                                  });
-            if(!ok) {
-                Fail([NSString stringWithFormat:Tr(@"シェルを起動できませんでした。\n\n%@\n\nコマンドを確かめてください(設定ファイルの shell、または起動時の引数)。",
-                                                   @"Could not start the shell.\n\n%@\n\nCheck the command (shell in the settings file, or the command-line argument)."),
-                                                ToNS(shell)]);
-                if(g.shellOverride.empty()) {   // 設定のシェルが悪いと二度と起動できなくなるので、次回は既定に戻す
-                    app.settings.shell = AppSettings::DefaultShell();
-                    app.settings.Save();
-                }
-                return 1;
-            }
-        }
-        app.ApplySettings();
-        if(!g.recordPath.empty()) StartRecording(g.recordPath);
-        g.renderer.captured = [](bool ok, const std::string& summary) {
-            NSString* text = [NSString stringWithUTF8String:summary.c_str()];
-            ShowTip([NSString stringWithFormat:@"%@%@", ok ? Tr(@"保存しました: ", @"Saved: ")
-                                                         : Tr(@"保存できませんでした: ", @"Could not save: "), text]);
-            if(!g.captureAt.empty()) {   // --capture-at: 標準エラーにも書き、最後のを保存したら終える
-                fprintf(stderr, "ahrt: %s %s\n", ok ? "saved" : "could not save", summary.c_str());
-                if(g.captureNext >= g.captureAt.size()) [NSApp terminate:nil];
-            }
-        };
-        RefreshHdr();
-        g.renderer.ShowHdrBadge();   // 起動したときも、HDR か SDR かを数秒出す
-        UpdateTitle();
-        [window makeKeyAndOrderFront:nil];
-        [window makeFirstResponder:view];
+        if(!OpenTerm(true, nullptr, false)) return 1;
         [NSApp activateIgnoringOtherApps:YES];
-        [view wake];
         [NSApp run];
     }
     return 0;
