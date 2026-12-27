@@ -6,6 +6,8 @@
 	<key>CFBundleDisplayName</key><string>AHRT</string>
 	<key>CFBundleIdentifier</key><string>io.github.ahrt</string>
 	<key>CFBundleExecutable</key><string>ahrt</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string><string>ja</string></array>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleIconFile</key><string>ahrt</string>
 	<key>CFBundleShortVersionString</key><string>@VERSION@</string>

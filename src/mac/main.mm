@@ -1287,11 +1287,14 @@ static std::string AbsolutePath(const std::string& path) {
     return std::string(cwd) + "/" + path;
 }
 
-// LANG が無いときに子へ渡す値(macOS の優先する言語から)
+// LANG が無いときに子へ渡す値(macOS の優先する言語から)。
+// 起動したときに一度だけ決める(AHRT の言語の設定で AppleLanguages を変える前の、macOS の設定から)
 static std::string DefaultLang() {
-    NSString* first = NSLocale.preferredLanguages.firstObject;
-    if(first && [first hasPrefix:@"ja"]) return "ja_JP.UTF-8";
-    return "en_US.UTF-8";
+    static const std::string lang = [] {
+        NSString* first = NSLocale.preferredLanguages.firstObject;
+        return std::string(first && [first hasPrefix:@"ja"] ? "ja_JP.UTF-8" : "en_US.UTF-8");
+    }();
+    return lang;
 }
 
 static void Fail(NSString* message) {
@@ -1350,6 +1353,13 @@ int main(int argc, const char* argv[]) {
         }
         gSettings.Load();
         g_language = gSettings.language;
+        // AppKit が足すメニュー(タブ・ウインドウの並べ方など)の言葉も、AHRT の言語の設定に合わせる。
+        // 自動なら macOS の設定のまま(Info.plist の CFBundleLocalizations から選ばれる)。変えたら、次に起動したときから
+        DefaultLang();
+        if(g_language != AppSettings::kLanguageAuto) {
+            NSString* lang = g_language == AppSettings::kLanguageJapanese ? @"ja" : @"en";
+            [NSUserDefaults.standardUserDefaults setVolatileDomain:@{@"AppleLanguages": @[lang]} forName:NSArgumentDomain];
+        }
 
         if(!L.exportDir.empty()) {
             if(L.playPath.empty()) {
