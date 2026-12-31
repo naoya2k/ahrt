@@ -73,6 +73,7 @@ struct Tuning {
     float imePulsePeriod;       // 変換中の文節の下線の明滅の周期(秒)
     // ---- ミニマップ ----
     float minimapEnable;        // 1: スクロールバッファをさかのぼって見ている間、右端に全体の縮小を出す。0: 細いつまみだけ
+    float minimapLines;        // ミニマップが一度に見せる行数。残りは、さかのぼるとずれて見える
     float minimapColumnPx;      // 1 桁の幅(px。既定のセルの大きさのとき)
     float minimapLinePx;        // 1 行の高さの上限(px。行が少ないときにこの高さまで広げる)
     float minimapOpacity;       // 下地の濃さ
@@ -209,6 +210,7 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"ime.pulsePeriodMs", &T::imePulsePeriod, 1200, 1200, 100, 10000, "ms", kMsToSeconds},
         // ミニマップ
         {"minimap.enable", &T::minimapEnable, 1, 1, 0, 1, "", 1},
+        {"minimap.lines", &T::minimapLines, 2000, 2000, 100, 1000000, "", 1},
         {"minimap.columnPx", &T::minimapColumnPx, 1, 1, 0.25f, 4, "px", 1},
         {"minimap.linePx", &T::minimapLinePx, 3, 3, 1, 8, "px", 1},
         {"minimap.opacity", &T::minimapOpacity, 0.85f, 0.85f, 0, 1, "", 1},

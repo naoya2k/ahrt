@@ -40,6 +40,7 @@ struct Win32State {
     double playStart = 0;        // 再生を始める位置(秒。--ss)
     double playLength = -1;      // 再生する長さ(秒。--t。負なら最後まで)
     bool minimapDragging = false;   // ミニマップの上で左ボタンを押して、ドラッグしている
+    bool minimapBar = false;        // 押したのは、横の全体のバー
     bool selecting = false;      // 左ボタンを端末の中で押した(離したら、選んだ範囲をコピーする)
     // 直前のダブルクリックの時刻と位置(トリプルクリックの判定用。Windows はダブルクリックまでしか知らせない)
     LONG doubleClickTime = 0;
@@ -462,16 +463,22 @@ void RefreshHdr(HWND hwnd) {
     UpdateTitle(hwnd);   // タイトルの {hdr} にも出す(ずっと見える場所に)
 }
 
-// ミニマップのクリックとドラッグ: 指した行が画面の真ん中に来るよう、さかのぼる位置を動かす。
-// ドラッグ中は、いまの画面まで戻り切らない(戻るとミニマップが消えて、ドラッグが続けられない)。
-// ミニマップの上でなければ false(dragging なら、上下にはみ出していても端の行にする)
-bool MinimapDrag(HWND, int x, int y, bool dragging) {
-    int line;
-    if(!g.renderer.MinimapLineAt(x, y, dragging, line)) return false;
-    TerminalScreen& screen = g.app.screen;
-    int top = line - screen.Rows() / 2;
-    int offset = std::clamp(screen.HistorySize() - top, 1, screen.HistorySize());
-    g.app.ScrollViewBy(offset - screen.ViewOffset());
+// ミニマップのドラッグ: 地図の上なら、指した行が画面の真ん中に来る。横のバーなら、全体の中のその場所へ飛ぶ
+void MinimapDrag(int y) {
+    const float at = y - g.renderer.MinimapTop(), height = g.renderer.MinimapHeight();
+    if(g.minimapBar) g.app.DragMinimapBar(at / height);
+    else g.app.DragMinimap(at, height);
+}
+
+// ミニマップの上で左ボタンを押した。ミニマップの上でなければ false
+bool MinimapPress(HWND hwnd, int x, int y) {
+    const Renderer::MinimapPart part = g.renderer.MinimapAt(x, y);
+    if(part == Renderer::kNoMinimap) return false;
+    SetCapture(hwnd);
+    g.minimapDragging = true;
+    g.minimapBar = part == Renderer::kMinimapBar;
+    g.renderer.SetMinimapDragging(true);
+    MinimapDrag(y);
     return true;
 }
 
@@ -489,10 +496,9 @@ KeyModifiers MouseModifiers(WPARAM wParam) {
 int UpdateHotEnd(HWND hwnd, int x, int y) {
     Selection& selection = g.app.selection;
     if(selection.dragging) return selection.hotEnd;
-    int line;
     const bool blocked = g.minimapDragging || g.reportedButtons != 0 ||
                          g.app.MouseReporting((GetKeyState(VK_SHIFT) & 0x8000) != 0) ||
-                         g.renderer.MinimapLineAt(x, y, false, line);
+                         g.renderer.MinimapAt(x, y) != Renderer::kNoMinimap;
     const int end = blocked ? (int)Selection::kNoEnd : g.app.SelectionEndAt(x, y);
     if(end != selection.hotEnd) {
         selection.hotEnd = end;
@@ -806,6 +812,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return -1;
         }
         app.display = &g.renderer;
+        g.renderer.minimap = &app.minimap;
         app.pty = g.playPath.empty() ? &g.conpty : nullptr;   // 再生ではシェルをつながない
         if(app.pty) app.screen.SetWidthRule(app.pty->Widths());   // 再生では、記録から決める(App::StartPlayback)
         app.invalidate = [hwnd] { InvalidateRect(hwnd, nullptr, FALSE); };
@@ -1108,12 +1115,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     // アプリがマウスの報告を求めているときは、クリック・ドラッグ・ホバーをアプリへ送る(ReportMouseButton)。
     // そのときも Shift を押しながらなら、ここに書いた端末の操作になる
     case WM_LBUTTONDOWN: {
-        if(MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), false)) {   // ミニマップ: その場所へ飛ぶ
-            SetCapture(hwnd);
-            g.minimapDragging = true;
-            g.renderer.SetMinimapDragging(true);
-            return 0;
-        }
+        if(MinimapPress(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam))) return 0;   // その場所へ飛ぶ
         if(ReportMouseButton(hwnd, 0, true, wParam, lParam)) return 0;
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
@@ -1149,12 +1151,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_LBUTTONDBLCLK: {
-        if(MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), false)) {
-            SetCapture(hwnd);
-            g.minimapDragging = true;
-            g.renderer.SetMinimapDragging(true);
-            return 0;
-        }
+        if(MinimapPress(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam))) return 0;
         if(ReportMouseButton(hwnd, 0, true, wParam, lParam)) return 0;   // アプリへは2回目の押し下げとして送る
         int col, row;
         app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
@@ -1169,7 +1166,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case WM_MOUSEMOVE:
         if(g.minimapDragging && (wParam & MK_LBUTTON)) {
-            MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), true);
+            MinimapDrag((short)HIWORD(lParam));
+            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         if(!app.selection.dragging) UpdateHotEnd(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam));
@@ -1194,6 +1192,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if(GetCapture() == hwnd) ReleaseCapture();
         if(g.minimapDragging) {
             g.minimapDragging = false;
+            app.StopMinimapDrag();
             g.renderer.SetMinimapDragging(false);
             app.NeedsDraw();
             return 0;
@@ -1227,7 +1226,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_CAPTURECHANGED:   // マウスをほかの窓に取られた(離しが届かない)ときに、スクロールし続けないように
-        if((HWND)lParam != hwnd) app.StopAutoScroll();
+        if((HWND)lParam != hwnd) {
+            app.StopAutoScroll();
+            app.StopMinimapDrag();
+        }
         return 0;
 
     case WM_MBUTTONDOWN:

@@ -1872,9 +1872,14 @@ void Renderer::StepMinimapFade(bool want) {
 // active: さかのぼって見ている(クリック・ドラッグを受ける)。false なら消えていくところ
 void Renderer::DrawMinimap(const TerminalScreen& screen, const Selection& selection, bool active) {
     const int cols = screen.Columns();
-    const int total = screen.HistorySize() + screen.Rows();
-    if(cols <= 0 || total <= 0) return;
+    const int allLines = screen.HistorySize() + screen.Rows();
+    if(cols <= 0 || allLines <= 0 || !minimap) return;
     const float s = cell_.Scale();
+    // 見せる範囲。消えていく間は、いまの画面に戻った位置へ飛ばさない(残りの行が減ったときだけ合わせ直す)
+    const int viewTop = screen.HistorySize() - screen.ViewOffset();
+    if(active || minimap->count <= 0 || minimap->first + minimap->count > allLines)
+        minimap->Update(screen.TopLine() - viewTop, allLines, viewTop, screen.Rows(), (int)tune.minimapLines, minimapDragging_);
+    const int from = minimap->first, total = minimap->count;
     // 1 桁の幅は 1 px より細くてもよい(0.25 なら 4 桁で 1 点)。点の列ごとに受け持つ桁の範囲を決める
     const int w = std::max(1, (int)std::lround(cols * tune.minimapColumnPx * s));
     const float margin = std::round(6.0f * s);
@@ -1941,7 +1946,7 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, const Selection& select
         int a, b;
         if(total * linePx <= maxH) { a = py / linePx; b = a + 1; }
         else { a = (int)((long long)py * total / h); b = std::max(a + 1, (int)((long long)(py + 1) * total / h)); }
-        const int samples = std::min(b - a, 4);
+        const int samples = std::min(b - a, 8);
         int lastCa = -1, best = -1;
         Color color = kDefaultBg;
         float mix = 1.0f;
@@ -1958,8 +1963,8 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, const Selection& select
                     for(int k = 0; k < samples; ++k) {
                         int line = a + (int)((long long)(b - a) * k / samples);
                         // 全角の右半分(後続のセル)は、左隣の先頭のセルと同じ点にする(空白にすると点線になる)
-                        const TerminalCell& raw = screen.LineCell(line, x);
-                        const TerminalCell& cell = raw.width == 0 && x > 0 ? screen.LineCell(line, x - 1) : raw;
+                        const TerminalCell& raw = screen.LineCell(from + line, x);
+                        const TerminalCell& cell = raw.width == 0 && x > 0 ? screen.LineCell(from + line, x - 1) : raw;
                         Color c;
                         float m = 1.0f;
                         int score = cellColor(cell, c, m);
@@ -2013,15 +2018,17 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, const Selection& select
     const float f = minimapFade_;
     const float ease = f * f * (3.0f - 2.0f * f);
     const float slide = std::round((1.0f - ease) * 18.0f * s);
-    const float x0 = width_ - w - margin + slide, y0 = margin;
     const float pad = std::round(4.0f * s);
+    // 見せているのが一部だけなら、右の縁に、全体を表す細いバーを付ける
+    minimapBar_ = total < allLines;
+    const float barW = minimapBar_ ? std::round(5.0f * s) : 0.0f, barSpace = minimapBar_ ? barW + pad : 0.0f;
+    const float x0 = width_ - w - margin - barSpace + slide, y0 = margin;
     minimapShown_ = active;
     minimapRect_ = D2D1::RectF(x0 - pad, y0, x0 + w + pad, y0 + h);
-    minimapTotal_ = total;
     // 下地: 暗い半透明の板
     brush_->SetColor(Col(Rgb(8, 10, 16)));
     brush_->SetOpacity(tune.minimapOpacity * ease);
-    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0 - pad, y0 - pad, x0 + w + pad, y0 + h + pad), pad, pad),
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0 - pad, y0 - pad, x0 + w + pad + barSpace, y0 + h + pad), pad, pad),
                               brush_);
     brush_->SetOpacity(1.0f);
     dc_->DrawBitmap(minimapBitmap_, D2D1::RectF(x0, y0, x0 + w, y0 + h), ease,
@@ -2031,7 +2038,7 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, const Selection& select
     if(selection.active && tune.minimapSelection > 0.0f) {
         int sx, sy, ex, ey;
         selection.Normalized(sx, sy, ex, ey);
-        const int base = screen.HistorySize() - screen.ViewOffset();   // 見えているいちばん上の行
+        const int base = viewTop - from;   // 見えているいちばん上の行
         const int first = std::max(0, sy + base), last = std::min(total - 1, ey + base);
         if(first <= last) {
             const float perLine = (float)h / total;
@@ -2047,12 +2054,33 @@ void Renderer::DrawMinimap(const TerminalScreen& screen, const Selection& select
     }
     // 見ている範囲: 薄い下地だけここで描き、光の帯は光の層へ(DrawMinimapGlow。ブルームで柔らかくにじむ)
     const float lineH = (float)h / total;
-    const float top = y0 + lineH * (screen.HistorySize() - screen.ViewOffset());
-    const float bottom = top + std::max(4.0f, lineH * screen.Rows());
+    const float bandH = std::max(4.0f, lineH * screen.Rows());
+    const float top = std::clamp(y0 + lineH * (viewTop - from), y0, std::max(y0, y0 + h - bandH));
+    const float bottom = top + bandH;
     brush_->SetColor(Col(Rgb(150, 170, 220), 0.6f));
     brush_->SetOpacity(0.03f * ease);
     dc_->FillRectangle(D2D1::RectF(x0 - pad, top, x0 + w + pad, bottom), brush_);
     brush_->SetOpacity(1.0f);
+    if(minimapBar_) {   // 全体のバー: 溝、地図が見せている範囲、選択した範囲、見ている所
+        const float left = x0 + w + pad, right = left + barW;
+        auto mark = [&](float a, float b, float minH, Color color, float opacity) {   // a, b: 全体の中の行
+            const float height = std::min((float)h, std::max(minH, (b - a) * h / allLines));
+            const float t = std::clamp(y0 + a * h / allLines, y0, y0 + h - height);
+            brush_->SetColor(Col(color));
+            brush_->SetOpacity(opacity * ease);
+            dc_->FillRectangle(D2D1::RectF(left, t, right, t + height), brush_);
+        };
+        mark(0, (float)allLines, 0, Rgb(70, 80, 110), 0.35f);
+        mark((float)from, (float)(from + total), 4.0f * s, Rgb(150, 170, 220), 0.45f);
+        if(selection.active && tune.minimapSelection > 0.0f) {
+            int sx, sy, ex, ey;
+            selection.Normalized(sx, sy, ex, ey);
+            const int first = std::max(0, sy + viewTop), last = std::min(allLines - 1, ey + viewTop);
+            if(first <= last) mark((float)first, last + 1.0f, 2.0f * s, kMinimapSelection, std::min(1.0f, tune.minimapSelection));
+        }
+        mark((float)viewTop, (float)(viewTop + screen.Rows()), 2.0f * s, Rgb(225, 232, 255), 1.0f);
+        brush_->SetOpacity(1.0f);
+    }
     // 帯の明るさを、ふだん(ドラッグ中は明るめ)へ追いかける
     const float target = MinimapBandTarget();
     minimapBandLevel_ += (target - minimapBandLevel_) * (1.0f - std::exp(-minimapDt_ / 0.35f));
@@ -2540,7 +2568,10 @@ void Renderer::DrawScene(const TerminalScreen& screen, const VisualTerminal& vis
     }
     const bool wantMinimap = (screen.ViewOffset() > 0 || selectingBeyond) && tune.minimapEnable >= 0.5f;
     StepMinimapFade(wantMinimap);
-    if(tune.minimapEnable >= 0.5f) { if(minimapFade_ > 0.0f) DrawMinimap(screen, selection, wantMinimap); }
+    if(tune.minimapEnable >= 0.5f) {
+        if(minimapFade_ > 0.0f) DrawMinimap(screen, selection, wantMinimap);
+        else if(minimap) minimap->Reset();   // 次は最新の行から見せる
+    }
     else if(screen.ViewOffset() > 0) {
         float total = (float)(screen.HistorySize() + screen.Rows());
         float h = (float)height_;

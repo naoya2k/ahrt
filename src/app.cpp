@@ -128,6 +128,7 @@ void App::Frame(bool waited) {
     dt = std::clamp(dt, 0.0f, 12.0f);
     float realDt = dt;   // 速さの設定やスローで変わらない時間(カーソルの明滅)
     StepAutoScroll(realDt / (float)kTicksPerSecond);
+    StepMinimapPush(realDt / (float)kTicksPerSecond);
     // 確定した文字列が送り返されてこない(アプリが表示しない)ときは、0.2秒で描くのをやめる
     if(committed.active && now - committedAt_ > std::chrono::milliseconds(200)) {
         committed.Clear();
@@ -328,6 +329,45 @@ void App::StepAutoScroll(float seconds) {
     if(lines == 0) return;
     autoScrollRest_ -= (float)lines;
     ScrollViewBy(autoScroll_ < 0 ? lines : -lines);
+}
+
+// ドラッグ中は、いまの画面まで戻り切らない(戻るとミニマップが消えて、ドラッグが続けられない)
+void App::ViewFromMinimap(int top) {
+    const int history = screen.HistorySize();
+    if(history > 0) ScrollViewBy(std::clamp(history - top, 1, history) - screen.ViewOffset());
+}
+
+void App::DragMinimap(float y, float height) {
+    float beyond = 0;
+    if(y < 0) beyond = y / cell.height - 1.0f;
+    else if(y > height) beyond = (y - height) / cell.height + 1.0f;
+    if(beyond * minimapPush_ <= 0) minimapPushHeld_ = minimapPushRest_ = 0;   // 始めたか、向きが変わった
+    minimapPush_ = beyond;
+    if(!MinimapPushing()) ViewFromMinimap(minimap.ViewTopAt(y / std::max(1.0f, height), screen.Rows()));
+}
+
+void App::DragMinimapBar(float t) {
+    minimapPush_ = 0;
+    ViewFromMinimap(minimap.JumpTo(t, screen.Rows()));
+}
+
+bool App::MinimapPushing() const {
+    if(minimapPush_ == 0 || screen.AlternateScreen()) return false;
+    return minimapPush_ < 0 ? screen.ViewOffset() < screen.HistorySize() && minimap.first > 0
+                            : screen.ViewOffset() > 1 && minimap.first + minimap.count < minimap.total;
+}
+
+// 1 秒に、地図の高さの 1/4 から。離れるほど、続けるほど速くする(1 秒に、地図 3 枚分まで)
+void App::StepMinimapPush(float seconds) {
+    if(!MinimapPushing()) return;
+    minimapPushHeld_ += seconds;
+    const float speed = minimap.count * std::min(0.25f * std::fabs(minimapPush_) * std::clamp(minimapPushHeld_, 1.0f, 4.0f), 3.0f);
+    minimapPushRest_ += speed * seconds;
+    const int lines = (int)minimapPushRest_;
+    if(lines == 0) return;
+    minimapPushRest_ -= (float)lines;
+    // 見ている所を地図の端に付けて押すと、描くときに地図がずれる(MinimapWindow::Update)
+    ViewFromMinimap(minimapPush_ < 0 ? minimap.first - lines : minimap.first + minimap.count - screen.Rows() + lines);
 }
 
 void App::WriteToShell(const std::string& bytes) {

@@ -236,7 +236,7 @@ The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/nao
   one while the app has set a title (`titleFormat`, default `{title}{hdr}`) and one while it has not (`titleFormatEmpty`, default `{app}{hdr}`).
   `{title}` is the app's title, `{size}` cols×rows, `{app}` `AHRT`, `{hdr}` the HDR brightness while in HDR. Set both to `{app}` to keep the title fixed.
   Reading the title back (`CSI 21 t`) is never answered
-- 10,000 lines of scrollback, with a minimap of the whole scrollback on the right while you scroll back (colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around)
+- 10,000 lines of scrollback, with a minimap of the latest 2,000 lines on the right while you scroll back (`minimap.lines` in `[tuning]`; further back, the minimap follows you, and a thin bar at its right edge shows the place in the whole scrollback; colored text such as prompts, errors and diffs glows through the bloom, the viewed range is a band of light, and the minimap fades in and out; click or drag on it to jump around, drag past its top or bottom to go further, or use the thin bar to jump anywhere)
 - While there is text in an IME composition, keys the IME lets through (such as Ctrl+B, which MS-IME doesn't use)
   are dropped instead of moving the shell's cursor out from under it
 

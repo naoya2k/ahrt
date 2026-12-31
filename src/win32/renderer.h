@@ -25,6 +25,7 @@
 #include "win32.h"
 #include <algorithm>
 #include "../display.h"
+#include "../minimap.h"
 #include <d2d1.h>
 #include <d2d1_1.h>
 #include <d2d1helper.h>
@@ -149,16 +150,17 @@ public:
         virtualTime_ = true;
         virtualNow_.QuadPart = (LONGLONG)(seconds * (double)frequency_.QuadPart);
     }
-    // 窓の中の点 (x, y) が、直前のフレームで描いたミニマップの上なら、そこに当たる行(LineCell の数え方)を返す。
-    // clampY なら、上下にはみ出していても端の行にする(ドラッグ中)
-    bool MinimapLineAt(int x, int y, bool clampY, int& line) const {
-        if(!minimapShown_) return false;
-        if(x < minimapRect_.left || x > minimapRect_.right) { if(!clampY) return false; }
-        if(!clampY && (y < minimapRect_.top || y > minimapRect_.bottom)) return false;
-        float t = (y - minimapRect_.top) / std::max(1.0f, minimapRect_.bottom - minimapRect_.top);
-        line = std::clamp((int)(t * minimapTotal_), 0, std::max(0, minimapTotal_ - 1));
-        return true;
+    // ミニマップが見せる範囲(App::minimap)。描くたびに、見ている所が入るように合わせる
+    MinimapWindow* minimap = nullptr;
+    // 窓の中の点 (x, y) が、直前のフレームで描いたミニマップの上か。横のバーは、窓の右端まで当たりにする
+    enum MinimapPart { kNoMinimap, kMinimapMap, kMinimapBar };
+    MinimapPart MinimapAt(int x, int y) const {
+        if(!minimapShown_ || x < minimapRect_.left || y < minimapRect_.top || y > minimapRect_.bottom) return kNoMinimap;
+        if(x <= minimapRect_.right) return kMinimapMap;
+        return minimapBar_ ? kMinimapBar : kNoMinimap;
     }
+    float MinimapTop() const { return minimapRect_.top; }
+    float MinimapHeight() const { return std::max(1.0f, minimapRect_.bottom - minimapRect_.top); }
     // HDR か SDR かの札を、窓の右上に数秒出す(起動したとき・設定を読み直したとき。切り替わったときは RefreshHdr が出す)
     void ShowHdrBadge() { badgeT_ = 0.0f; Now(badgeLast_); }
     float HdrWhiteNits() const { return hdrWhite_ * 80.0f; }   // ふつうの白の明るさ(nit)
@@ -294,7 +296,7 @@ private:
     int minimapW_ = 0, minimapH_ = 0;
     bool minimapShown_ = false;        // 直前のフレームで描いたか(クリック・ドラッグの当たり判定用)
     D2D1_RECT_F minimapRect_{};        // その範囲(板の左右と、点の絵の上下)
-    int minimapTotal_ = 0;             // そのときの全部の行数
+    bool minimapBar_ = false;          // 全体を表すバーを横に出したか(見せているのが一部だけのとき)
     bool minimapWant_ = false;         // 出しているべきか(さかのぼって見ている)
     float minimapFade_ = 0.0f;         // 出入りの進み(0: 消えている 1: 出ている)
     LARGE_INTEGER minimapLast_{};      // 進みを最後に動かした時刻

@@ -3045,6 +3045,60 @@ int main() {
         CHECK(!app.selection.active);
     }
 
+    Test("ミニマップ: 決まった行数だけを見せ、見ている所が外へ出たときだけずれる");
+    {
+        MinimapWindow m;
+        auto top = [&](int viewTop, int total = 10032, long long base = 0, bool hold = false) {
+            m.Update(base, total, viewTop, 32, 2000, hold); return m.first; };
+        CHECK(top(500, 532) == 0 && !m.Partial());        // 少なければ全部
+        CHECK(top(10000) == 8032 && m.Partial());         // 最新の行まで
+        CHECK(top(8032) == 8032);                         // 中で動く間は、ずれない
+        CHECK(top(8000) == 8000);                         // 外へ出たら、入るところまで
+        CHECK(top(9000) == 8000);                         // 戻っても、ついてこない
+        CHECK(top(10000) == 8032);                        // 最新まで戻れば、元の位置
+        CHECK(top(9000, 10132) == 8132);                  // 最新を見せているときは、出力を追う
+        CHECK(top(9000, 10232, 0, true) == 8132);         // ドラッグ中は追わない
+        CHECK(top(4000, 10232) == 4000);
+        CHECK(top(3990, 10232, 10) == 3990);              // 古い 10 行が捨てられても、同じ行を見せる
+        CHECK(top(0) == 0);
+        for(float t : {0.0f, 0.3f, 1.0f}) {               // 中のどこを押しても、地図は動かない
+            const int v = m.ViewTopAt(t, 32);
+            CHECK(top(v) == 0);
+        }
+        CHECK(m.JumpTo(0.5f, 32) == 5000 && m.first == 4016 && top(5000) == 4016);
+        m.Reset();
+        CHECK(top(9999) == 8032);
+        CHECK(top(5, 20) == 0 && m.count == 20);          // 画面より少なくても壊れない
+    }
+
+    Test("ミニマップ: 端からはみ出してドラッグすると、地図ごとその先へ動く");
+    {
+        App app; NullDisplay display; app.display = &display; app.Start();
+        app.UseVirtualClock();
+        const int rows = app.screen.Rows();
+        for(int i = 0; i < 6000; ++i) app.OnOutput("L\r\n");
+        auto draw = [&] {
+            const int viewTop = app.screen.HistorySize() - app.screen.ViewOffset();
+            app.minimap.Update(app.screen.TopLine() - viewTop, app.screen.HistorySize() + rows, viewTop, rows, 2000, true);
+        };
+        auto run = [&](int frames) { for(int i = 0; i < frames; ++i) { app.AdvanceVirtualClock(1.0 / 60); app.Frame(true); draw(); } };
+        app.ScrollViewBy(10); draw(); run(1);
+        const int first = app.minimap.first;
+        app.DragMinimap(350, 700); draw(); run(30);       // 中を押しても、地図は動かない
+        CHECK(app.minimap.first == first && !app.MinimapPushing() && app.screen.ViewOffset() > 900);
+        app.DragMinimap(-1, 700);
+        CHECK(app.MinimapPushing() && app.WantsFrame());
+        run(60);
+        CHECK(app.minimap.first < first - 300 && app.minimap.first > first - 900);
+        run(600);
+        CHECK(app.minimap.first == 0 && !app.MinimapPushing());
+        app.DragMinimap(710, 700); run(900);              // 下へ。いまの画面までは戻り切らない
+        CHECK(app.screen.ViewOffset() == 1 && !app.MinimapPushing());
+        app.StopMinimapDrag();
+        app.DragMinimapBar(0.0f); draw();
+        CHECK(app.screen.ViewOffset() == app.screen.HistorySize() && app.minimap.first == 0);
+    }
+
     Test("選択: 端までドラッグすると、自動でスクロールして続きを選ぶ");
     {
         App app; NullDisplay display; app.display = &display; app.Start();

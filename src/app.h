@@ -12,6 +12,7 @@
 #include "display.h"
 #include "ime.h"
 #include "keys.h"
+#include "minimap.h"
 #include "pty.h"
 #include "recorder.h"
 #include "screen.h"
@@ -68,7 +69,8 @@ public:
     // アプリが同期出力で1画面分の書き換えを囲んでいる間は、描かない(SyncHeld)
     // 再生中は、次の出来事の時刻まで待たずに描き続ける(時刻は Frame で進める)
     bool WantsFrame() const {
-        return (!SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_ || AutoScrolling())) ||
+        return (!SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_ || AutoScrolling() ||
+                               MinimapPushing())) ||
                PlaybackRunning();
     }
     // 同期出力(CSI ? 2026 h)で書きかけの画面を待っているか。kSyncTimeout を過ぎたら待たない
@@ -129,6 +131,15 @@ public:
     void GrabSelectionEnd(int end);
     // 自動スクロールで、まだ動ける行があるか
     bool AutoScrolling() const;
+    // ミニマップが見せている範囲(描く側が、描くたびに Update する)
+    MinimapWindow minimap;
+    // ミニマップの上で押した・ドラッグした。y は地図の上端からの px、height は地図の高さ。指した行を画面の真ん中にする。
+    // 地図は動かさない。上下にはみ出している間は、離れるほど速く、Frame でその先へ地図ごと動かす
+    void DragMinimap(float y, float height);
+    // 横の、全体を表すバーを押した・ドラッグした(t: 0 = いちばん古い行、1 = 最新の行)
+    void DragMinimapBar(float t);
+    void StopMinimapDrag() { minimapPush_ = 0; }
+    bool MinimapPushing() const;
     // トリプルクリック: 行(折り返しでつながった行は全体)を選び、その文字の上から火花を散らす
     void SelectLine(int row);
     std::wstring SelectedText() const;      // コピーする文字列(選択が無ければ空。改行は LF)
@@ -205,6 +216,10 @@ private:
     // 見えている中身が動いた分だけ、選択をずらす。画面の中身か見る位置を変えたら呼ぶ
     void SyncSelection();
     void StepAutoScroll(float seconds);
+    void StepMinimapPush(float seconds);
+    void ViewFromMinimap(int top);
+    float minimapPush_ = 0;          // 地図の端からはみ出した向きと距離(autoScroll_ と同じ数え方)
+    float minimapPushHeld_ = 0, minimapPushRest_ = 0;
     long long selectionTop_ = 0;     // 選択の行を最後に合わせたときの TerminalScreen::TopLine
     float autoScroll_ = 0;           // 自動スクロールの向きと、端からの距離(セルの高さ単位 + 1。負 = 過去へ。0 = しない)
     float autoScrollRest_ = 0;       // まだ 1 行に満たない分
