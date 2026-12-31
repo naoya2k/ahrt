@@ -245,12 +245,46 @@ static void ApplySettings(Term& t);
     if(_tracking) [self removeTrackingArea:_tracking];
     _tracking = [[NSTrackingArea alloc] initWithRect:self.bounds
                                              options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow |
-                                                     NSTrackingInVisibleRect | NSTrackingCursorUpdate
+                                                     NSTrackingInVisibleRect | NSTrackingCursorUpdate |
+                                                     NSTrackingMouseEnteredAndExited
                                                owner:self userInfo:nil];
     [self addTrackingArea:_tracking];
 }
 
-- (void)cursorUpdate:(NSEvent*)event { [NSCursor.IBeamCursor set]; }
+// 選択の端の上では左右の矢印、ほかは I ビーム
+- (void)cursorUpdate:(NSEvent*)event {
+    [(_t && _t->app.selection.hotEnd ? NSCursor.resizeLeftRightCursor : NSCursor.IBeamCursor) set];
+}
+
+// マウスの下に、つかめる選択の端があるか(Selection::End)。変わったら、端を光らせる・消すために描き直す。
+// アプリがマウスを使っている間は、Shift を押しているときだけつかめる。ミニマップの上ではつかめない
+// (win32/main.cpp の UpdateHotEnd と同じ)
+- (int)updateHotEnd:(NSPoint)p shift:(bool)shift {
+    Selection& selection = _t->app.selection;
+    if(selection.dragging) return selection.hotEnd;
+    int line;
+    const bool blocked = _t->minimapDragging || _t->reportedButtons != 0 || _t->app.MouseReporting(shift) ||
+                         _t->renderer.MinimapLineAt((int)p.x, (int)p.y, false, line);
+    const int end = blocked ? (int)Selection::kNoEnd : _t->app.SelectionEndAt((int)p.x, (int)p.y);
+    if(end != selection.hotEnd) {
+        selection.hotEnd = end;
+        [(end ? NSCursor.resizeLeftRightCursor : NSCursor.IBeamCursor) set];
+        _t->app.NeedsDraw();
+        [self wake];
+    }
+    return end;
+}
+
+- (void)mouseExited:(NSEvent*)event {
+    if(_t && !_t->app.selection.dragging && _t->app.selection.hotEnd) {
+        _t->app.selection.hotEnd = Selection::kNoEnd;
+        _t->app.NeedsDraw();
+        [self wake];
+    }
+}
+
+// 窓の中の高さ(px)
+- (int)heightPx { return (int)std::lround(self.bounds.size.height * [self scale]); }
 
 - (NSPoint)pixelOf:(NSEvent*)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
@@ -326,13 +360,16 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode, const AppSettings& s
     if([self report:0 down:true event:event]) return;
     int col, row;
     _t->app.CellAt((int)p.x, (int)p.y, col, row);
+    const bool shift = (event.modifierFlags & NSEventModifierFlagShift) != 0;
+    const int grabbed = event.clickCount == 1 ? [self updateHotEnd:p shift:shift] : (int)Selection::kNoEnd;
     if(event.clickCount == 2) {
         SelectWordAt(_t->app.screen, col, row, _t->app.selection);
     } else if(event.clickCount >= 3) {
         _t->app.SelectLine(row);
-    } else if(_t->app.selection.active && (event.modifierFlags & NSEventModifierFlagShift)) {
-        _t->app.selection.Update(col, row);
-        _t->app.selection.dragging = true;
+    } else if(grabbed) {   // 選択の端をつかんだ
+        _t->app.GrabSelectionEnd(grabbed);
+    } else if(_t->app.selection.active && shift) {   // 近いほうの端を、ここへ動かす
+        _t->app.selection.ExtendNearest(col, row, _t->app.screen.Columns());
     } else {
         _t->app.selection.Begin(col, row);
     }
@@ -355,8 +392,8 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode, const AppSettings& s
         if(held >= 0) mods.shift = false;
         if(_t->app.MouseMove(col, row, held, mods)) { [self wake]; return; }
     }
-    if(_t->app.selection.dragging) {
-        _t->app.selection.Update(col, row);
+    // 端まで行ったら、自動でスクロールして選択を伸ばす(App::Frame)。窓の外へ出ても、ドラッグは届き続ける
+    if(_t->app.selection.dragging && _t->app.DragSelection((int)p.x, (int)p.y, [self heightPx])) {
         _t->app.NeedsDraw();
         [self wake];
     }
@@ -366,6 +403,7 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode, const AppSettings& s
     NSPoint p = [self pixelOf:event];
     int col, row;
     _t->app.CellAt((int)p.x, (int)p.y, col, row);
+    [self updateHotEnd:p shift:(event.modifierFlags & NSEventModifierFlagShift) != 0];
     if(_t->app.MouseMove(col, row, -1, ModifiersOf(event.modifierFlags, _t->app.settings))) [self wake];
 }
 
@@ -378,9 +416,13 @@ static char32_t YenKey(char32_t ch, unsigned short keyCode, const AppSettings& s
         [self wake];
         return;
     }
+    _t->app.StopAutoScroll();
     _t->app.selection.dragging = false;
     if(_t->selecting && _t->app.selection.active) [self copy:nil];   // 選んだ範囲をコピーする(選択は残す)
     _t->selecting = false;
+    [self updateHotEnd:[self pixelOf:event] shift:(event.modifierFlags & NSEventModifierFlagShift) != 0];
+    _t->app.NeedsDraw();   // 選択のために出していたミニマップを消し始める
+    [self wake];
 }
 
 - (void)rightMouseDown:(NSEvent*)event {

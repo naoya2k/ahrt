@@ -51,7 +51,8 @@ public:
     bool ExposureAdapting() const override {
         return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0 ||
                (minimapWant_ ? minimapFade_ < 1.0f : minimapFade_ > 0.0f) ||
-               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f) || badgeT_ >= 0.0f;
+               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f) || badgeT_ >= 0.0f ||
+               handleMoving_;   // 選択の端の光が動いている
     }
     void SetComposition(const CompositionView& c) override { composition_ = c; }
     void SetImeOn(bool on) override { imeOn_ = on; }
@@ -188,8 +189,10 @@ private:
                            Blend blend, Clip clip);
     void DrawUnderlines(const TerminalScreen& screen);
     void StepMinimapFade(bool want);
-    void DrawMinimap(const TerminalScreen& screen, bool active);
+    void DrawMinimap(const TerminalScreen& screen, const Selection& selection, bool active);
     void DrawMinimapGlow();
+    // 選択の端: マウスが近づくと細い縦の光が現れ、つかむと伸びて明るくなる(win32/renderer.cpp と同じ)
+    void DrawSelectionHandle(const TerminalScreen& screen, const VisualTerminal& visual, const Selection& selection);
     Rgb3 Col(Color c, float intensity = 1.0f) const;
     float MinimapBandTarget() const { return minimapDragging_ ? tune_.minimapBandDrag : tune_.minimapBand; }
     double NowSeconds() const;
@@ -312,7 +315,15 @@ private:
     float minimapBandLevel_ = 0.0f, minimapDt_ = 0.0f;
     bool minimapGlowPending_ = false, minimapGlowAny_ = false;
     float minimapGlowRect_[4] = {}, minimapBandRect_[4] = {};
+    float minimapSelectionRect_[4] = {};   // 選択した範囲(無ければ高さ 0)
     float minimapEase_ = 0.0f;
+
+    // 選択の端の光
+    float handleLevel_ = 0.0f;               // 0: 消えている、kHandleHover: 近づいた、1: つかんでいる
+    float handleX_ = 0.0f, handleY_ = 0.0f;  // その位置(px。端を追いかける)
+    int handleEnd_ = 0;                      // どちらの端か
+    bool handleMoving_ = false;
+    double handleLast_ = -1;
 
     // 時刻と集計
     bool virtualTime_ = false;

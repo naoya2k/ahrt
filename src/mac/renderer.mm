@@ -1125,6 +1125,7 @@ void MetalRenderer::Draw(const TerminalScreen& screen, const VisualTerminal& vis
     bold_.Clear();
     BuildScene(screen, visual, selection);
     DrawMinimapGlow();
+    DrawSelectionHandle(screen, visual, selection);
     hasDark_ = !dark_.Empty();
     hasBold_ = !bold_.Empty();
 
@@ -1499,10 +1500,17 @@ void MetalRenderer::BuildScene(const TerminalScreen& screen, const VisualTermina
 
     // スクロールバッファをさかのぼって見ている間: ミニマップか細いつまみ
     minimapShown_ = false;
-    const bool wantMinimap = screen.ViewOffset() > 0 && tune_.minimapEnable >= 0.5f;
+    // いまの画面を見ていても、見えていない所から続く範囲をドラッグで選んでいる間は出す
+    bool selectingBeyond = false;
+    if(selection.active && selection.dragging) {
+        int sx, sy, ex, ey;
+        selection.Normalized(sx, sy, ex, ey);
+        selectingBeyond = sy < 0 || ey >= screen.Rows();
+    }
+    const bool wantMinimap = (screen.ViewOffset() > 0 || selectingBeyond) && tune_.minimapEnable >= 0.5f;
     StepMinimapFade(wantMinimap);
     if(tune_.minimapEnable >= 0.5f) {
-        if(minimapFade_ > 0.0f) DrawMinimap(screen, wantMinimap);
+        if(minimapFade_ > 0.0f) DrawMinimap(screen, selection, wantMinimap);
     } else if(screen.ViewOffset() > 0) {
         float total = (float)(screen.HistorySize() + screen.Rows());
         float h = (float)height_;
@@ -1673,7 +1681,7 @@ bool MetalRenderer::MinimapLineAt(int x, int y, bool clampY, int& line) const {
     return true;
 }
 
-void MetalRenderer::DrawMinimap(const TerminalScreen& screen, bool active) {
+void MetalRenderer::DrawMinimap(const TerminalScreen& screen, const Selection& selection, bool active) {
     const int cols = screen.Columns();
     const int total = screen.HistorySize() + screen.Rows();
     if(cols <= 0 || total <= 0) return;
@@ -1815,6 +1823,23 @@ void MetalRenderer::DrawMinimap(const TerminalScreen& screen, bool active) {
         PushQuad(scene_, Corners{{x0, x0 + w, x0, x0 + w}, {y0, y0, y0 + h, y0 + h}}, uv, Rgb3{1, 1, 1}, ease, kImage,
                  kOver, kMinimapImage);
     }
+    // 選択した範囲: 青い帯を重ね、左の縁に線を引く(線の光は DrawMinimapGlow)。1 行だけでも見えるよう、高さは 2 px 以上
+    std::fill(std::begin(minimapSelectionRect_), std::end(minimapSelectionRect_), 0.0f);
+    if(selection.active && tune_.minimapSelection > 0.0f) {
+        int sx, sy, ex, ey;
+        selection.Normalized(sx, sy, ex, ey);
+        const int base = screen.HistorySize() - screen.ViewOffset();   // 見えているいちばん上の行
+        const int first = std::max(0, sy + base), last = std::min(total - 1, ey + base);
+        if(first <= last) {
+            const float perLine = (float)h / total;
+            const float a = std::floor(y0 + perLine * first);
+            const float b = std::min(y0 + h, std::max(a + 2.0f * s, std::ceil(y0 + perLine * (last + 1))));
+            float* r = minimapSelectionRect_;
+            r[0] = x0 - pad; r[1] = std::min(a, b - 2.0f * s); r[2] = x0 + w + pad; r[3] = b;
+            FillRect(scene_, r[0], r[1], r[2], r[3], Col(kMinimapSelection), std::min(1.0f, 0.35f * tune_.minimapSelection) * ease, kOver);
+            FillRect(scene_, r[0], r[1], r[0] + std::round(3.0f * s), r[3], Col(kMinimapSelection), ease, kOver);
+        }
+    }
     const float lineH = (float)h / total;
     const float top = y0 + lineH * (screen.HistorySize() - screen.ViewOffset());
     const float bottom = top + std::max(4.0f, lineH * screen.Rows());
@@ -1833,7 +1858,9 @@ void MetalRenderer::DrawMinimapGlow() {
     if(!minimapGlowPending_) return;
     minimapGlowPending_ = false;
     const float band = minimapBandLevel_ * minimapEase_;
-    if(!minimapGlowAny_ && band <= 0.0f) return;
+    const float* sel = minimapSelectionRect_;
+    const bool selected = sel[3] > sel[1];
+    if(!minimapGlowAny_ && band <= 0.0f && !selected) return;
     if(minimapGlowAny_) {
         const float* r = minimapGlowRect_;
         const float uv[4][2] = {{0, 0}, {(float)minimapW_, 0}, {0, (float)minimapH_}, {(float)minimapW_, (float)minimapH_}};
@@ -1847,6 +1874,54 @@ void MetalRenderer::DrawMinimapGlow() {
         FillRect(bold_, b[0], b[1], b[2], b[1] + edge, Col(Rgb(150, 170, 220), band), 1, kAdd);
         FillRect(bold_, b[0], b[3] - edge, b[2], b[3], Col(Rgb(150, 170, 220), band), 1, kAdd);
     }
+    if(selected)   // 選択した範囲の左の縁
+        FillRect(bold_, sel[0], sel[1], sel[0] + std::round(3.0f * cell_.Scale()), sel[3],
+                 Col(kMinimapSelection, tune_.minimapSelection * minimapEase_), 1, kAdd);
+}
+
+// 選択の端: マウスが近づくと細い縦の光が現れ、つかむと伸びて明るくなり、端に付いて動く。離れると消えていく。
+// ミニマップの光と同じく、太字の光の層へ描く(ブルームでにじむ)。画面の中身に付くので、持ち上げに合わせる
+void MetalRenderer::DrawSelectionHandle(const TerminalScreen& screen, const VisualTerminal& visual,
+                                        const Selection& selection) {
+    constexpr float kHandleHover = 0.5f;
+    const double now = NowSeconds();
+    const float dt = handleLast_ < 0 ? 0.0f : std::clamp((float)(now - handleLast_), 0.0f, 1.0f / 30.0f);
+    handleLast_ = now;
+    int end = selection.adjusting ? (selection.CaretIsStart() ? Selection::kStart : Selection::kEnd) : selection.hotEnd;
+    int border = 0, row = 0;
+    if(tune_.selectHandle <= 0.0f || !SelectionBorder(screen, selection, end, border, row)) end = Selection::kNoEnd;
+    const float target = !end ? 0.0f : selection.adjusting ? 1.0f : kHandleHover;
+    handleMoving_ = false;
+    if(end) {
+        const float x = (float)(border * cell_.width), y = (float)(row * cell_.height);
+        // 現れるときと、別の端へ移ったときは、その場に出す。つかんで動かしている間は、なめらかに追いかける
+        if(handleLevel_ <= 0.0f || (end != handleEnd_ && !selection.adjusting)) { handleX_ = x; handleY_ = y; }
+        const float k = 1.0f - std::exp(-dt / 0.025f);
+        handleX_ += (x - handleX_) * k;
+        handleY_ += (y - handleY_) * k;
+        if(std::fabs(x - handleX_) + std::fabs(y - handleY_) < 0.3f) { handleX_ = x; handleY_ = y; }
+        else handleMoving_ = true;
+    }
+    handleEnd_ = end;
+    handleLevel_ += (target - handleLevel_) * (1.0f - std::exp(-dt / (target > handleLevel_ ? 0.04f : 0.09f)));
+    if(std::fabs(target - handleLevel_) < 0.01f) handleLevel_ = target;
+    else handleMoving_ = true;
+    if(handleLevel_ <= 0.0f) return;
+
+    lift_ = visual.LiftPx();
+    const float s = cell_.Scale(), half = 1.25f * s;
+    const float x = std::clamp(handleX_, half, std::max(half, width_ - half));   // 窓の端でも切れないように
+    const float grow = cell_.height * 0.25f * std::max(0.0f, (handleLevel_ - kHandleHover) / (1.0f - kHandleHover));
+    const float top = handleY_ - grow, bottom = handleY_ + cell_.height + grow;
+    auto pill = [&](float r, Rgb3 color) {   // 角を丸めた縦長の板(半径 r)
+        const float l = x - r, rr = x + r, cy = (top + bottom) * 0.5f;
+        const float uv[4][2] = {{-r, top - cy}, {r, top - cy}, {-r, bottom - cy}, {r, bottom - cy}};
+        PushQuad(bold_, Corners{{l, rr, l, rr}, {top, top, bottom, bottom}}, uv, color, 1.0f, kRoundRect, kAdd,
+                 kNoImage, 0, kNoClip, r, (bottom - top) * 0.5f, r);
+    };
+    pill(half * 3, Col(kMinimapSelection, tune_.selectHandle * handleLevel_ * 0.12f));
+    pill(half, Col(kMinimapSelection, tune_.selectHandle * handleLevel_));
+    lift_ = 0;
 }
 
 // ---------------------------------------------------------------------------
