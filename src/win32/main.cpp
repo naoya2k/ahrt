@@ -484,6 +484,27 @@ KeyModifiers MouseModifiers(WPARAM wParam) {
     return mods;
 }
 
+// マウスの下に、つかめる選択の端があるか(Selection::End)。変わったら、端を光らせる・消すために描き直す。
+// アプリがマウスを使っている間は、Shift を押しているときだけつかめる。ミニマップの上ではつかめない
+int UpdateHotEnd(HWND hwnd, int x, int y) {
+    Selection& selection = g.app.selection;
+    if(selection.dragging) return selection.hotEnd;
+    int line;
+    const bool blocked = g.minimapDragging || g.reportedButtons != 0 ||
+                         g.app.MouseReporting((GetKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                         g.renderer.MinimapLineAt(x, y, false, line);
+    const int end = blocked ? (int)Selection::kNoEnd : g.app.SelectionEndAt(x, y);
+    if(end != selection.hotEnd) {
+        selection.hotEnd = end;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if(end) {   // 窓の外へ出たら消す
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&track);
+        }
+    }
+    return end;
+}
+
 // マウスのボタン(0 = 左, 1 = 中, 2 = 右)の押し下げ・離しを、アプリが求めていれば報告する。報告したら true。
 // 押し下げを報告したボタンは、離しも必ず報告する(その間に Shift を押したり、モードが変わったりしても)。
 // 押している間は窓の外へ出ても届くよう、マウスを捕まえる
@@ -1113,11 +1134,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
         }
         bool hadSelection = app.selection.active;
+        const int grabbed = UpdateHotEnd(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam));
         SetCapture(hwnd);
         g.selecting = true;
-        if(hadSelection && (wParam & MK_SHIFT)) {
-            app.selection.Update(col, row);
-            app.selection.dragging = true;
+        if(grabbed) {   // 選択の端をつかんだ
+            app.GrabSelectionEnd(grabbed);
+        } else if(hadSelection && (wParam & MK_SHIFT)) {   // 近いほうの端を、ここへ動かす
+            app.selection.ExtendNearest(col, row, app.screen.Columns());
         } else {
             app.selection.Begin(col, row);
         }
@@ -1149,6 +1172,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             MinimapDrag(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam), true);
             return 0;
         }
+        if(!app.selection.dragging) UpdateHotEnd(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam));
         if(!app.selection.dragging) {   // ドラッグ(押したボタンを報告した後)とホバー
             int col, row;
             app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
@@ -1178,7 +1202,28 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         app.selection.dragging = false;
         if(g.selecting && app.selection.active) CopySelectionToClipboard(hwnd);   // 選択は残す
         g.selecting = false;
+        UpdateHotEnd(hwnd, (short)LOWORD(lParam), (short)HIWORD(lParam));
         app.NeedsDraw();   // 選択のために出していたミニマップを消し始める
+        return 0;
+
+    // 選択の端の上では、左右の矢印(形はユーザーのポインターの設定に従う)。ほかは窓のクラスの形(I ビーム)
+    case WM_SETCURSOR:
+        if((HWND)wParam == hwnd && LOWORD(lParam) == HTCLIENT) {
+            const DWORD at = GetMessagePos();
+            POINT p{(short)LOWORD(at), (short)HIWORD(at)};
+            ScreenToClient(hwnd, &p);
+            if(UpdateHotEnd(hwnd, p.x, p.y)) {
+                SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
+                return TRUE;
+            }
+        }
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+
+    case WM_MOUSELEAVE:
+        if(!app.selection.dragging && app.selection.hotEnd) {
+            app.selection.hotEnd = Selection::kNoEnd;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         return 0;
 
     case WM_CAPTURECHANGED:   // マウスをほかの窓に取られた(離しが届かない)ときに、スクロールし続けないように

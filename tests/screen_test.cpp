@@ -3087,6 +3087,43 @@ int main() {
         CHECK(!app.selection.active);
     }
 
+    Test("選択: 選んだ後に、両端をつかんで動かす・Shift+クリックで近いほうの端を動かす");
+    {
+        App app; NullDisplay display; app.display = &display; app.Start();
+        app.OnOutput("0123456789\r\nabcdefghij\r\n\xE3\x81\x82\xE3\x81\x84x\r\n");
+        const int w = app.cell.width, h = app.cell.height, height = app.screen.Rows() * h;
+        app.selection.Set(2, 0, 4, 1);
+        CHECK(app.SelectedText() == L"23456789\nabcde");
+        CHECK(app.SelectionEndAt(2 * w, h / 2) == Selection::kStart);
+        CHECK(app.SelectionEndAt(5 * w + 2, h + h / 2) == Selection::kEnd);
+        CHECK(app.SelectionEndAt(5 * w, h / 2) == Selection::kNoEnd);        // 行が違う
+        CHECK(app.SelectionEndAt(7 * w, h + h / 2) == Selection::kNoEnd);    // 遠い
+        app.GrabSelectionEnd(Selection::kStart);
+        CHECK(app.SelectedText() == L"23456789\nabcde");                     // つかんだだけでは変わらない
+        CHECK(!app.DragSelection(2 * w + 1, h / 2, height));
+        CHECK(app.DragSelection(6 * w - 1, h / 2, height) && app.SelectedText() == L"6789\nabcde");
+        app.DragSelection(8 * w, h + h / 2, height);                         // もう片方の端を越えた
+        CHECK(app.SelectedText() == L"efgh");
+        app.DragSelection(4 * w, h + h / 2, height);
+        CHECK(app.selection.active && app.SelectedText() == L"e");           // 1 文字だけでも消えない
+        app.StopAutoScroll();
+        app.selection.dragging = false;
+        app.GrabSelectionEnd(Selection::kEnd);
+        app.DragSelection(0, 2 * h + h / 2, height);                         // 行頭まで = 前の行の終わりまで
+        CHECK(app.SelectedText() == L"efghij");
+        app.selection.Set(0, 2, 1, 2);                                       // 全角の後ろの端は、右半分の右
+        CHECK(app.SelectedText() == L"あ" && app.SelectionEndAt(2 * w, 2 * h + 1) == Selection::kEnd);
+        app.selection.Set(3, 0, 6, 0);
+        app.selection.ExtendNearest(1, 0, app.screen.Columns());
+        CHECK(app.SelectedText() == L"123456");
+        app.selection.ExtendNearest(8, 0, app.screen.Columns());
+        CHECK(app.SelectedText() == L"12345678");
+        app.selection.ExtendNearest(3, 0, app.screen.Columns());             // 中を押したら、近いほうが縮む
+        CHECK(app.SelectedText() == L"345678");
+        app.ClearSelection();
+        CHECK(app.SelectionEndAt(3 * w, 1) == Selection::kNoEnd);
+    }
+
     Test("ペースト: 改行・制御文字・ブラケット");
     {
         CHECK(PasteText(L"a\r\nb\nc\rd", false) == "a\rb\rc\rd");

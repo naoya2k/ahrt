@@ -94,7 +94,8 @@ public:
     bool ExposureAdapting() const override {
         return exposure_ != exposureTarget_ || gain_ != gainTarget_ || settleFrames_ > 0 || badgeT_ >= 0.0f ||
                (minimapWant_ ? minimapFade_ < 1.0f : minimapFade_ > 0.0f) ||   // ミニマップが出入りしている
-               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f);   // 帯が落ち着いていない
+               (minimapFade_ > 0.0f && std::fabs(minimapBandLevel_ - MinimapBandTarget()) > 0.005f) ||   // 帯が落ち着いていない
+               handleMoving_;   // 選択の端の光が動いている
     }
     // 画面の中身が変わるフレームを描く前に呼ぶ。測りは数フレーム遅れて読めるので、そのぶん描き続けさせる
     void ExpectChange() override { settleFrames_ = kReadbackCount + 1; }
@@ -299,6 +300,12 @@ private:
     LARGE_INTEGER minimapLast_{};      // 進みを最後に動かした時刻
     void StepMinimapFade(bool want);
     void DrawMinimapGlow();
+    void DrawSelectionHandle(const TerminalScreen& screen, const Selection& selection);
+    float handleLevel_ = 0.0f;               // 選択の端の光(0: 消えている、kHandleHover: 近づいた、1: つかんでいる)
+    float handleX_ = 0.0f, handleY_ = 0.0f;  // その位置(px。端を追いかける)
+    int handleEnd_ = 0;                      // どちらの端か
+    bool handleMoving_ = false;
+    LARGE_INTEGER handleLast_{};
     float MinimapBandTarget() const { return minimapDragging_ ? tune.minimapBandDrag : tune.minimapBand; }
     std::wstring captureBase_, captureSummary_;
     void CaptureFrame();

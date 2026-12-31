@@ -1725,6 +1725,7 @@ void Renderer::Draw(const TerminalScreen& screen, const VisualTerminal& visual,
     DrawScene(screen, visual, selection);
     DrawDark();
     DrawMinimapGlow();
+    DrawSelectionHandle(screen, selection);
 
     LARGE_INTEGER beforeEnd;
     QueryPerformanceCounter(&beforeEnd);
@@ -2096,6 +2097,55 @@ void Renderer::DrawMinimapGlow() {
         brush_->SetColor(Col(kMinimapSelection, tune.minimapSelection * minimapEase_));
         dc_->FillRectangle(D2D1::RectF(r.left, r.top, r.left + std::round(3.0f * cell_.Scale()), r.bottom), brush_);
     }
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    dc_->EndDraw();
+    dc_->SetTarget(nullptr);
+    hasBold_ = true;
+}
+
+// 選択の端: マウスが近づくと細い縦の光が現れ、つかむと伸びて明るくなり、端に付いて動く。離れると消えていく。
+// ミニマップの光と同じく、露出を測った後に足す層へ描く(ブルームでにじむ)
+void Renderer::DrawSelectionHandle(const TerminalScreen& screen, const Selection& selection) {
+    constexpr float kHandleHover = 0.5f;
+    LARGE_INTEGER now;
+    Now(now);
+    const float dt = std::clamp((float)((now.QuadPart - handleLast_.QuadPart) / (double)frequency_.QuadPart), 0.0f, 1.0f / 30.0f);
+    handleLast_ = now;
+    int end = selection.adjusting ? (selection.CaretIsStart() ? Selection::kStart : Selection::kEnd) : selection.hotEnd;
+    int border = 0, row = 0;
+    if(tune.selectHandle <= 0.0f || !SelectionBorder(screen, selection, end, border, row)) end = Selection::kNoEnd;
+    const float target = !end ? 0.0f : selection.adjusting ? 1.0f : kHandleHover;
+    handleMoving_ = false;
+    if(end) {
+        const float x = (float)(border * cell_.width), y = (float)(row * cell_.height);
+        // 現れるときと、別の端へ移ったときは、その場に出す。つかんで動かしている間は、なめらかに追いかける
+        if(handleLevel_ <= 0.0f || (end != handleEnd_ && !selection.adjusting)) { handleX_ = x; handleY_ = y; }
+        const float k = 1.0f - std::exp(-dt / 0.025f);
+        handleX_ += (x - handleX_) * k;
+        handleY_ += (y - handleY_) * k;
+        if(std::fabs(x - handleX_) + std::fabs(y - handleY_) < 0.3f) { handleX_ = x; handleY_ = y; }
+        else handleMoving_ = true;
+    }
+    handleEnd_ = end;
+    handleLevel_ += (target - handleLevel_) * (1.0f - std::exp(-dt / (target > handleLevel_ ? 0.04f : 0.09f)));
+    if(std::fabs(target - handleLevel_) < 0.01f) handleLevel_ = target;
+    else handleMoving_ = true;
+    if(handleLevel_ <= 0.0f || !EnsureLayer(boldScene_, boldBitmap_, nullptr)) return;
+
+    dc_->SetTarget(boldBitmap_);
+    dc_->BeginDraw();
+    dc_->SetTransform(view_);
+    if(!hasBold_) dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+    const float s = cell_.Scale(), half = 1.25f * s;
+    const float x = std::clamp(handleX_, half, std::max(half, width_ - half));   // 窓の端でも切れないように
+    const float grow = cell_.height * 0.25f * std::max(0.0f, (handleLevel_ - kHandleHover) / (1.0f - kHandleHover));
+    const float top = handleY_ - grow, bottom = handleY_ + cell_.height + grow;
+    brush_->SetOpacity(1.0f);
+    brush_->SetColor(Col(kMinimapSelection, tune.selectHandle * handleLevel_ * 0.12f));
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - half * 3, top, x + half * 3, bottom), half * 3, half * 3), brush_);
+    brush_->SetColor(Col(kMinimapSelection, tune.selectHandle * handleLevel_));
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - half, top, x + half, bottom), half, half), brush_);
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     dc_->EndDraw();
     dc_->SetTarget(nullptr);

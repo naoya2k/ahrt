@@ -122,7 +122,11 @@ public:
     // clientHeight(窓の中の高さ)の上端・下端か、その外にあれば、離れるほど速く、Frame でその向きへ見る位置を動かして
     // 選択を伸ばす。ボタンを離すか、マウスを取られたら StopAutoScroll を呼ぶ
     bool DragSelection(int x, int y, int clientHeight);
-    void StopAutoScroll() { autoScroll_ = 0; }
+    void StopAutoScroll() { autoScroll_ = 0; selection.adjusting = false; }
+    // (x, y)(窓の中の px)でつかめる選択の端(Selection::End。端の縦の縁から、左右に半文字ほど)
+    int SelectionEndAt(int x, int y) const;
+    // 端をつかんだ(SelectionEndAt が返したもの)。この後は、ふつうの選択と同じく DragSelection で動かす
+    void GrabSelectionEnd(int end);
     // 自動スクロールで、まだ動ける行があるか
     bool AutoScrolling() const;
     // トリプルクリック: 行(折り返しでつながった行は全体)を選び、その文字の上から火花を散らす

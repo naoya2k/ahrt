@@ -264,6 +264,7 @@ void App::SyncSelection() {
     const long long top = screen.TopLine();
     if(top == selectionTop_) return;
     if(selection.active || selection.dragging) selection.Shift((int)(selectionTop_ - top));
+    if(!selection.dragging) selection.hotEnd = Selection::kNoEnd;   // 端がマウスの下から動いた
     selectionTop_ = top;
 }
 
@@ -279,8 +280,36 @@ bool App::DragSelection(int x, int y, int clientHeight) {
     CellAt(x, y, col, row);
     const bool wasActive = selection.active;
     const int oldX = selection.caretX, oldY = selection.caretY;
-    selection.Update(col, row);
-    return wasActive != selection.active || oldX != col || oldY != row;
+    if(selection.adjusting) {   // 端の縁は、いちばん近い文字の境目に付ける
+        const int border = std::clamp((int)std::lround((float)x / cell.width), 0, screen.Columns());
+        selection.MoveToBorder(border, row, screen.Columns());
+    } else {
+        selection.Update(col, row);
+    }
+    return wasActive != selection.active || oldX != selection.caretX || oldY != selection.caretY;
+}
+
+int App::SelectionEndAt(int x, int y) const {
+    const float reach = std::max(cell.width * 0.5f, 5.0f * cell.Scale());
+    int best = Selection::kNoEnd;
+    float nearest = reach;
+    for(int end : {Selection::kStart, Selection::kEnd}) {
+        int border, row, col, at;
+        if(!SelectionBorder(screen, selection, end, border, row)) continue;
+        CellAt(x, y, col, at);
+        const float distance = std::fabs((float)(x - border * cell.width));
+        if(at != row || y < 0 || distance > nearest) continue;
+        nearest = distance;
+        best = end;
+    }
+    return best;
+}
+
+void App::GrabSelectionEnd(int end) {
+    if(!selection.active || end == Selection::kNoEnd) return;
+    selection.MoveEnd(end);
+    selection.dragging = selection.adjusting = true;
+    needsDraw_ = true;
 }
 
 bool App::AutoScrolling() const {

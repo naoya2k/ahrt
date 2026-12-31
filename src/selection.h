@@ -13,14 +13,20 @@ struct Selection {
     bool dragging = false;    // マウスのボタンを押している間
     int anchorX = 0, anchorY = 0;   // 押した位置
     int caretX = 0, caretY = 0;     // いまの位置
+    // 選んだ後の調整: 両端は、マウスでつかんで動かせる(App::SelectionEndAt、GrabSelectionEnd)
+    enum End { kNoEnd = 0, kStart = 1, kEnd = 2 };   // 読み順で前の端と後ろの端
+    bool adjusting = false;   // 端をつかんで動かしている(dragging も true。動かすのは caret)
+    int hotEnd = kNoEnd;      // マウスが近くにあって、つかめる端(表示側が光らせる)
 
-    void Clear() { active = false; dragging = false; }
+    void Clear() { active = false; dragging = false; adjusting = false; hotEnd = kNoEnd; }
 
     void Begin(int x, int y) {
         anchorX = caretX = x;
         anchorY = caretY = y;
         active = false;       // 動かすまでは選択にしない(ただのクリック)
         dragging = true;
+        adjusting = false;
+        hotEnd = kNoEnd;
     }
 
     void Update(int x, int y) {
@@ -34,6 +40,41 @@ struct Selection {
         caretX = x1; caretY = y1;
         active = true;
         dragging = false;
+        adjusting = false;
+        hotEnd = kNoEnd;
+    }
+
+    bool CaretIsStart() const { return caretY < anchorY || (caretY == anchorY && caretX < anchorX); }
+
+    // 端 end を動かせるように、そちらを caret に、もう片方を anchor にする
+    void MoveEnd(int end) {
+        int sx, sy, ex, ey;
+        Normalized(sx, sy, ex, ey);
+        anchorX = end == kStart ? ex : sx; anchorY = end == kStart ? ey : sy;
+        caretX = end == kStart ? sx : ex;  caretY = end == kStart ? sy : ey;
+    }
+
+    // Shift+クリック: (x, y) に近いほうの端を、そこへ動かす(続けてドラッグもできる)
+    void ExtendNearest(int x, int y, int columns) {
+        int sx, sy, ex, ey;
+        Normalized(sx, sy, ex, ey);
+        auto distance = [&](int cx, int cy) { return std::llabs((long long)(y - cy) * columns + (x - cx)); };
+        MoveEnd(distance(sx, sy) < distance(ex, ey) ? kStart : kEnd);
+        Update(x, y);
+        dragging = true;
+        adjusting = false;
+        hotEnd = kNoEnd;
+    }
+
+    // つかんだ端を、文字と文字の境目(行 row の、桁 border の左の縁。0〜columns)へ動かす。
+    // もう片方の端のセルは、越えても選んだままにする(選択が無くならない)
+    void MoveToBorder(int border, int row, int columns) {
+        const bool after = row > anchorY || (row == anchorY && border > anchorX);
+        caretX = after ? border - 1 : border;
+        caretY = row;
+        if(caretX < 0) { caretX = columns - 1; --caretY; }              // 行頭まで = 前の行の終わりまで
+        else if(caretX >= columns) { caretX = 0; ++caretY; }            // 行末から = 次の行の頭から
+        active = true;
     }
 
     // 見えている中身が rows 行ずれた(正 = 下へ)。選択も同じだけずらす。
@@ -41,7 +82,7 @@ struct Selection {
     // 押しただけで動かしていない間は、両方ずらす(出力でずれただけで、選択にならないように)
     void Shift(int rows) {
         anchorY += rows;
-        if(dragging && active) active = (caretX != anchorX || caretY != anchorY);
+        if(dragging && active) active = adjusting || caretX != anchorX || caretY != anchorY;
         else caretY += rows;
     }
 
@@ -73,6 +114,21 @@ struct Selection {
         return false;
     }
 };
+
+// 選択の端 end の縦の縁の位置: 行 row の、桁 border の左の縁(後ろの端なら、最後のセルの右の縁。全角は 2 桁)。
+// 選択が無いか、その行が見えていなければ false
+inline bool SelectionBorder(const TerminalScreen& screen, const Selection& selection, int end, int& border, int& row) {
+    if(!selection.active || end == Selection::kNoEnd) return false;
+    int sx, sy, ex, ey;
+    selection.Normalized(sx, sy, ex, ey);
+    row = end == Selection::kStart ? sy : ey;
+    if(row < 0 || row >= screen.Rows()) return false;
+    const int x = std::clamp(end == Selection::kStart ? sx : ex, 0, screen.Columns() - 1);
+    const int width = screen.CellAt(x, row).width;
+    if(end == Selection::kStart) border = width == 0 && x > 0 ? x - 1 : x;
+    else border = std::min(screen.Columns(), x + (width == 2 ? 2 : 1));
+    return true;
+}
 
 // ダブルクリック: 空白で区切られた「語」を選ぶ(パスやURLもそのまま選べる)
 inline void SelectWordAt(const TerminalScreen& screen, int x, int y, Selection& selection) {

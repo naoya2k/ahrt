@@ -83,6 +83,7 @@ struct Tuning {
     float minimapBandDrag;      // 同じく、ドラッグしている間
     float minimapBandFlash;     // 同じく、出てきた瞬間(ここから、ふだんの明るさへ落ち着く)
     float minimapSelection;     // 選択した範囲の濃さと光
+    float selectHandle;         // 選択の端にマウスを近づけたとき・つかんだときの光の明るさ
     // ---- HDR ----
     float hdrEnable;            // 1: Windows の HDR が入っている画面では HDR で出す。0: いつも SDR で出す
     float hdrMaxNits;           // HDR で出すときの、いちばん明るい光の上限(nit)。画面の最大の明るさの方が低ければ、そちら
@@ -218,6 +219,7 @@ inline const std::vector<TuningEntry>& TuningEntries() {
         {"minimap.bandDrag", &T::minimapBandDrag, 3, 3, 0, 16, "", 1},
         {"minimap.bandFlash", &T::minimapBandFlash, 6, 6, 0, 16, "", 1},
         {"minimap.selection", &T::minimapSelection, 1, 1, 0, 4, "", 1},
+        {"select.handle", &T::selectHandle, 3, 3, 0, 16, "", 1},
         // HDR
         {"hdr.enable", &T::hdrEnable, 1, 1, 0, 1, "", 1},
         {"hdr.maxNits", &T::hdrMaxNits, 1000, 1000, 80, 10000, "nit", 1},
