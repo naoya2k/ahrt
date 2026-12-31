@@ -47,6 +47,7 @@ struct CellMetrics {
 constexpr Color kDefaultFg = Rgb(238, 238, 238);
 constexpr Color kDefaultBg = Rgb(10, 10, 14);
 constexpr Color kSelectionBg = Rgb(38, 79, 120);   // 範囲選択の背景
+constexpr Color kMinimapSelection = Rgb(60, 150, 255);   // ミニマップに出す、選択した範囲
 constexpr Color kCompositionBg = Rgb(24, 40, 64);        // IME の変換中の文字列の背景(薄い青)
 constexpr Color kCompositionTargetBg = Rgb(60, 116, 172); // そのうち変換中の文節の背景(範囲選択より明るい青)
 constexpr Color kImeCursorColor = Rgb(130, 70, 40); // IME で文字を作るモード(ひらがななど)のカーソル

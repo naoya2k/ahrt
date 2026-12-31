@@ -68,7 +68,8 @@ public:
     // アプリが同期出力で1画面分の書き換えを囲んでいる間は、描かない(SyncHeld)
     // 再生中は、次の出来事の時刻まで待たずに描き続ける(時刻は Frame で進める)
     bool WantsFrame() const {
-        return (!SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_)) || PlaybackRunning();
+        return (!SyncHeld() && (dirty_ || animating_ || needsDraw_ || exposureDraw_ || AutoScrolling())) ||
+               PlaybackRunning();
     }
     // 同期出力(CSI ? 2026 h)で書きかけの画面を待っているか。kSyncTimeout を過ぎたら待たない
     // (l を送らずに止まったアプリで、画面が固まらないように。ほかの端末も同じように時間で打ち切る)
@@ -117,6 +118,13 @@ public:
     // 窓の中の位置(px)を、画面のセル座標にする
     void CellAt(int x, int y, int& col, int& row) const;
     void ClearSelection();
+    // ドラッグで選んでいる間に、マウスが (x, y)(窓の中の px。窓の外なら負や窓の大きさ以上)へ動いた。選択が変わったら true。
+    // clientHeight(窓の中の高さ)の上端・下端か、その外にあれば、離れるほど速く、Frame でその向きへ見る位置を動かして
+    // 選択を伸ばす。ボタンを離すか、マウスを取られたら StopAutoScroll を呼ぶ
+    bool DragSelection(int x, int y, int clientHeight);
+    void StopAutoScroll() { autoScroll_ = 0; }
+    // 自動スクロールで、まだ動ける行があるか
+    bool AutoScrolling() const;
     // トリプルクリック: 行(折り返しでつながった行は全体)を選び、その文字の上から火花を散らす
     void SelectLine(int row);
     std::wstring SelectedText() const;      // コピーする文字列(選択が無ければ空。改行は LF)
@@ -190,6 +198,13 @@ private:
     // マウスの報告を1つ送る。code: ボタンと動きと修飾を足した番号、release: SGR 形式の「離した」
     void SendMouseReport(int code, int col, int row, bool release);
     int mouseCol_ = -1, mouseRow_ = -1;   // 最後に報告した動きのセル(同じセルの中の動きは送らない)
+    // 見えている中身が動いた分だけ、選択をずらす。画面の中身か見る位置を変えたら呼ぶ
+    void SyncSelection();
+    void StepAutoScroll(float seconds);
+    long long selectionTop_ = 0;     // 選択の行を最後に合わせたときの TerminalScreen::TopLine
+    float autoScroll_ = 0;           // 自動スクロールの向きと、端からの距離(セルの高さ単位 + 1。負 = 過去へ。0 = しない)
+    float autoScrollRest_ = 0;       // まだ 1 行に満たない分
+    float autoScrollHeld_ = 0;       // 続けている秒数(長いほど速くする)
     void LogTick(float dt);
     double MillisecondsSince(Clock::time_point start) const;
 

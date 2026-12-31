@@ -3020,6 +3020,73 @@ int main() {
         CHECK(!s.active && !s.dragging);
     }
 
+    Test("選択: 見る位置や画面が動いても、選んだ文字に付いていく");
+    {
+        App app; NullDisplay display; app.display = &display; app.Start();
+        const int rows = app.screen.Rows();
+        for(int i = 0; i < rows + 20; ++i) app.OnOutput("L" + std::to_string(i) + "\r\n");
+        const int top = (int)app.screen.TopLine();   // いちばん上に見えている行(L の番号と同じ)
+        CHECK(top == 21);
+        app.selection.Set(0, 2, 2, 3);
+        const std::wstring picked = app.SelectedText();
+        CHECK(picked == L"L23\nL24");
+        app.ScrollViewBy(10);                         // さかのぼっても、選択は同じ文字
+        CHECK(app.selection.active && app.selection.anchorY == 12 && app.SelectedText() == picked);
+        app.ScrollViewBy(-10);
+        app.OnOutput("a\r\nb\r\nc\r\nd\r\n");         // 出力で上へ流れて、見えなくなっても
+        CHECK(app.selection.caretY == -1 && app.SelectedText() == picked);
+        app.screen.SetHistoryLimit(5);                // 選んだ行が、上限で捨てられた
+        app.OnOutput("e\r\nf\r\ng\r\nh\r\n");
+        CHECK(app.SelectedText() == L"L24");
+        app.OnOutput("i\r\n");
+        CHECK(app.SelectedText().empty());
+        app.selection.Set(0, 0, 3, 1);
+        app.OnOutput("\x1b[?1049h");                  // 代替画面へ移ったら解除
+        CHECK(!app.selection.active);
+    }
+
+    Test("選択: 端までドラッグすると、自動でスクロールして続きを選ぶ");
+    {
+        App app; NullDisplay display; app.display = &display; app.Start();
+        app.UseVirtualClock();
+        const int rows = app.screen.Rows(), height = rows * app.cell.height;
+        for(int i = 0; i < rows + 100; ++i) app.OnOutput("L" + std::to_string(i) + "\r\n");
+        auto run = [&](int frames) { for(int i = 0; i < frames; ++i) { app.AdvanceVirtualClock(1.0 / 60); app.Frame(true); } };
+        run(1);
+        const int anchorLine = (int)app.screen.TopLine() + 3;
+        app.selection.Begin(3, 3);
+        run(30);
+        CHECK(app.screen.ViewOffset() == 0);
+        app.DragSelection(0, app.cell.height + 1, height);   // 窓の中では動かない
+        run(30);
+        CHECK(app.screen.ViewOffset() == 0 && !app.AutoScrolling());
+        app.DragSelection(0, 0, height);                     // 上端
+        CHECK(app.AutoScrolling() && app.WantsFrame());
+        run(60);
+        const int slow = app.screen.ViewOffset();
+        CHECK(slow >= 10 && slow <= 40);
+        CHECK(app.selection.caretY == 0 && app.selection.anchorY == 3 + slow);
+        app.DragSelection(0, -3 * app.cell.height, height);   // 離れるほど速い
+        run(600);
+        CHECK(app.screen.ViewOffset() == app.screen.HistorySize() && !app.AutoScrolling());
+        const std::wstring all = app.SelectedText();
+        CHECK(all.rfind(L"L0\nL1\n", 0) == 0);
+        const std::wstring end = L"\nL" + std::to_wstring(anchorLine);
+        CHECK(all.size() > end.size() && all.compare(all.size() - end.size(), end.size(), end) == 0);
+        app.DragSelection(0, height + 5 * app.cell.height, height);   // 下へ戻ると、いまの画面で止まる
+        run(600);
+        CHECK(app.screen.ViewOffset() == 0 && !app.AutoScrolling() && app.selection.caretY == rows - 1);
+        app.ScrollViewBy(20);
+        CHECK(app.AutoScrolling());
+        app.StopAutoScroll();
+        CHECK(!app.AutoScrolling());
+        // 押しただけで動かしていないときは、出力でずれても選択にならない
+        app.selection.Begin(2, 2);
+        app.ScrollViewBy(-20);
+        app.OnOutput("x\r\ny\r\n");
+        CHECK(!app.selection.active);
+    }
+
     Test("ペースト: 改行・制御文字・ブラケット");
     {
         CHECK(PasteText(L"a\r\nb\nc\rd", false) == "a\rb\rc\rd");

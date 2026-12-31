@@ -269,7 +269,7 @@ public:
         ClearAll();
         std::fill(otherCells_.begin(), otherCells_.end(), TerminalCell{});
         std::fill(otherWrapped_.begin(), otherWrapped_.end(), 0);
-        history_.clear();
+        DropHistory(0);
         saved_ = SavedCursor{};
         cursorX_ = cursorY_ = 0;
         scrollTop_ = 0;
@@ -571,6 +571,9 @@ public:
     const TerminalCell& LineCell(int line, int x) const { return CellAt(x, line - HistorySize() + viewOffset_); }
     // さかのぼって見ている行数(0 = いまの画面を見ている)
     int ViewOffset() const { return viewOffset_; }
+    // いちばん上に見えている行の通し番号。スクロールバッファの上限で古い行を捨てても、同じ行の番号は変わらない。
+    // 見えている中身が(スクロールや、さかのぼりで)何行ずれたかは、この差で分かる
+    long long TopLine() const { return historyDropped_ + (long long)history_.size() - viewOffset_; }
     // さかのぼって見る位置を lines 行動かす(正 = 過去へ)。動いたら、表示側が行を滑らせるよう
     // 画面全体のスクロールとして記録する(過去へ動くと、中身は下へずれる)。動いた行数を返す
     int ScrollView(int lines) {
@@ -585,11 +588,11 @@ public:
     void ScrollViewToBottom() { ScrollView(-viewOffset_); }
     void ClearHistory() {
         ScrollViewToBottom();
-        history_.clear();
+        DropHistory(0);
     }
     void SetHistoryLimit(int lines) {
         historyLimit_ = std::max(0, lines);
-        while((int)history_.size() > historyLimit_) history_.pop_front();
+        DropHistory(historyLimit_);
         viewOffset_ = std::min(viewOffset_, (int)history_.size());
     }
 
@@ -730,8 +733,16 @@ private:
         line.wrapped = wrapped[row];
         history_.push_back(std::move(line));
         if(viewOffset_ > 0) ++viewOffset_;
-        while((int)history_.size() > historyLimit_) history_.pop_front();
+        DropHistory(historyLimit_);
         viewOffset_ = std::min(viewOffset_, (int)history_.size());
+    }
+
+    // スクロールバッファの古い行を、keep 行になるまで捨てる(捨てた数を数える。TopLine)
+    void DropHistory(int keep) {
+        while((int)history_.size() > keep) {
+            history_.pop_front();
+            ++historyDropped_;
+        }
     }
 
     void CopyLine(int source, int destination) {
@@ -934,6 +945,7 @@ private:
     int rows_;
     std::deque<HistoryLine> history_;   // スクロールバッファ(古い順)
     int historyLimit_ = 10000;
+    long long historyDropped_ = 0;      // スクロールバッファから捨てた行数の合計
     int viewOffset_ = 0;                // さかのぼって見ている行数
     int mouseTracking_ = 0;
     bool mouseSgr_ = false;

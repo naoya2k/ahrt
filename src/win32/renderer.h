@@ -287,7 +287,7 @@ private:
     // 下線(セルごとに、同じ形・同じ色の続きをまとめて引く)
     void DrawUnderlines(const TerminalScreen& screen);
     // スクロールバッファをさかのぼって見ている間、右端に出す全体の縮小(ミニマップ)と、見ている範囲の枠
-    void DrawMinimap(const TerminalScreen& screen, bool active);
+    void DrawMinimap(const TerminalScreen& screen, const Selection& selection, bool active);
     std::vector<uint16_t> minimapPixels_;   // FP16 の RGBA(描く色の表し方: 光の量か、ガンマのかかった値か)
     ID2D1Bitmap1* minimapBitmap_ = nullptr;
     int minimapW_ = 0, minimapH_ = 0;
@@ -312,6 +312,7 @@ private:
     bool minimapGlowAny_ = false;       // 光る点が 1 つでもあるか
     D2D1_RECT_F minimapGlowRect_{};     // 点の絵を描く所
     D2D1_RECT_F minimapBandRect_{};     // 光の帯
+    D2D1_RECT_F minimapSelectionRect_{};   // 選択した範囲(無ければ高さ 0)
     float minimapEase_ = 0.0f;
     float underlineTop_ = 0;        // セルの上端から下線の上端まで(px)
     float underlineThickness_ = 1;  // 下線の太さ(px)

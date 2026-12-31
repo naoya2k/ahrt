@@ -220,7 +220,9 @@ The Homebrew formula lives in the [naoya2k/homebrew-ahrt](https://github.com/nao
   ConPTY does not pass on the app's request for this form (`CSI > 4 ; 1 m`), so it is a setting; in bash those keys would type stray text
 - Selection and copy/paste, with the same mouse defaults as mintty: selecting copies, middle click pastes,
   right click opens a menu (also Ctrl+Shift+C / V, or the system menu). Double-click selects a word,
-  triple-click a whole line (a wrapped line as one)
+  triple-click a whole line (a wrapped line as one). Drag to the top or bottom edge of the window to scroll and keep
+  selecting (faster the further past the edge, and the longer you hold). The selection stays on its text when you
+  scroll, and the minimap shows it as a blue band
 - Closing the window while programs are running in the shell (background jobs too) asks first and names them; an idle shell
   closes at once. Programs detached from the terminal (`ssh-agent`, `setsid`) survive closing, so they don't count.
   Untick *Ask before closing while programs are running* in the settings (`confirmClose=0`) to turn it off

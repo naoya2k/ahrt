@@ -1158,12 +1158,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if(app.MouseMove(col, row, held, mods)) return 0;
         }
         if(app.selection.dragging && (wParam & MK_LBUTTON)) {
-            int col, row;
-            app.CellAt((short)LOWORD(lParam), (short)HIWORD(lParam), col, row);
-            bool wasActive = app.selection.active;
-            int oldX = app.selection.caretX, oldY = app.selection.caretY;
-            app.selection.Update(col, row);
-            if(wasActive != app.selection.active || oldX != col || oldY != row)
+            RECT client;   // 端まで行ったら、自動でスクロールして選択を伸ばす(App::Frame)
+            GetClientRect(hwnd, &client);
+            if(app.DragSelection((short)LOWORD(lParam), (short)HIWORD(lParam), client.bottom))
                 InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -1177,9 +1174,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             app.NeedsDraw();
             return 0;
         }
+        app.StopAutoScroll();
         app.selection.dragging = false;
         if(g.selecting && app.selection.active) CopySelectionToClipboard(hwnd);   // 選択は残す
         g.selecting = false;
+        app.NeedsDraw();   // 選択のために出していたミニマップを消し始める
+        return 0;
+
+    case WM_CAPTURECHANGED:   // マウスをほかの窓に取られた(離しが届かない)ときに、スクロールし続けないように
+        if((HWND)lParam != hwnd) app.StopAutoScroll();
         return 0;
 
     case WM_MBUTTONDOWN:

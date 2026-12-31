@@ -4,7 +4,9 @@
 #include "screen.h"
 
 // ---------------------------------------------------------------------------
-// 範囲選択: セル座標の「読み順の連続選択」。端のセルも含む
+// 範囲選択: セル座標の「読み順の連続選択」。端のセルも含む。
+// 行は、見えているいちばん上を 0 として数える。見る位置が動いたり画面がスクロールしたりしたら、中身と一緒に
+// ずらす(Shift。App::SyncSelection が呼ぶ)ので、見えている範囲の外(負の行や、画面の行数以上)にもなる
 // ---------------------------------------------------------------------------
 struct Selection {
     bool active = false;      // 選択範囲がある(ハイライトする)
@@ -32,6 +34,15 @@ struct Selection {
         caretX = x1; caretY = y1;
         active = true;
         dragging = false;
+    }
+
+    // 見えている中身が rows 行ずれた(正 = 下へ)。選択も同じだけずらす。
+    // ドラッグで選んでいる間は、いまの位置(caret)はマウスの所に留まるので、押した位置だけをずらす。
+    // 押しただけで動かしていない間は、両方ずらす(出力でずれただけで、選択にならないように)
+    void Shift(int rows) {
+        anchorY += rows;
+        if(dragging && active) active = (caretX != anchorX || caretY != anchorY);
+        else caretY += rows;
     }
 
     // 読み順で小さい方を start、大きい方を end にする
@@ -100,10 +111,14 @@ inline std::wstring SelectionText(const TerminalScreen& screen, const Selection&
     if(!selection.active) return L"";
     int sx, sy, ex, ey;
     selection.Normalized(sx, sy, ex, ey);
-    // リサイズで画面が小さくなっても、画面の外は読まない
-    if(sy >= screen.Rows()) return L"";
+    // 見えていない行(さかのぼった先と、画面の下に隠れた行)も読む。スクロールバッファの上限で捨てた行と、
+    // 画面より下は読まない
+    const int first = screen.AlternateScreen() ? 0 : screen.ViewOffset() - screen.HistorySize();
+    const int last = screen.Rows() - 1 + screen.ViewOffset();
+    if(sy > last || ey < first) return L"";
+    if(sy < first) { sy = first; sx = 0; }
     sx = std::min(sx, screen.Columns() - 1);
-    if(ey >= screen.Rows()) { ey = screen.Rows() - 1; ex = screen.Columns() - 1; }
+    if(ey > last) { ey = last; ex = screen.Columns() - 1; }
     ex = std::min(ex, screen.Columns() - 1);
 
     std::wstring out;

@@ -127,6 +127,7 @@ void App::Frame(bool waited) {
     lastTick_ = now;
     dt = std::clamp(dt, 0.0f, 12.0f);
     float realDt = dt;   // 速さの設定やスローで変わらない時間(カーソルの明滅)
+    StepAutoScroll(realDt / (float)kTicksPerSecond);
     // 確定した文字列が送り返されてこない(アプリが表示しない)ときは、0.2秒で描くのをやめる
     if(committed.active && now - committedAt_ > std::chrono::milliseconds(200)) {
         committed.Clear();
@@ -214,11 +215,14 @@ int App::SyncWaitMs() const {
 void App::OnOutput(const std::string& bytes) {
     bool syncWas = screen.SyncOutput();
     uint64_t beginsWas = screen.SyncBegins();
+    const bool alternateWas = screen.AlternateScreen();
     // l の後に、次の出力が届いた: ConPTY の描画が追いついたので、もう待たない(この出力も含めて描く)
     syncTail_ = false;
     recorder.Output(bytes);
     std::vector<char32_t> decoded;
     FeedUtf8(bytes, committed.active ? &decoded : nullptr);
+    if(screen.AlternateScreen() != alternateWas) selection.Clear();   // 画面が入れ替わったので、選んだ文字はもう無い
+    SyncSelection();
     // 同期出力: 新しく h を受けたら(続けて受けたときも)、そこから待ち時間を数える。
     // この出力で l を受けたら(h と l が同じ出力に入っていたときも)、ConPTY の次の描画を待ち始める
     if(screen.SyncBegins() != beginsWas && screen.SyncOutput()) syncSince_ = Now();
@@ -251,15 +255,57 @@ void App::OnOutput(const std::string& bytes) {
 
 void App::ScrollViewBy(int lines) {
     if(screen.ScrollView(lines) == 0) return;
-    selection.Clear();   // 選択は見えているセルの座標なので、見る位置が動くと意味を失う
+    SyncSelection();
     dirty_ = true;
     if(invalidate) invalidate();
+}
+
+void App::SyncSelection() {
+    const long long top = screen.TopLine();
+    if(top == selectionTop_) return;
+    if(selection.active || selection.dragging) selection.Shift((int)(selectionTop_ - top));
+    selectionTop_ = top;
+}
+
+bool App::DragSelection(int x, int y, int clientHeight) {
+    if(!selection.dragging) return false;
+    // 端の 1 px も外に数える(最大化した窓では、マウスはその外へ出られない)
+    float beyond = 0;
+    if(y <= 0) beyond = (float)y / cell.height - 1.0f;
+    else if(y >= clientHeight - 1) beyond = (float)(y - (clientHeight - 1)) / cell.height + 1.0f;
+    if(beyond * autoScroll_ <= 0) autoScrollRest_ = autoScrollHeld_ = 0;   // 始めたか、向きが変わった
+    autoScroll_ = beyond;
+    int col, row;
+    CellAt(x, y, col, row);
+    const bool wasActive = selection.active;
+    const int oldX = selection.caretX, oldY = selection.caretY;
+    selection.Update(col, row);
+    return wasActive != selection.active || oldX != col || oldY != row;
+}
+
+bool App::AutoScrolling() const {
+    if(!selection.dragging || autoScroll_ == 0 || screen.AlternateScreen()) return false;
+    return autoScroll_ < 0 ? screen.ViewOffset() < screen.HistorySize() : screen.ViewOffset() > 0;
+}
+
+// 端に触れただけなら 1 秒に 12 行。端から離れるほど(距離の 1.5 乗で)、1 秒を過ぎたら続けるほど(8 倍まで)速くなる。
+// 離れられない最大化した窓でも、待てば長い範囲を選べる
+void App::StepAutoScroll(float seconds) {
+    if(!AutoScrolling()) return;
+    autoScrollHeld_ += seconds;
+    const float speed = std::min(12.0f * std::pow(std::fabs(autoScroll_), 1.5f) * std::clamp(autoScrollHeld_, 1.0f, 8.0f), 1500.0f);
+    autoScrollRest_ += speed * seconds;
+    const int lines = (int)autoScrollRest_;
+    if(lines == 0) return;
+    autoScrollRest_ -= (float)lines;
+    ScrollViewBy(autoScroll_ < 0 ? lines : -lines);
 }
 
 void App::WriteToShell(const std::string& bytes) {
     if(screen.ViewOffset() > 0) {
         screen.ScrollViewToBottom();
         selection.Clear();
+        SyncSelection();
         dirty_ = true;
     }
     visual.RestartCursorBlink();   // 打っている間はカーソルを大きな矩形のままにし、明滅をやり直す
@@ -499,6 +545,7 @@ void App::ResizeToClient(int width, int height) {
         fflush(log);
     }
     selection.Clear();   // セル座標の選択は、大きさが変わると意味を失う
+    SyncSelection();
     dirty_ = true;
     if(invalidate) invalidate();
     if(titleChanged) titleChanged();   // タイトルの形に {size} があれば変わる
@@ -619,6 +666,7 @@ void App::ResetTerminal() {
     recorder.Mark("reset");
     screen.Reset();
     selection.Clear();
+    SyncSelection();
     SetAppTitle(L"");
     int cols = screen.Columns(), rows = screen.Rows();
     if(pty) {
@@ -749,6 +797,7 @@ void App::SetPlaybackSize(int columns, int rows) {
     if(columns != screen.Columns() || rows != screen.Rows()) {
         screen.Resize(columns, rows);
         selection.Clear();
+        SyncSelection();
         dirty_ = true;
         if(invalidate) invalidate();
         if(titleChanged) titleChanged();
@@ -837,6 +886,7 @@ void App::StartComposition() {
     if(screen.ViewOffset() > 0) {   // さかのぼって見ていたら、いまの画面へ戻る(入力の場所を見せる)
         screen.ScrollViewToBottom();
         selection.Clear();
+        SyncSelection();
         dirty_ = true;
     }
     ime.Clear();
